@@ -51,6 +51,11 @@ function LoginForm() {
 
   React.useEffect(() => {
     const m = searchParams.get("mode");
+    const err = searchParams.get("error");
+    const msg = searchParams.get("message");
+    if (err) {
+      toast.error(msg || "Authentication callback failed. Please check your provider settings and try again.");
+    }
     if (m === "demo") {
       void handleDemoEnter();
     } else if (m === "signup" || m === "reset" || m === "signin") {
