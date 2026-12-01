@@ -66,18 +66,135 @@ export function formatIndianNumber(value: number): string {
   return new Intl.NumberFormat("en-IN").format(value);
 }
 
-export function getCurrentMonthKey(date: Date = new Date()): string {
+export function getCurrentMonthKey(date: Date = new Date(), timezone?: string): string {
+  if (timezone) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: timezone,
+        year: "numeric",
+        month: "2-digit",
+      }).formatToParts(date);
+      const y = parts.find((p) => p.type === "year")?.value;
+      const m = parts.find((p) => p.type === "month")?.value;
+      if (y && m) return `${y}-${m}`;
+    } catch {
+      // fall through
+    }
+  }
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
   return `${year}-${month}`;
 }
 
-export function formatRelativeDate(isoDate: string): string {
+export function formatRelativeDate(
+  isoDate: string,
+  timezone: string = "Asia/Kolkata",
+  locale: string = "en-IN"
+): string {
   const date = new Date(isoDate);
   if (Number.isNaN(date.getTime())) return isoDate;
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  }).format(date);
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      timeZone: timezone,
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+
+export function formatDateTimeInTz(
+  isoDate: string,
+  timezone: string = "Asia/Kolkata",
+  locale: string = "en-IN"
+): string {
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) return isoDate;
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      timeZone: timezone,
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(date);
+  } catch {
+    return date.toLocaleString();
+  }
+}
+
+export function formatTimeInTz(
+  isoDate: string,
+  timezone: string = "Asia/Kolkata",
+  locale: string = "en-IN"
+): string {
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) return isoDate;
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      timeZone: timezone,
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(date);
+  } catch {
+    return date.toLocaleTimeString();
+  }
+}
+
+export function toDateTimeLocalInput(isoDate: string, timezone: string = "Asia/Kolkata"): string {
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) return "";
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(date);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
+    const h = get("hour") === "24" ? "00" : get("hour");
+    return `${get("year")}-${get("month")}-${get("day")}T${h}:${get("minute")}`;
+  } catch {
+    return isoDate.slice(0, 16);
+  }
+}
+
+const AUDIT_ACTION_LABELS: Record<string, string> = {
+  "finance.transaction_created": "Recorded a transaction",
+  "finance.transaction_updated": "Updated a transaction",
+  "finance.transaction_deleted": "Removed a transaction",
+  "finance.account_created": "Added a financial account",
+  "finance.account_updated": "Updated a financial account",
+  "finance.csv_imported": "Imported bank CSV transactions",
+  "time.task_created": "Created a task",
+  "time.task_updated": "Updated a task",
+  "vault.document_uploaded": "Uploaded a document to Vault",
+  "smart_capture.analyzed": "Analyzed an uploaded capture",
+  "smart_capture.approved_flight_bundle": "Approved travel capture bundle",
+  "smart_capture.discarded": "Discarded a staged capture",
+  "approval.rejected": "Declined a suggested action",
+  "approval.executed.create_transaction": "Approved & logged a transaction",
+  "approval.executed.create_task": "Approved & created a task",
+  "approval.executed.create_calendar_event": "Approved & scheduled an event",
+  "approval.executed.create_subscription": "Approved & tracked a subscription",
+  "approval.executed.create_job_application": "Approved & added a job application",
+  "approval.executed.save_document": "Approved & saved a document",
+  "lifeai.query_executed": "Asked LifeAI a question",
+  "profile.updated": "Updated profile preferences",
+  "profile.data_exported": "Exported personal workspace archive",
+  "cross_module.link_created": "Linked two LifeOS records",
+};
+
+export function humanizeAuditAction(action: string): string {
+  if (AUDIT_ACTION_LABELS[action]) return AUDIT_ACTION_LABELS[action];
+  return action
+    .replace(/\./g, " — ")
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase());
 }

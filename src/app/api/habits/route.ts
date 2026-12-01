@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { handleApiError, ok } from "@/lib/api/http";
+import { ApiError, handleApiError, ok } from "@/lib/api/http";
 import { requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore } from "@/lib/data/demo-store";
 import { listTable } from "@/lib/data/repository";
@@ -12,7 +12,17 @@ const CreateHabitSchema = z.object({
   description: z.string().max(300).default(""),
   frequency: z.enum(["daily", "weekly", "custom"]).default("daily"),
   target_days_per_week: z.number().int().min(1).max(7).default(7),
+  custom_days: z.array(z.number().int().min(0).max(6)).default([0, 1, 2, 3, 4, 5, 6]),
   color: z.string().default("#10b981"),
+});
+
+const UpdateHabitSchema = z.object({
+  kind: z.literal("update_habit"),
+  id: z.string().min(1),
+  name: z.string().min(1).max(120).optional(),
+  frequency: z.enum(["daily", "weekly", "custom"]).optional(),
+  target_days_per_week: z.number().int().min(1).max(7).optional(),
+  is_active: z.boolean().optional(),
 });
 
 const ToggleHabitLogSchema = z.object({
@@ -29,6 +39,13 @@ const CreateGoalSchema = z.object({
   progress_pct: z.number().int().min(0).max(100).default(0),
 });
 
+const UpdateGoalProgressSchema = z.object({
+  kind: z.literal("update_goal"),
+  id: z.string().min(1),
+  progress_pct: z.number().int().min(0).max(100).optional(),
+  status: z.enum(["active", "completed", "paused"]).optional(),
+});
+
 const CreateJournalSchema = z.object({
   kind: z.literal("journal"),
   entry_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -40,8 +57,10 @@ const CreateJournalSchema = z.object({
 
 const HabitsPostSchema = z.discriminatedUnion("kind", [
   CreateHabitSchema,
+  UpdateHabitSchema,
   ToggleHabitLogSchema,
   CreateGoalSchema,
+  UpdateGoalProgressSchema,
   CreateJournalSchema,
 ]);
 
@@ -52,7 +71,9 @@ export async function GET() {
       listTable<Habit>(ctx, "habits", (s) => s.habits),
       listTable<HabitLog>(ctx, "habit_logs", (s) => s.habitLogs),
       listTable<PersonalGoal>(ctx, "personal_goals", (s) => s.personalGoals),
-      listTable<RoutineJournal>(ctx, "routine_journals", (s) => s.routineJournals),
+      listTable<RoutineJournal>(ctx, "routine_journals", (s) => s.routineJournals, {
+        column: "entry_date",
+      }),
     ]);
 
     const habitStats = habits.map((h) => ({
@@ -79,7 +100,7 @@ export async function POST(req: Request) {
         description: body.description,
         frequency: body.frequency,
         target_days_per_week: body.target_days_per_week,
-        custom_days: [0, 1, 2, 3, 4, 5, 6],
+        custom_days: body.custom_days,
         color: body.color,
         is_active: true,
       };
@@ -90,6 +111,35 @@ export async function POST(req: Request) {
         if (error) throw error;
       }
       return ok({ habit }, 201);
+    }
+
+    if (body.kind === "update_habit") {
+      if (ctx.isDemo || !ctx.supabase) {
+        const habit = getDemoStore().habits.find((h) => h.id === body.id);
+        if (!habit) throw new ApiError(404, "NOT_FOUND", "Habit not found.");
+        if (body.name !== undefined) habit.name = body.name;
+        if (body.frequency !== undefined) habit.frequency = body.frequency;
+        if (body.target_days_per_week !== undefined)
+          habit.target_days_per_week = body.target_days_per_week;
+        if (body.is_active !== undefined) habit.is_active = body.is_active;
+        return ok({ habit });
+      }
+      const { data, error } = await ctx.supabase
+        .from("habits")
+        .update({
+          ...(body.name !== undefined ? { name: body.name } : {}),
+          ...(body.frequency !== undefined ? { frequency: body.frequency } : {}),
+          ...(body.target_days_per_week !== undefined
+            ? { target_days_per_week: body.target_days_per_week }
+            : {}),
+          ...(body.is_active !== undefined ? { is_active: body.is_active } : {}),
+        })
+        .eq("id", body.id)
+        .eq("user_id", ctx.userId)
+        .select("*")
+        .single();
+      if (error || !data) throw new ApiError(404, "NOT_FOUND", "Habit not found.");
+      return ok({ habit: data });
     }
 
     if (body.kind === "toggle_log") {
@@ -164,6 +214,28 @@ export async function POST(req: Request) {
         if (error) throw error;
       }
       return ok({ goal }, 201);
+    }
+
+    if (body.kind === "update_goal") {
+      if (ctx.isDemo || !ctx.supabase) {
+        const g = getDemoStore().personalGoals.find((x) => x.id === body.id);
+        if (!g) throw new ApiError(404, "NOT_FOUND", "Goal not found.");
+        if (body.progress_pct !== undefined) g.progress_pct = body.progress_pct;
+        if (body.status !== undefined) g.status = body.status;
+        return ok({ goal: g });
+      }
+      const { data, error } = await ctx.supabase
+        .from("personal_goals")
+        .update({
+          ...(body.progress_pct !== undefined ? { progress_pct: body.progress_pct } : {}),
+          ...(body.status !== undefined ? { status: body.status } : {}),
+        })
+        .eq("id", body.id)
+        .eq("user_id", ctx.userId)
+        .select("*")
+        .single();
+      if (error || !data) throw new ApiError(404, "NOT_FOUND", "Goal not found.");
+      return ok({ goal: data });
     }
 
     // routine journal

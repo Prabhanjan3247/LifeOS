@@ -2,7 +2,8 @@ import { z } from "zod";
 import { handleApiError, ok } from "@/lib/api/http";
 import { requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore } from "@/lib/data/demo-store";
-import { listTable, recordAuditLog } from "@/lib/data/repository";
+import { getProfile, listTable, recordAuditLog } from "@/lib/data/repository";
+import { humanizeAuditAction } from "@/lib/utils";
 import type { AuditLogItem, EntityLink } from "@/types/lifeos";
 
 const CreateLinkSchema = z.object({
@@ -16,11 +17,20 @@ const CreateLinkSchema = z.object({
 export async function GET() {
   try {
     const ctx = await requireAuthContext("timeline:get");
-    const [entityLinks, auditLogs] = await Promise.all([
+    const [profile, entityLinks, auditLogs] = await Promise.all([
+      getProfile(ctx),
       listTable<EntityLink>(ctx, "entity_links", (s) => s.entityLinks, { column: "created_at" }),
       listTable<AuditLogItem>(ctx, "audit_logs", (s) => s.auditLogs, { column: "created_at" }),
     ]);
-    return ok({ entityLinks, auditLogs });
+    return ok({
+      timezone: profile.timezone,
+      locale: profile.locale,
+      entityLinks,
+      auditLogs: auditLogs.map((log) => ({
+        ...log,
+        humanDescription: humanizeAuditAction(log.action),
+      })),
+    });
   } catch (err) {
     return handleApiError(err);
   }

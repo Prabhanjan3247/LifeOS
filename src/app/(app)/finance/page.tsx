@@ -1,11 +1,14 @@
 "use client";
 
 import * as React from "react";
+import { Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import {
   AlertTriangle,
   CheckCircle2,
   Download,
+  Pencil,
   Plus,
   Search,
   Trash2,
@@ -35,7 +38,14 @@ import {
 } from "@/components/ui/dialog";
 import { Input, Select, Textarea } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { formatCurrencyMinor, getCurrentMonthKey, parseToMinorUnits } from "@/lib/utils";
+import { filterTransactions } from "@/lib/domain/finance";
+import {
+  formatCurrencyMinor,
+  formatDateTimeInTz,
+  getCurrentMonthKey,
+  parseToMinorUnits,
+  toDateTimeLocalInput,
+} from "@/lib/utils";
 import type {
   Budget,
   Category,
@@ -49,7 +59,10 @@ interface FinanceApiData {
   monthKey: string;
   currency: string;
   locale: string;
+  timezone: string;
   accounts: FinancialAccount[];
+  availableBalanceMinor: number;
+  projectedBalanceMinor: number;
   categories: Category[];
   transactions: Transaction[];
   budgets: Budget[];
@@ -57,7 +70,9 @@ interface FinanceApiData {
   subscriptions: Subscription[];
   summary: {
     incomeMinor: number;
+    scheduledIncomeMinor: number;
     netExpenseMinor: number;
+    scheduledExpenseMinor: number;
     netSavingsMinor: number;
     savingsRatePct: number;
     overallBudgetLimitMinor: number | null;
@@ -83,35 +98,61 @@ interface FinanceApiData {
     dailyAverageExpenseMinor: number;
     daysElapsed: number;
     daysInMonth: number;
+    confidence: "low" | "moderate" | "high";
     explanation: string;
+  };
+  yearlyReport: {
+    year: string;
+    months: Array<{
+      monthKey: string;
+      label: string;
+      incomeMinor: number;
+      netExpenseMinor: number;
+      netSavingsMinor: number;
+    }>;
+    totalIncomeMinor: number;
+    totalExpenseMinor: number;
+    netSavingsMinor: number;
   };
 }
 
-export default function FinancePage() {
-  const [monthKey, setMonthKey] = React.useState(getCurrentMonthKey());
+function FinanceContent() {
+  const searchParams = useSearchParams();
+  const initialTab = (searchParams.get("tab") as "overview" | "transactions" | "budgets" | "subscriptions" | "reports") || "overview";
+  const initialMonth = searchParams.get("month") || getCurrentMonthKey();
+  const highlightedTxId = searchParams.get("txId");
+
+  const [monthKey, setMonthKey] = React.useState(initialMonth);
   const [data, setData] = React.useState<FinanceApiData | null>(null);
   const [loading, setLoading] = React.useState(true);
-  const [tab, setTab] = React.useState<"overview" | "transactions" | "budgets" | "subscriptions">(
-    "overview"
-  );
+  const [tab, setTab] = React.useState<"overview" | "transactions" | "budgets" | "subscriptions" | "reports">(initialTab);
+  const [ledgerScope, setLedgerScope] = React.useState<"month" | "range" | "all">("month");
+  const [rangeStart, setRangeStart] = React.useState("");
+  const [rangeEnd, setRangeEnd] = React.useState("");
   const [search, setSearch] = React.useState("");
   const [typeFilter, setTypeFilter] = React.useState("all");
 
   // Modals
   const [txModalOpen, setTxModalOpen] = React.useState(false);
+  const [editingTx, setEditingTx] = React.useState<Transaction | null>(null);
   const [csvModalOpen, setCsvModalOpen] = React.useState(false);
   const [accountModalOpen, setAccountModalOpen] = React.useState(false);
+  const [editingAccount, setEditingAccount] = React.useState<FinancialAccount | null>(null);
+  const [categoryModalOpen, setCategoryModalOpen] = React.useState(false);
   const [budgetModalOpen, setBudgetModalOpen] = React.useState(false);
+  const [goalModalOpen, setGoalModalOpen] = React.useState(false);
   const [subModalOpen, setSubModalOpen] = React.useState(false);
 
-  // New Tx Form
+  // Transaction Form (Create & Edit)
   const [txType, setTxType] = React.useState<"expense" | "income" | "refund" | "transfer">("expense");
   const [txAccountId, setTxAccountId] = React.useState("");
   const [txToAccountId, setTxToAccountId] = React.useState("");
   const [txCategoryId, setTxCategoryId] = React.useState("");
+  const [txParentId, setTxParentId] = React.useState("");
   const [txAmount, setTxAmount] = React.useState("");
   const [txMerchant, setTxMerchant] = React.useState("");
   const [txDesc, setTxDesc] = React.useState("");
+  const [txDateTime, setTxDateTime] = React.useState(() => toDateTimeLocalInput(new Date().toISOString()));
   const [txMethod, setTxMethod] = React.useState("upi");
   const [txShared, setTxShared] = React.useState(false);
   const [txSplitCount, setTxSplitCount] = React.useState("2");
@@ -124,14 +165,26 @@ export default function FinancePage() {
     Array<{ merchant: string; amount_minor: number; type: string; possibleDuplicate: boolean; occurred_at: string }>
   >([]);
 
-  // New Account
+  // Account Form
   const [accName, setAccName] = React.useState("");
   const [accType, setAccType] = React.useState<"bank" | "upi" | "cash" | "card" | "wallet">("bank");
+  const [accInstitution, setAccInstitution] = React.useState("");
   const [accBalance, setAccBalance] = React.useState("0");
+
+  // Category Form
+  const [catName, setCatName] = React.useState("");
+  const [catKind, setCatKind] = React.useState<"expense" | "income" | "both">("expense");
+  const [catColor, setCatColor] = React.useState("#6366f1");
 
   // Budget Form
   const [budgetCatId, setBudgetCatId] = React.useState("");
   const [budgetLimit, setBudgetLimit] = React.useState("");
+
+  // Goal Form + Custom Contribution
+  const [goalName, setGoalName] = React.useState("");
+  const [goalTarget, setGoalTarget] = React.useState("");
+  const [goalDate, setGoalDate] = React.useState("");
+  const [goalContribAmounts, setGoalContribAmounts] = React.useState<Record<string, string>>({});
 
   // Subscription Form
   const [subName, setSubName] = React.useState("");
@@ -159,43 +212,97 @@ export default function FinancePage() {
     void loadFinance();
   }, [loadFinance]);
 
-  async function handleCreateTransaction(e: React.FormEvent) {
+  function openNewTransactionModal() {
+    setEditingTx(null);
+    setTxType("expense");
+    setTxAmount("");
+    setTxMerchant("");
+    setTxDesc("");
+    setTxParentId("");
+    setTxShared(false);
+    setTxDateTime(toDateTimeLocalInput(new Date().toISOString(), data?.timezone || "Asia/Kolkata"));
+    setTxModalOpen(true);
+  }
+
+  function openEditTransactionModal(tx: Transaction) {
+    setEditingTx(tx);
+    setTxType(tx.type);
+    setTxAccountId(tx.account_id);
+    setTxCategoryId(tx.category_id || "");
+    setTxAmount((tx.amount_minor / 100).toFixed(2));
+    setTxMerchant(tx.merchant);
+    setTxDesc(tx.description);
+    setTxMethod(tx.payment_method);
+    setTxShared(tx.is_shared);
+    setTxSplitCount(String(tx.split_metadata?.total_people || 2));
+    setTxDateTime(toDateTimeLocalInput(tx.occurred_at, data?.timezone || "Asia/Kolkata"));
+    setTxModalOpen(true);
+  }
+
+  async function handleSaveTransaction(e: React.FormEvent) {
     e.preventDefault();
     if (!data) return;
     try {
       const amountMinor = parseToMinorUnits(txAmount, data.currency);
-      const res = await fetch("/api/finance", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          kind: "transaction",
-          account_id: txAccountId || data.accounts[0]?.id,
-          to_account_id: txType === "transfer" ? txToAccountId : null,
-          category_id: txCategoryId || null,
-          type: txType,
-          amount_minor: amountMinor,
-          currency: data.currency,
-          merchant: txMerchant,
-          description: txDesc,
-          payment_method: txMethod,
-          is_shared: txShared,
-          total_people: txShared ? Number(txSplitCount) : undefined,
-        }),
-      });
-      const json = await res.json();
-      if (!json.ok) {
-        toast.error(json.error?.message || "Failed to add transaction");
-        return;
-      }
-      if (json.data.duplicateWarning) {
-        toast.warning("Flagged as potential duplicate transaction. Approve in Transactions tab if intentional.");
+      const occurredIso = txDateTime ? new Date(txDateTime).toISOString() : new Date().toISOString();
+
+      if (editingTx) {
+        const res = await fetch(`/api/finance/transactions/${editingTx.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            type: txType,
+            account_id: txAccountId,
+            category_id: txCategoryId || null,
+            amount_minor: amountMinor,
+            merchant: txMerchant,
+            description: txDesc,
+            occurred_at: occurredIso,
+            payment_method: txMethod,
+            is_shared: txShared,
+            total_people: txShared ? Number(txSplitCount) : undefined,
+          }),
+        });
+        const json = await res.json();
+        if (!json.ok) {
+          toast.error(json.error?.message || "Could not update transaction");
+          return;
+        }
+        toast.success("Transaction updated");
       } else {
-        toast.success("Transaction recorded!");
+        const res = await fetch("/api/finance", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            kind: "transaction",
+            account_id: txAccountId || data.accounts[0]?.id,
+            to_account_id: txType === "transfer" ? txToAccountId : null,
+            category_id: txCategoryId || null,
+            parent_transaction_id: txType === "refund" && txParentId ? txParentId : null,
+            type: txType,
+            amount_minor: amountMinor,
+            currency: data.currency,
+            merchant: txMerchant,
+            description: txDesc,
+            occurred_at: occurredIso,
+            payment_method: txMethod,
+            is_shared: txShared,
+            total_people: txShared ? Number(txSplitCount) : undefined,
+          }),
+        });
+        const json = await res.json();
+        if (!json.ok) {
+          toast.error(json.error?.message || "Failed to add transaction");
+          return;
+        }
+        if (json.data.duplicateWarning) {
+          toast.warning("Flagged as potential duplicate. Approve in Transactions if intentional.");
+        } else {
+          toast.success("Transaction recorded!");
+        }
       }
+
       setTxModalOpen(false);
-      setTxAmount("");
-      setTxMerchant("");
-      setTxDesc("");
       void loadFinance();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Invalid amount");
@@ -210,6 +317,19 @@ export default function FinancePage() {
     });
     if (res.ok) {
       toast.success("Transaction approved and cleared");
+      void loadFinance();
+    }
+  }
+
+  async function handleToggleSplitSettled(tx: Transaction) {
+    const next = !tx.split_metadata?.settled;
+    const res = await fetch("/api/finance", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "settle_split", transaction_id: tx.id, settled: next }),
+    });
+    if (res.ok) {
+      toast.success(next ? "Marked split as settled" : "Marked split unsettled");
       void loadFinance();
     }
   }
@@ -238,9 +358,7 @@ export default function FinancePage() {
       }),
     });
     const json = await res.json();
-    if (json.ok) {
-      setCsvPreview(json.data.preview || []);
-    }
+    if (json.ok) setCsvPreview(json.data.preview || []);
   }
 
   async function handleCommitCsv() {
@@ -266,24 +384,58 @@ export default function FinancePage() {
     }
   }
 
-  async function handleCreateAccount(e: React.FormEvent) {
+  async function handleSaveAccount(e: React.FormEvent) {
     e.preventDefault();
     if (!data) return;
+    const balanceMinor = parseToMinorUnits(accBalance || "0", data.currency);
+    const res = await fetch("/api/finance", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        editingAccount
+          ? {
+              kind: "update_account",
+              id: editingAccount.id,
+              name: accName,
+              account_type: accType,
+              institution: accInstitution,
+              balance_minor: balanceMinor,
+            }
+          : {
+              kind: "account",
+              name: accName,
+              account_type: accType,
+              institution: accInstitution,
+              currency: data.currency,
+              balance_minor: balanceMinor,
+            }
+      ),
+    });
+    if (res.ok) {
+      toast.success(editingAccount ? "Account updated" : "Account added");
+      setAccountModalOpen(false);
+      setEditingAccount(null);
+      setAccName("");
+      void loadFinance();
+    }
+  }
+
+  async function handleCreateCategory(e: React.FormEvent) {
+    e.preventDefault();
     const res = await fetch("/api/finance", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        kind: "account",
-        name: accName,
-        account_type: accType,
-        currency: data.currency,
-        balance_minor: parseToMinorUnits(accBalance || "0", data.currency),
+        kind: "category",
+        name: catName,
+        category_kind: catKind,
+        color: catColor,
       }),
     });
     if (res.ok) {
-      toast.success("Account added");
-      setAccountModalOpen(false);
-      setAccName("");
+      toast.success("Custom category created");
+      setCategoryModalOpen(false);
+      setCatName("");
       void loadFinance();
     }
   }
@@ -306,6 +458,52 @@ export default function FinancePage() {
       setBudgetModalOpen(false);
       setBudgetLimit("");
       void loadFinance();
+    }
+  }
+
+  async function handleCreateGoal(e: React.FormEvent) {
+    e.preventDefault();
+    if (!data) return;
+    const res = await fetch("/api/finance", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: "savings_goal",
+        name: goalName,
+        target_minor: parseToMinorUnits(goalTarget, data.currency),
+        target_date: goalDate || null,
+      }),
+    });
+    if (res.ok) {
+      toast.success("Savings goal created");
+      setGoalModalOpen(false);
+      setGoalName("");
+      setGoalTarget("");
+      void loadFinance();
+    }
+  }
+
+  async function handleContributeGoal(goalId: string) {
+    if (!data) return;
+    const raw = goalContribAmounts[goalId] || "1000";
+    try {
+      const amountMinor = parseToMinorUnits(raw, data.currency);
+      if (amountMinor <= 0) return;
+      const res = await fetch("/api/finance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "contribute_goal",
+          goal_id: goalId,
+          amount_minor: amountMinor,
+        }),
+      });
+      if (res.ok) {
+        toast.success(`Added ${formatCurrencyMinor(amountMinor, data.currency, data.locale)} to goal!`);
+        void loadFinance();
+      }
+    } catch {
+      toast.error("Enter a valid contribution amount.");
     }
   }
 
@@ -333,21 +531,13 @@ export default function FinancePage() {
     }
   }
 
-  async function handleContributeGoal(goalId: string) {
-    if (!data) return;
+  async function handleToggleSub(sub: Subscription) {
     const res = await fetch("/api/finance", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        kind: "contribute_goal",
-        goal_id: goalId,
-        amount_minor: 100000, // ₹1,000 quick contribution
-      }),
+      body: JSON.stringify({ kind: "toggle_subscription", id: sub.id, is_active: !sub.is_active }),
     });
-    if (res.ok) {
-      toast.success(`Added ${formatCurrencyMinor(100000, data.currency, data.locale)} to goal!`);
-      void loadFinance();
-    }
+    if (res.ok) void loadFinance();
   }
 
   if (loading || !data) {
@@ -365,21 +555,16 @@ export default function FinancePage() {
     );
   }
 
-  const { currency, locale } = data;
+  const { currency, locale, timezone } = data;
   const catMap = new Map(data.categories.map((c) => [c.id, c]));
   const accMap = new Map(data.accounts.map((a) => [a.id, a]));
 
-  const filteredTx = data.transactions.filter((tx) => {
-    if (typeFilter !== "all" && tx.type !== typeFilter) return false;
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      return (
-        tx.merchant.toLowerCase().includes(q) ||
-        tx.description.toLowerCase().includes(q) ||
-        String(tx.amount_minor / 100).includes(q)
-      );
-    }
-    return true;
+  const filteredTx = filterTransactions(data.transactions, {
+    monthKey: ledgerScope === "month" ? monthKey : null,
+    startDate: ledgerScope === "range" ? rangeStart || null : null,
+    endDate: ledgerScope === "range" ? rangeEnd || null : null,
+    type: typeFilter,
+    search,
   });
 
   const overBudgetItems = data.categoryBreakdown.filter((c) => c.isOverBudget || c.isNearLimit);
@@ -388,6 +573,11 @@ export default function FinancePage() {
     Expense: Math.round(d.expenseMinor / 100),
     Income: Math.round(d.incomeMinor / 100),
   }));
+  const yearlyChartData = data.yearlyReport.months.map((m) => ({
+    month: m.label,
+    Income: Math.round(m.incomeMinor / 100),
+    Expense: Math.round(m.netExpenseMinor / 100),
+  }));
 
   return (
     <div className="space-y-6">
@@ -395,31 +585,34 @@ export default function FinancePage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">FinanceOS</h1>
           <p className="text-xs text-muted-foreground">
-            Integer minor-unit ledger, multi-account tracking, budgets, CSV import &amp; explainable forecasts
+            Track your spending, manage your budgets, and stay in control of your money
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor="finance-month-picker" className="sr-only">
+            Select month
+          </label>
           <Input
+            id="finance-month-picker"
             type="month"
             value={monthKey}
             onChange={(e) => setMonthKey(e.target.value)}
             className="w-36"
-            aria-label="Filter month"
           />
+          <Button variant="outline" size="sm" onClick={() => setCategoryModalOpen(true)}>
+            <Plus className="h-3.5 w-3.5" /> Category
+          </Button>
           <Button variant="outline" size="sm" onClick={() => setCsvModalOpen(true)}>
-            <Upload className="h-3.5 w-3.5" />
-            Import CSV
+            <Upload className="h-3.5 w-3.5" /> Import CSV
           </Button>
           <Button variant="outline" size="sm" asChild>
             <a href="/api/finance/export">
-              <Download className="h-3.5 w-3.5" />
-              Export CSV
+              <Download className="h-3.5 w-3.5" /> Export CSV
             </a>
           </Button>
-          <Button size="sm" onClick={() => setTxModalOpen(true)}>
-            <Plus className="h-3.5 w-3.5" />
-            Add Transaction
+          <Button size="sm" onClick={openNewTransactionModal}>
+            <Plus className="h-3.5 w-3.5" /> Add Transaction
           </Button>
         </div>
       </div>
@@ -429,9 +622,7 @@ export default function FinancePage() {
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
             <strong>Budget Alert:</strong>{" "}
-            {overBudgetItems
-              .map((c) => `${c.name} (${c.utilizationPct}% used)`)
-              .join(", ")}
+            {overBudgetItems.map((c) => `${c.name} (${c.utilizationPct}% used)`).join(", ")}
           </div>
         </div>
       )}
@@ -440,21 +631,23 @@ export default function FinancePage() {
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card>
           <CardHeader className="pb-1">
-            <CardTitle className="text-xs text-muted-foreground">Monthly Income</CardTitle>
+            <CardTitle className="text-xs text-muted-foreground">Received Income</CardTitle>
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
               {formatCurrencyMinor(data.summary.incomeMinor, currency, locale)}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Savings rate: {data.summary.savingsRatePct}%
+              {data.summary.scheduledIncomeMinor > 0
+                ? `+ ${formatCurrencyMinor(data.summary.scheduledIncomeMinor, currency, locale)} scheduled later`
+                : `Savings rate: ${data.summary.savingsRatePct}%`}
             </p>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="pb-1">
-            <CardTitle className="text-xs text-muted-foreground">Net Expenditure</CardTitle>
+            <CardTitle className="text-xs text-muted-foreground">Net Personal Spend</CardTitle>
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">
@@ -488,14 +681,19 @@ export default function FinancePage() {
 
         <Card>
           <CardHeader className="pb-1">
-            <CardTitle className="text-xs text-muted-foreground">Projected Month Spend</CardTitle>
+            <div className="flex items-center justify-between">
+              <CardTitle className="text-xs text-muted-foreground">Projected Month Spend</CardTitle>
+              <Badge variant={data.forecast.confidence === "low" ? "warning" : "secondary"}>
+                {data.forecast.confidence} conf.
+              </Badge>
+            </div>
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-indigo-600 dark:text-indigo-400">
               {formatCurrencyMinor(data.forecast.projectedMonthExpenseMinor, currency, locale)}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Run-rate: {formatCurrencyMinor(data.forecast.dailyAverageExpenseMinor, currency, locale)}/day
+              Available balance: {formatCurrencyMinor(data.availableBalanceMinor, currency, locale)}
             </p>
           </CardContent>
         </Card>
@@ -505,9 +703,10 @@ export default function FinancePage() {
       <div className="flex flex-wrap gap-2 border-b border-border pb-2">
         {[
           { id: "overview", label: "Analytics & Accounts" },
-          { id: "transactions", label: `Transactions (${data.transactions.length})` },
+          { id: "transactions", label: `Transactions (${filteredTx.length})` },
           { id: "budgets", label: "Budgets & Goals" },
           { id: "subscriptions", label: `Subscriptions (${data.subscriptions.length})` },
+          { id: "reports", label: "Yearly Report" },
         ].map((item) => (
           <button
             key={item.id}
@@ -549,7 +748,7 @@ export default function FinancePage() {
             <Card>
               <CardHeader>
                 <CardTitle>Category Spending</CardTitle>
-                <CardDescription>Breakdown for {monthKey}</CardDescription>
+                <CardDescription>Personal share breakdown for {monthKey}</CardDescription>
               </CardHeader>
               <CardContent className="h-72">
                 {data.categoryBreakdown.length === 0 ? (
@@ -572,9 +771,7 @@ export default function FinancePage() {
                         ))}
                       </Pie>
                       <Tooltip
-                        formatter={(val) =>
-                          formatCurrencyMinor(Number(val), currency, locale)
-                        }
+                        formatter={(val) => formatCurrencyMinor(Number(val), currency, locale)}
                       />
                     </PieChart>
                   </ResponsiveContainer>
@@ -588,9 +785,23 @@ export default function FinancePage() {
               <CardHeader className="flex-row items-center justify-between">
                 <div>
                   <CardTitle>Ledger Accounts</CardTitle>
-                  <CardDescription>Manually maintained Cash, UPI, Bank &amp; Cards</CardDescription>
+                  <CardDescription>
+                    Available: {formatCurrencyMinor(data.availableBalanceMinor, currency, locale)}
+                    {data.projectedBalanceMinor !== data.availableBalanceMinor &&
+                      ` • Projected: ${formatCurrencyMinor(data.projectedBalanceMinor, currency, locale)}`}
+                  </CardDescription>
                 </div>
-                <Button size="sm" variant="outline" onClick={() => setAccountModalOpen(true)}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setEditingAccount(null);
+                    setAccName("");
+                    setAccInstitution("");
+                    setAccBalance("0");
+                    setAccountModalOpen(true);
+                  }}
+                >
                   <Plus className="h-3.5 w-3.5" /> Add Account
                 </Button>
               </CardHeader>
@@ -606,8 +817,25 @@ export default function FinancePage() {
                         {acc.account_type} {acc.institution ? `• ${acc.institution}` : ""}
                       </div>
                     </div>
-                    <div className="font-mono font-semibold">
-                      {formatCurrencyMinor(acc.balance_minor, acc.currency, locale)}
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-semibold">
+                        {formatCurrencyMinor(acc.balance_minor, acc.currency, locale)}
+                      </span>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label={`Edit ${acc.name}`}
+                        onClick={() => {
+                          setEditingAccount(acc);
+                          setAccName(acc.name);
+                          setAccType(acc.account_type);
+                          setAccInstitution(acc.institution);
+                          setAccBalance((acc.balance_minor / 100).toFixed(2));
+                          setAccountModalOpen(true);
+                        }}
+                      >
+                        <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+                      </Button>
                     </div>
                   </div>
                 ))}
@@ -648,20 +876,56 @@ export default function FinancePage() {
         <Card>
           <CardHeader className="flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <CardTitle>Transaction Ledger</CardTitle>
-              <CardDescription>Search, filter, approve flagged duplicates, or delete</CardDescription>
+              <CardTitle>Transaction Ledger ({filteredTx.length})</CardTitle>
+              <CardDescription>
+                {ledgerScope === "month"
+                  ? `Showing transactions for ${monthKey}`
+                  : ledgerScope === "range"
+                    ? "Showing custom date range"
+                    : "Showing all-time ledger"}
+              </CardDescription>
             </div>
             <div className="flex flex-wrap gap-2">
+              <Select
+                aria-label="Ledger date scope"
+                value={ledgerScope}
+                onChange={(e) => setLedgerScope(e.target.value as typeof ledgerScope)}
+                className="w-36"
+              >
+                <option value="month">Selected Month</option>
+                <option value="range">Custom Range</option>
+                <option value="all">All Time</option>
+              </Select>
+              {ledgerScope === "range" && (
+                <>
+                  <Input
+                    aria-label="Start date"
+                    type="date"
+                    value={rangeStart}
+                    onChange={(e) => setRangeStart(e.target.value)}
+                    className="w-36"
+                  />
+                  <Input
+                    aria-label="End date"
+                    type="date"
+                    value={rangeEnd}
+                    onChange={(e) => setRangeEnd(e.target.value)}
+                    className="w-36"
+                  />
+                </>
+              )}
               <div className="relative">
                 <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
                 <Input
+                  aria-label="Search transactions"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Search merchant or amount..."
-                  className="pl-8 w-52"
+                  className="pl-8 w-48"
                 />
               </div>
               <Select
+                aria-label="Filter transaction type"
                 value={typeFilter}
                 onChange={(e) => setTypeFilter(e.target.value)}
                 className="w-32"
@@ -686,7 +950,9 @@ export default function FinancePage() {
                 return (
                   <div
                     key={tx.id}
-                    className="flex flex-col gap-2 rounded-lg border border-border p-3 sm:flex-row sm:items-center sm:justify-between"
+                    className={`flex flex-col gap-2 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between ${
+                      highlightedTxId === tx.id ? "border-indigo-500 bg-indigo-500/5" : "border-border"
+                    }`}
                   >
                     <div className="space-y-0.5">
                       <div className="flex flex-wrap items-center gap-2">
@@ -694,23 +960,27 @@ export default function FinancePage() {
                           {tx.merchant || tx.description || "Transaction"}
                         </span>
                         <Badge variant="secondary">{cat?.name || tx.type}</Badge>
-                        {tx.is_shared && tx.split_metadata && (
-                          <Badge variant="outline">
-                            Split 1/{tx.split_metadata.total_people} (Your share:{" "}
-                            {formatCurrencyMinor(tx.split_metadata.my_share_minor, currency, locale)})
-                          </Badge>
-                        )}
+                        {tx.status === "pending" && <Badge variant="warning">Scheduled</Badge>}
                         {tx.status === "flagged_duplicate" && (
                           <Badge variant="warning">Possible Duplicate</Badge>
                         )}
+                        {tx.is_shared && tx.split_metadata && (
+                          <Badge variant={tx.split_metadata.settled ? "success" : "outline"}>
+                            Your share:{" "}
+                            {formatCurrencyMinor(tx.split_metadata.my_share_minor, currency, locale)} /{" "}
+                            Total {formatCurrencyMinor(tx.amount_minor, currency, locale)} (
+                            {tx.split_metadata.settled ? "Settled" : "Unsettled"})
+                          </Badge>
+                        )}
                       </div>
                       <div className="text-xs text-muted-foreground">
-                        {tx.occurred_at.slice(0, 10)} • {acc?.name || "Account"} • {tx.payment_method.toUpperCase()}
+                        {formatDateTimeInTz(tx.occurred_at, timezone, locale)} • {acc?.name || "Account"} •{" "}
+                        {tx.payment_method.toUpperCase()}
                         {tx.description ? ` • ${tx.description}` : ""}
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                       <span
                         className={`font-mono text-sm font-semibold ${
                           tx.type === "income" || tx.type === "refund"
@@ -721,16 +991,32 @@ export default function FinancePage() {
                         {tx.type === "income" || tx.type === "refund" ? "+" : "-"}
                         {formatCurrencyMinor(tx.amount_minor, tx.currency, locale)}
                       </span>
+                      {tx.is_shared && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void handleToggleSplitSettled(tx)}
+                        >
+                          {tx.split_metadata?.settled ? "Unsettle" : "Settle"}
+                        </Button>
+                      )}
                       {tx.status === "flagged_duplicate" && (
                         <Button
                           size="sm"
                           variant="outline"
                           onClick={() => void handleApproveDuplicate(tx.id)}
                         >
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          Approve
+                          <CheckCircle2 className="h-3.5 w-3.5" /> Approve
                         </Button>
                       )}
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label={`Edit transaction ${tx.merchant}`}
+                        onClick={() => openEditTransactionModal(tx)}
+                      >
+                        <Pencil className="h-4 w-4 text-muted-foreground" />
+                      </Button>
                       <Button
                         size="icon"
                         variant="ghost"
@@ -790,9 +1076,14 @@ export default function FinancePage() {
           </Card>
 
           <Card>
-            <CardHeader>
-              <CardTitle>Savings Goals</CardTitle>
-              <CardDescription>Track targets and log quick contributions</CardDescription>
+            <CardHeader className="flex-row items-center justify-between">
+              <div>
+                <CardTitle>Savings Goals</CardTitle>
+                <CardDescription>Create goals and contribute any custom amount</CardDescription>
+              </div>
+              <Button size="sm" variant="outline" onClick={() => setGoalModalOpen(true)}>
+                <Plus className="h-3.5 w-3.5" /> New Goal
+              </Button>
             </CardHeader>
             <CardContent className="space-y-4">
               {data.savingsGoals.length === 0 ? (
@@ -813,13 +1104,30 @@ export default function FinancePage() {
                       <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
                         <div className="h-full bg-emerald-500" style={{ width: `${pct}%` }} />
                       </div>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => void handleContributeGoal(goal.id)}
-                      >
-                        + Contribute {formatCurrencyMinor(100000, currency, locale)}
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        <Input
+                          aria-label={`Contribution amount for ${goal.name}`}
+                          type="number"
+                          min="1"
+                          step="1"
+                          placeholder="Amount"
+                          value={goalContribAmounts[goal.id] ?? "1000"}
+                          onChange={(e) =>
+                            setGoalContribAmounts((prev) => ({
+                              ...prev,
+                              [goal.id]: e.target.value,
+                            }))
+                          }
+                          className="h-8 w-28 text-xs"
+                        />
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void handleContributeGoal(goal.id)}
+                        >
+                          Contribute
+                        </Button>
+                      </div>
                     </div>
                   );
                 })
@@ -834,7 +1142,7 @@ export default function FinancePage() {
           <CardHeader className="flex-row items-center justify-between">
             <div>
               <CardTitle>Recurring Subscriptions</CardTitle>
-              <CardDescription>Automated renewal tracking and reminder alerts</CardDescription>
+              <CardDescription>Automated renewal tracking and pause/resume controls</CardDescription>
             </div>
             <Button size="sm" onClick={() => setSubModalOpen(true)}>
               <Plus className="h-3.5 w-3.5" /> Add Subscription
@@ -847,13 +1155,27 @@ export default function FinancePage() {
                 className="flex items-center justify-between rounded-lg border border-border p-3 text-sm"
               >
                 <div>
-                  <div className="font-medium">{sub.name}</div>
+                  <div className="flex items-center gap-2 font-medium">
+                    <span>{sub.name}</span>
+                    <Badge variant={sub.is_active ? "success" : "secondary"}>
+                      {sub.is_active ? "Active" : "Paused"}
+                    </Badge>
+                  </div>
                   <div className="text-xs text-muted-foreground">
                     {sub.billing_cycle} • Next renewal: {sub.next_renewal_date}
                   </div>
                 </div>
-                <div className="font-mono font-semibold">
-                  {formatCurrencyMinor(sub.amount_minor, sub.currency, locale)}
+                <div className="flex items-center gap-3">
+                  <span className="font-mono font-semibold">
+                    {formatCurrencyMinor(sub.amount_minor, sub.currency, locale)}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void handleToggleSub(sub)}
+                  >
+                    {sub.is_active ? "Pause" : "Resume"}
+                  </Button>
                 </div>
               </div>
             ))}
@@ -861,87 +1183,192 @@ export default function FinancePage() {
         </Card>
       )}
 
-      {/* Add Transaction Modal */}
+      {tab === "reports" && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Yearly Financial Report ({data.yearlyReport.year})</CardTitle>
+            <CardDescription>
+              Total Income: {formatCurrencyMinor(data.yearlyReport.totalIncomeMinor, currency, locale)} •
+              Total Expense: {formatCurrencyMinor(data.yearlyReport.totalExpenseMinor, currency, locale)} •
+              Net Savings: {formatCurrencyMinor(data.yearlyReport.netSavingsMinor, currency, locale)}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="h-72">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={yearlyChartData}>
+                <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                <XAxis dataKey="month" tick={{ fontSize: 11 }} />
+                <YAxis tick={{ fontSize: 11 }} />
+                <Tooltip />
+                <Bar dataKey="Income" fill="#10b981" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="Expense" fill="#6366f1" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Add / Edit Transaction Modal */}
       <Dialog open={txModalOpen} onOpenChange={setTxModalOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Record Transaction</DialogTitle>
-            <DialogDescription>All amounts convert safely to integer minor units.</DialogDescription>
+            <DialogTitle>{editingTx ? "Edit Transaction" : "Record Transaction"}</DialogTitle>
+            <DialogDescription>
+              Exact date, time, account, and split-share tracking.
+            </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleCreateTransaction} className="space-y-3">
+          <form onSubmit={handleSaveTransaction} className="space-y-3">
             <div className="grid grid-cols-2 gap-2">
-              <Select
-                value={txType}
-                onChange={(e) => setTxType(e.target.value as typeof txType)}
-              >
-                <option value="expense">Expense</option>
-                <option value="income">Income</option>
-                <option value="refund">Refund</option>
-                <option value="transfer">Transfer</option>
-              </Select>
+              <div>
+                <label htmlFor="tx-type" className="text-xs font-medium">Type</label>
+                <Select
+                  id="tx-type"
+                  value={txType}
+                  onChange={(e) => setTxType(e.target.value as typeof txType)}
+                >
+                  <option value="expense">Expense</option>
+                  <option value="income">Income</option>
+                  <option value="refund">Refund</option>
+                  <option value="transfer">Transfer</option>
+                </Select>
+              </div>
+              <div>
+                <label htmlFor="tx-amount" className="text-xs font-medium">Amount ({currency})</label>
+                <Input
+                  id="tx-amount"
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  placeholder="Amount"
+                  value={txAmount}
+                  onChange={(e) => setTxAmount(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="tx-datetime" className="text-xs font-medium">Date &amp; Time</label>
               <Input
-                type="number"
-                step="0.01"
-                min="0.01"
-                placeholder="Amount"
-                value={txAmount}
-                onChange={(e) => setTxAmount(e.target.value)}
+                id="tx-datetime"
+                type="datetime-local"
+                value={txDateTime}
+                onChange={(e) => setTxDateTime(e.target.value)}
                 required
               />
             </div>
 
             <div className="grid grid-cols-2 gap-2">
-              <Select value={txAccountId} onChange={(e) => setTxAccountId(e.target.value)}>
-                {data.accounts.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </Select>
-
-              {txType === "transfer" ? (
-                <Select value={txToAccountId} onChange={(e) => setTxToAccountId(e.target.value)}>
-                  <option value="">Destination account...</option>
-                  {data.accounts
-                    .filter((a) => a.id !== txAccountId)
-                    .map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                      </option>
-                    ))}
-                </Select>
-              ) : (
-                <Select value={txCategoryId} onChange={(e) => setTxCategoryId(e.target.value)}>
-                  <option value="">Category (optional)</option>
-                  {data.categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
+              <div>
+                <label htmlFor="tx-account" className="text-xs font-medium">Account</label>
+                <Select
+                  id="tx-account"
+                  value={txAccountId}
+                  onChange={(e) => setTxAccountId(e.target.value)}
+                >
+                  {data.accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
                     </option>
                   ))}
                 </Select>
+              </div>
+
+              {txType === "transfer" ? (
+                <div>
+                  <label htmlFor="tx-to-account" className="text-xs font-medium">To Account</label>
+                  <Select
+                    id="tx-to-account"
+                    value={txToAccountId}
+                    onChange={(e) => setTxToAccountId(e.target.value)}
+                  >
+                    <option value="">Destination account...</option>
+                    {data.accounts
+                      .filter((a) => a.id !== txAccountId)
+                      .map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
+                  </Select>
+                </div>
+              ) : (
+                <div>
+                  <label htmlFor="tx-category" className="text-xs font-medium">Category</label>
+                  <Select
+                    id="tx-category"
+                    value={txCategoryId}
+                    onChange={(e) => setTxCategoryId(e.target.value)}
+                  >
+                    <option value="">Uncategorized</option>
+                    {data.categories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
               )}
             </div>
 
+            {txType === "refund" && !editingTx && (
+              <div>
+                <label htmlFor="tx-parent-ref" className="text-xs font-medium">
+                  Link to Original Expense (optional)
+                </label>
+                <Select
+                  id="tx-parent-ref"
+                  value={txParentId}
+                  onChange={(e) => setTxParentId(e.target.value)}
+                >
+                  <option value="">Standalone refund</option>
+                  {data.transactions
+                    .filter((t) => t.type === "expense")
+                    .slice(0, 20)
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.merchant} ({formatCurrencyMinor(t.amount_minor, t.currency, locale)})
+                      </option>
+                    ))}
+                </Select>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-2">
-              <Input
-                placeholder="Merchant / Counterparty"
-                value={txMerchant}
-                onChange={(e) => setTxMerchant(e.target.value)}
-                required
-              />
-              <Select value={txMethod} onChange={(e) => setTxMethod(e.target.value)}>
-                <option value="upi">UPI</option>
-                <option value="card">Card</option>
-                <option value="bank">Bank Transfer</option>
-                <option value="cash">Cash</option>
-              </Select>
+              <div>
+                <label htmlFor="tx-merchant" className="text-xs font-medium">Merchant / Counterparty</label>
+                <Input
+                  id="tx-merchant"
+                  placeholder="Merchant / Counterparty"
+                  value={txMerchant}
+                  onChange={(e) => setTxMerchant(e.target.value)}
+                  required
+                />
+              </div>
+              <div>
+                <label htmlFor="tx-method" className="text-xs font-medium">Payment Method</label>
+                <Select
+                  id="tx-method"
+                  value={txMethod}
+                  onChange={(e) => setTxMethod(e.target.value)}
+                >
+                  <option value="upi">UPI</option>
+                  <option value="card">Card</option>
+                  <option value="bank">Bank Transfer</option>
+                  <option value="cash">Cash</option>
+                </Select>
+              </div>
             </div>
 
-            <Input
-              placeholder="Notes / description (optional)"
-              value={txDesc}
-              onChange={(e) => setTxDesc(e.target.value)}
-            />
+            <div>
+              <label htmlFor="tx-desc" className="text-xs font-medium">Notes / Description</label>
+              <Input
+                id="tx-desc"
+                placeholder="Notes / description (optional)"
+                value={txDesc}
+                onChange={(e) => setTxDesc(e.target.value)}
+              />
+            </div>
 
             <div className="flex items-center justify-between rounded-lg border border-border p-2.5 text-xs">
               <label className="flex items-center gap-2 cursor-pointer">
@@ -960,7 +1387,7 @@ export default function FinancePage() {
                   value={txSplitCount}
                   onChange={(e) => setTxSplitCount(e.target.value)}
                   className="w-20 h-7 text-xs"
-                  aria-label="Number of people"
+                  aria-label="Number of people splitting"
                 />
               )}
             </div>
@@ -969,7 +1396,7 @@ export default function FinancePage() {
               <Button type="button" variant="outline" onClick={() => setTxModalOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit">Save Transaction</Button>
+              <Button type="submit">{editingTx ? "Update Transaction" : "Save Transaction"}</Button>
             </div>
           </form>
         </DialogContent>
@@ -985,7 +1412,11 @@ export default function FinancePage() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
+            <label htmlFor="csv-import-textarea" className="text-xs font-medium">
+              Paste CSV Content
+            </label>
             <Textarea
+              id="csv-import-textarea"
               rows={6}
               value={csvText}
               onChange={(e) => setCsvText(e.target.value)}
@@ -1025,35 +1456,105 @@ export default function FinancePage() {
         </DialogContent>
       </Dialog>
 
-      {/* Add Account Modal */}
+      {/* Add / Edit Account Modal */}
       <Dialog open={accountModalOpen} onOpenChange={setAccountModalOpen}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>Add Ledger Account</DialogTitle>
+            <DialogTitle>{editingAccount ? "Edit Account" : "Add Ledger Account"}</DialogTitle>
           </DialogHeader>
-          <form onSubmit={handleCreateAccount} className="space-y-3">
-            <Input
-              placeholder="Account name (e.g. ICICI Card)"
-              value={accName}
-              onChange={(e) => setAccName(e.target.value)}
-              required
-            />
-            <Select value={accType} onChange={(e) => setAccType(e.target.value as typeof accType)}>
-              <option value="bank">Bank Account</option>
-              <option value="upi">UPI Wallet</option>
-              <option value="card">Credit/Debit Card</option>
-              <option value="cash">Cash</option>
-              <option value="wallet">Digital Wallet</option>
-            </Select>
-            <Input
-              type="number"
-              step="0.01"
-              placeholder="Opening balance"
-              value={accBalance}
-              onChange={(e) => setAccBalance(e.target.value)}
-            />
+          <form onSubmit={handleSaveAccount} className="space-y-3">
+            <div>
+              <label htmlFor="acc-name" className="text-xs font-medium">Account Name</label>
+              <Input
+                id="acc-name"
+                placeholder="e.g. ICICI Card"
+                value={accName}
+                onChange={(e) => setAccName(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <label htmlFor="acc-type" className="text-xs font-medium">Account Type</label>
+              <Select
+                id="acc-type"
+                value={accType}
+                onChange={(e) => setAccType(e.target.value as typeof accType)}
+              >
+                <option value="bank">Bank Account</option>
+                <option value="upi">UPI Wallet</option>
+                <option value="card">Credit/Debit Card</option>
+                <option value="cash">Cash</option>
+                <option value="wallet">Digital Wallet</option>
+              </Select>
+            </div>
+            <div>
+              <label htmlFor="acc-inst" className="text-xs font-medium">Institution</label>
+              <Input
+                id="acc-inst"
+                placeholder="e.g. HDFC Bank"
+                value={accInstitution}
+                onChange={(e) => setAccInstitution(e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="acc-bal" className="text-xs font-medium">Balance ({currency})</label>
+              <Input
+                id="acc-bal"
+                type="number"
+                step="0.01"
+                value={accBalance}
+                onChange={(e) => setAccBalance(e.target.value)}
+              />
+            </div>
             <Button type="submit" className="w-full">
-              Create Account
+              {editingAccount ? "Save Account" : "Create Account"}
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Custom Category Modal */}
+      <Dialog open={categoryModalOpen} onOpenChange={setCategoryModalOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Create Custom Category</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleCreateCategory} className="space-y-3">
+            <div>
+              <label htmlFor="cat-name" className="text-xs font-medium">Category Name</label>
+              <Input
+                id="cat-name"
+                placeholder="e.g. Hostel Mess"
+                value={catName}
+                onChange={(e) => setCatName(e.target.value)}
+                required
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label htmlFor="cat-kind" className="text-xs font-medium">Type</label>
+                <Select
+                  id="cat-kind"
+                  value={catKind}
+                  onChange={(e) => setCatKind(e.target.value as typeof catKind)}
+                >
+                  <option value="expense">Expense</option>
+                  <option value="income">Income</option>
+                  <option value="both">Both</option>
+                </Select>
+              </div>
+              <div>
+                <label htmlFor="cat-color" className="text-xs font-medium">Color</label>
+                <Input
+                  id="cat-color"
+                  type="color"
+                  value={catColor}
+                  onChange={(e) => setCatColor(e.target.value)}
+                />
+              </div>
+            </div>
+            <Button type="submit" className="w-full">
+              Create Category
             </Button>
           </form>
         </DialogContent>
@@ -1066,26 +1567,81 @@ export default function FinancePage() {
             <DialogTitle>Set Monthly Budget ({monthKey})</DialogTitle>
           </DialogHeader>
           <form onSubmit={handleCreateBudget} className="space-y-3">
-            <Select value={budgetCatId} onChange={(e) => setBudgetCatId(e.target.value)}>
-              <option value="">Overall Monthly Budget</option>
-              {data.categories
-                .filter((c) => c.kind !== "income")
-                .map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-            </Select>
-            <Input
-              type="number"
-              min="1"
-              placeholder="Limit amount"
-              value={budgetLimit}
-              onChange={(e) => setBudgetLimit(e.target.value)}
-              required
-            />
+            <div>
+              <label htmlFor="budget-cat" className="text-xs font-medium">Category</label>
+              <Select
+                id="budget-cat"
+                value={budgetCatId}
+                onChange={(e) => setBudgetCatId(e.target.value)}
+              >
+                <option value="">Overall Monthly Budget</option>
+                {data.categories
+                  .filter((c) => c.kind !== "income")
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+              </Select>
+            </div>
+            <div>
+              <label htmlFor="budget-limit" className="text-xs font-medium">Limit ({currency})</label>
+              <Input
+                id="budget-limit"
+                type="number"
+                min="1"
+                placeholder="Limit amount"
+                value={budgetLimit}
+                onChange={(e) => setBudgetLimit(e.target.value)}
+                required
+              />
+            </div>
             <Button type="submit" className="w-full">
               Save Budget
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* New Savings Goal Modal */}
+      <Dialog open={goalModalOpen} onOpenChange={setGoalModalOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Create Savings Goal</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleCreateGoal} className="space-y-3">
+            <div>
+              <label htmlFor="goal-name" className="text-xs font-medium">Goal Name</label>
+              <Input
+                id="goal-name"
+                placeholder="e.g. Europe Trip Fund"
+                value={goalName}
+                onChange={(e) => setGoalName(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <label htmlFor="goal-target" className="text-xs font-medium">Target Amount ({currency})</label>
+              <Input
+                id="goal-target"
+                type="number"
+                min="1"
+                value={goalTarget}
+                onChange={(e) => setGoalTarget(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <label htmlFor="goal-date" className="text-xs font-medium">Target Date (optional)</label>
+              <Input
+                id="goal-date"
+                type="date"
+                value={goalDate}
+                onChange={(e) => setGoalDate(e.target.value)}
+              />
+            </div>
+            <Button type="submit" className="w-full">
+              Create Goal
             </Button>
           </form>
         </DialogContent>
@@ -1098,33 +1654,51 @@ export default function FinancePage() {
             <DialogTitle>Track Subscription</DialogTitle>
           </DialogHeader>
           <form onSubmit={handleCreateSubscription} className="space-y-3">
-            <Input
-              placeholder="Service name (e.g. Notion Plus)"
-              value={subName}
-              onChange={(e) => setSubName(e.target.value)}
-              required
-            />
-            <Input
-              type="number"
-              step="0.01"
-              min="1"
-              placeholder="Amount"
-              value={subAmount}
-              onChange={(e) => setSubAmount(e.target.value)}
-              required
-            />
-            <Select value={subCycle} onChange={(e) => setSubCycle(e.target.value as typeof subCycle)}>
-              <option value="monthly">Monthly</option>
-              <option value="yearly">Yearly</option>
-              <option value="quarterly">Quarterly</option>
-              <option value="weekly">Weekly</option>
-            </Select>
-            <Input
-              type="date"
-              value={subDate}
-              onChange={(e) => setSubDate(e.target.value)}
-              required
-            />
+            <div>
+              <label htmlFor="sub-name" className="text-xs font-medium">Service Name</label>
+              <Input
+                id="sub-name"
+                placeholder="e.g. Notion Plus"
+                value={subName}
+                onChange={(e) => setSubName(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <label htmlFor="sub-amount" className="text-xs font-medium">Amount ({currency})</label>
+              <Input
+                id="sub-amount"
+                type="number"
+                step="0.01"
+                min="1"
+                value={subAmount}
+                onChange={(e) => setSubAmount(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <label htmlFor="sub-cycle" className="text-xs font-medium">Billing Cycle</label>
+              <Select
+                id="sub-cycle"
+                value={subCycle}
+                onChange={(e) => setSubCycle(e.target.value as typeof subCycle)}
+              >
+                <option value="monthly">Monthly</option>
+                <option value="yearly">Yearly</option>
+                <option value="quarterly">Quarterly</option>
+                <option value="weekly">Weekly</option>
+              </Select>
+            </div>
+            <div>
+              <label htmlFor="sub-date" className="text-xs font-medium">Next Renewal Date</label>
+              <Input
+                id="sub-date"
+                type="date"
+                value={subDate}
+                onChange={(e) => setSubDate(e.target.value)}
+                required
+              />
+            </div>
             <Button type="submit" className="w-full">
               Add Subscription
             </Button>
@@ -1132,5 +1706,13 @@ export default function FinancePage() {
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+export default function FinancePage() {
+  return (
+    <Suspense fallback={<Skeleton className="h-72" />}>
+      <FinanceContent />
+    </Suspense>
   );
 }

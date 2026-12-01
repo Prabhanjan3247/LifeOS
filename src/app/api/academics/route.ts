@@ -4,11 +4,13 @@ import { requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore } from "@/lib/data/demo-store";
 import { listTable } from "@/lib/data/repository";
 import {
+  computeActualAndProjectedCgpa,
   computeAttendanceStats,
-  computeCgpa,
+  computeRequiredEsaMarks,
   computeSemesterSgpa,
-  DEFAULT_PES_ASSESSMENT_TEMPLATE,
   DEFAULT_PES_GRADE_BOUNDARIES,
+  DEFAULT_PES_STANDARD_TEMPLATE,
+  getSuggestedTemplateForCourse,
 } from "@/lib/domain/academic";
 import type {
   Assessment,
@@ -22,7 +24,9 @@ const CreateSemesterSchema = z.object({
   kind: z.literal("semester"),
   name: z.string().min(1).max(80),
   term_number: z.number().int().positive(),
-  is_current: z.boolean().default(true),
+  is_current: z.boolean().default(false),
+  recorded_sgpa: z.number().min(0).max(10).nullable().optional(),
+  recorded_credits: z.number().min(0).max(60).nullable().optional(),
 });
 
 const CreateCourseSchema = z.object({
@@ -31,9 +35,10 @@ const CreateCourseSchema = z.object({
   code: z.string().min(1).max(30),
   title: z.string().min(1).max(150),
   credits: z.number().positive().max(20),
+  has_lab: z.boolean().optional(),
   instructor: z.string().max(100).default(""),
   min_attendance_pct: z.number().min(0).max(100).default(75),
-  apply_pes_template: z.boolean().default(false),
+  apply_pes_template: z.boolean().default(true),
 });
 
 const CreateAssessmentSchema = z.object({
@@ -44,13 +49,19 @@ const CreateAssessmentSchema = z.object({
   max_marks: z.number().positive(),
   obtained_marks: z.number().min(0).nullable().default(null),
   weight_pct: z.number().min(0).max(100),
+  scaling_group: z.string().nullable().optional(),
+  group_weight_pct: z.number().min(0).max(100).nullable().optional(),
   due_at: z.string().nullable().optional(),
 });
 
 const UpdateAssessmentSchema = z.object({
   kind: z.literal("update_assessment"),
   id: z.string().min(1),
-  obtained_marks: z.number().min(0).nullable(),
+  title: z.string().min(1).max(120).optional(),
+  max_marks: z.number().positive().optional(),
+  weight_pct: z.number().min(0).max(100).optional(),
+  obtained_marks: z.number().min(0).nullable().optional(),
+  due_at: z.string().nullable().optional(),
 });
 
 const LogAttendanceSchema = z.object({
@@ -59,6 +70,33 @@ const LogAttendanceSchema = z.object({
   session_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   status: z.enum(["present", "absent", "excused", "cancelled"]),
   topic: z.string().max(120).default(""),
+});
+
+const BulkAttendanceSchema = z.object({
+  kind: z.literal("bulk_attendance"),
+  course_id: z.string().min(1),
+  session_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  present_count: z.number().int().min(0).max(50),
+  absent_count: z.number().int().min(0).max(50),
+  topic: z.string().max(120).default("Bulk logged sessions"),
+});
+
+const UpdateAttendanceSchema = z.object({
+  kind: z.literal("update_attendance"),
+  id: z.string().min(1),
+  status: z.enum(["present", "absent", "excused", "cancelled"]).optional(),
+  delete: z.boolean().optional(),
+});
+
+const UpdateBoundariesSchema = z.object({
+  kind: z.literal("update_boundaries"),
+  grade_boundaries: z.array(
+    z.object({
+      grade: z.string().min(1).max(4),
+      min_percentage: z.number().min(0).max(100),
+      grade_points: z.number().min(0).max(10),
+    })
+  ),
 });
 
 const ToggleUnitSchema = z.object({
@@ -73,6 +111,9 @@ const AcademicsPostSchema = z.discriminatedUnion("kind", [
   CreateAssessmentSchema,
   UpdateAssessmentSchema,
   LogAttendanceSchema,
+  BulkAttendanceSchema,
+  UpdateAttendanceSchema,
+  UpdateBoundariesSchema,
   ToggleUnitSchema,
 ]);
 
@@ -81,30 +122,50 @@ export async function GET() {
     const ctx = await requireAuthContext("academics:get");
     const [gradingSchemes, semesters, courses, assessments, attendanceRecords] = await Promise.all([
       listTable<GradingScheme>(ctx, "grading_schemes", (s) => s.gradingSchemes),
-      listTable<Semester>(ctx, "semesters", (s) => s.semesters),
+      listTable<Semester>(ctx, "semesters", (s) => s.semesters, { column: "term_number", ascending: false }),
       listTable<Course>(ctx, "courses", (s) => s.courses),
       listTable<Assessment>(ctx, "assessments", (s) => s.assessments),
-      listTable<AttendanceRecord>(ctx, "attendance_records", (s) => s.attendanceRecords),
+      listTable<AttendanceRecord>(ctx, "attendance_records", (s) => s.attendanceRecords, {
+        column: "session_date",
+      }),
     ]);
 
     const activeScheme = gradingSchemes.find((g) => g.is_default) ??
       gradingSchemes[0] ?? {
         id: "default-pes",
         user_id: ctx.userId,
-        name: "PES University 10-Point Template",
+        name: "PES University 10-Point Scheme",
         scale_max: 10,
         grade_boundaries: DEFAULT_PES_GRADE_BOUNDARIES,
-        assessment_template: DEFAULT_PES_ASSESSMENT_TEMPLATE,
+        assessment_template: DEFAULT_PES_STANDARD_TEMPLATE,
         is_default: true,
       };
 
     const semesterSgpas = semesters.map((sem) => {
       const semCourses = courses.filter((c) => c.semester_id === sem.id);
+      if (semCourses.length === 0 && sem.recorded_sgpa !== null && sem.recorded_sgpa !== undefined) {
+        return {
+          semesterId: sem.id,
+          name: sem.name,
+          isHistorical: true,
+          sgpa: sem.recorded_sgpa,
+          actualSgpa: sem.recorded_sgpa,
+          totalCredits: sem.recorded_credits ?? 0,
+          actualCompletedCredits: sem.recorded_credits ?? 0,
+          courseResults: [],
+        };
+      }
       const sgpaResult = computeSemesterSgpa(semCourses, assessments, activeScheme);
-      return { semesterId: sem.id, name: sem.name, ...sgpaResult };
+      return { semesterId: sem.id, name: sem.name, isHistorical: false, ...sgpaResult };
     });
 
-    const cgpa = computeCgpa(semesterSgpas);
+    const { actualCgpa, projectedCgpa } = computeActualAndProjectedCgpa(
+      semesters,
+      courses,
+      assessments,
+      activeScheme
+    );
+
     const attendanceByCourse = courses.map((course) => {
       const records = attendanceRecords.filter((r) => r.course_id === course.id);
       return {
@@ -112,6 +173,13 @@ export async function GET() {
         ...computeAttendanceStats(records, course.min_attendance_pct),
       };
     });
+
+    const requiredEsaByCourse = courses.map((course) => ({
+      courseId: course.id,
+      targets: ["S", "A", "B", "C"].map((g) =>
+        computeRequiredEsaMarks(course, assessments, activeScheme.grade_boundaries, g)
+      ),
+    }));
 
     return ok({
       gradingScheme: activeScheme,
@@ -121,8 +189,11 @@ export async function GET() {
       assessments,
       attendanceRecords,
       semesterSgpas,
-      cgpa,
+      cgpa: actualCgpa ?? projectedCgpa,
+      actualCgpa,
+      projectedCgpa,
       attendanceByCourse,
+      requiredEsaByCourse,
     });
   } catch (err) {
     return handleApiError(err);
@@ -141,6 +212,8 @@ export async function POST(req: Request) {
         name: body.name,
         term_number: body.term_number,
         is_current: body.is_current,
+        recorded_sgpa: body.recorded_sgpa ?? null,
+        recorded_credits: body.recorded_credits ?? null,
       };
       if (ctx.isDemo || !ctx.supabase) {
         getDemoStore().semesters.push(sem);
@@ -152,6 +225,7 @@ export async function POST(req: Request) {
     }
 
     if (body.kind === "course") {
+      const hasLab = body.has_lab !== undefined ? body.has_lab : body.credits >= 5;
       const course: Course = {
         id: crypto.randomUUID(),
         user_id: ctx.userId,
@@ -159,6 +233,7 @@ export async function POST(req: Request) {
         code: body.code,
         title: body.title,
         credits: body.credits,
+        has_lab: hasLab,
         instructor: body.instructor,
         min_attendance_pct: body.min_attendance_pct,
         syllabus_units: [
@@ -169,8 +244,9 @@ export async function POST(req: Request) {
         ],
       };
 
+      const template = getSuggestedTemplateForCourse(body.credits, hasLab);
       const templateAssessments: Assessment[] = body.apply_pes_template
-        ? DEFAULT_PES_ASSESSMENT_TEMPLATE.map((item) => ({
+        ? template.map((item) => ({
             id: crypto.randomUUID(),
             user_id: ctx.userId,
             course_id: course.id,
@@ -179,6 +255,8 @@ export async function POST(req: Request) {
             max_marks: item.max_marks,
             obtained_marks: null,
             weight_pct: item.weight_pct,
+            scaling_group: item.scaling_group ?? null,
+            group_weight_pct: item.group_weight_pct ?? null,
             status: "upcoming",
           }))
         : [];
@@ -198,6 +276,9 @@ export async function POST(req: Request) {
     }
 
     if (body.kind === "assessment") {
+      if (body.obtained_marks !== null && body.obtained_marks > body.max_marks) {
+        throw new ApiError(400, "INVALID_MARKS", "Obtained marks cannot exceed max marks.");
+      }
       const assessment: Assessment = {
         id: crypto.randomUUID(),
         user_id: ctx.userId,
@@ -207,6 +288,8 @@ export async function POST(req: Request) {
         max_marks: body.max_marks,
         obtained_marks: body.obtained_marks,
         weight_pct: body.weight_pct,
+        scaling_group: body.scaling_group ?? null,
+        group_weight_pct: body.group_weight_pct ?? null,
         due_at: body.due_at ?? null,
         status: body.obtained_marks !== null ? "completed" : "upcoming",
       };
@@ -223,16 +306,32 @@ export async function POST(req: Request) {
       if (ctx.isDemo || !ctx.supabase) {
         const a = getDemoStore().assessments.find((x) => x.id === body.id);
         if (!a) throw new ApiError(404, "NOT_FOUND", "Assessment not found.");
-        a.obtained_marks = body.obtained_marks;
-        a.status = body.obtained_marks !== null ? "completed" : "upcoming";
+        const nextMax = body.max_marks ?? a.max_marks;
+        if (body.obtained_marks !== undefined && body.obtained_marks !== null && body.obtained_marks > nextMax) {
+          throw new ApiError(400, "INVALID_MARKS", "Obtained marks cannot exceed max marks.");
+        }
+        if (body.title !== undefined) a.title = body.title;
+        if (body.max_marks !== undefined) a.max_marks = body.max_marks;
+        if (body.weight_pct !== undefined) a.weight_pct = body.weight_pct;
+        if (body.due_at !== undefined) a.due_at = body.due_at;
+        if (body.obtained_marks !== undefined) {
+          a.obtained_marks = body.obtained_marks;
+          a.status = body.obtained_marks !== null ? "completed" : "upcoming";
+        }
         return ok({ assessment: a });
+      }
+      const updates: Record<string, unknown> = {};
+      if (body.title !== undefined) updates.title = body.title;
+      if (body.max_marks !== undefined) updates.max_marks = body.max_marks;
+      if (body.weight_pct !== undefined) updates.weight_pct = body.weight_pct;
+      if (body.due_at !== undefined) updates.due_at = body.due_at;
+      if (body.obtained_marks !== undefined) {
+        updates.obtained_marks = body.obtained_marks;
+        updates.status = body.obtained_marks !== null ? "completed" : "upcoming";
       }
       const { data, error } = await ctx.supabase
         .from("assessments")
-        .update({
-          obtained_marks: body.obtained_marks,
-          status: body.obtained_marks !== null ? "completed" : "upcoming",
-        })
+        .update(updates)
         .eq("id", body.id)
         .eq("user_id", ctx.userId)
         .select("*")
@@ -251,12 +350,97 @@ export async function POST(req: Request) {
         topic: body.topic,
       };
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().attendanceRecords.push(rec);
+        getDemoStore().attendanceRecords.unshift(rec);
       } else {
         const { error } = await ctx.supabase.from("attendance_records").insert(rec);
         if (error) throw error;
       }
       return ok({ attendanceRecord: rec }, 201);
+    }
+
+    if (body.kind === "bulk_attendance") {
+      const records: AttendanceRecord[] = [
+        ...Array.from({ length: body.present_count }, (_, i) => ({
+          id: crypto.randomUUID(),
+          user_id: ctx.userId,
+          course_id: body.course_id,
+          session_date: body.session_date,
+          status: "present" as const,
+          topic: `${body.topic} (#${i + 1})`,
+        })),
+        ...Array.from({ length: body.absent_count }, (_, i) => ({
+          id: crypto.randomUUID(),
+          user_id: ctx.userId,
+          course_id: body.course_id,
+          session_date: body.session_date,
+          status: "absent" as const,
+          topic: `${body.topic} (Absent #${i + 1})`,
+        })),
+      ];
+      if (records.length > 0) {
+        if (ctx.isDemo || !ctx.supabase) {
+          getDemoStore().attendanceRecords.unshift(...records);
+        } else {
+          const { error } = await ctx.supabase.from("attendance_records").insert(records);
+          if (error) throw error;
+        }
+      }
+      return ok({ createdCount: records.length }, 201);
+    }
+
+    if (body.kind === "update_attendance") {
+      if (ctx.isDemo || !ctx.supabase) {
+        const store = getDemoStore();
+        if (body.delete) {
+          store.attendanceRecords = store.attendanceRecords.filter((r) => r.id !== body.id);
+          return ok({ deleted: true });
+        }
+        const rec = store.attendanceRecords.find((r) => r.id === body.id);
+        if (!rec) throw new ApiError(404, "NOT_FOUND", "Attendance record not found.");
+        if (body.status) rec.status = body.status;
+        return ok({ attendanceRecord: rec });
+      }
+      if (body.delete) {
+        await ctx.supabase
+          .from("attendance_records")
+          .delete()
+          .eq("id", body.id)
+          .eq("user_id", ctx.userId);
+        return ok({ deleted: true });
+      }
+      const { data, error } = await ctx.supabase
+        .from("attendance_records")
+        .update({ status: body.status })
+        .eq("id", body.id)
+        .eq("user_id", ctx.userId)
+        .select("*")
+        .single();
+      if (error || !data) throw new ApiError(404, "NOT_FOUND", "Attendance record not found.");
+      return ok({ attendanceRecord: data });
+    }
+
+    if (body.kind === "update_boundaries") {
+      if (ctx.isDemo || !ctx.supabase) {
+        const scheme = getDemoStore().gradingSchemes[0];
+        if (scheme) scheme.grade_boundaries = body.grade_boundaries;
+        return ok({ gradingScheme: scheme });
+      }
+      const { data: existing } = await ctx.supabase
+        .from("grading_schemes")
+        .select("*")
+        .eq("user_id", ctx.userId)
+        .eq("is_default", true)
+        .maybeSingle();
+      if (!existing) throw new ApiError(404, "NOT_FOUND", "Default grading scheme not found.");
+      const { data: updated, error } = await ctx.supabase
+        .from("grading_schemes")
+        .update({ grade_boundaries: body.grade_boundaries })
+        .eq("id", existing.id)
+        .eq("user_id", ctx.userId)
+        .select("*")
+        .single();
+      if (error) throw error;
+      return ok({ gradingScheme: updated });
     }
 
     // toggle_unit

@@ -1,12 +1,20 @@
 import { z } from "zod";
-import { computeAttendanceStats, computeSemesterSgpa } from "@/lib/domain/academic";
+import {
+  computeActualAndProjectedCgpa,
+  computeAttendanceStats,
+  computeSemesterSgpa,
+} from "@/lib/domain/academic";
 import { analyzeJobRequirements } from "@/lib/domain/career";
 import {
   computeCategoryBreakdown,
   computeMonthlySummary,
+  getPreviousMonthKey,
 } from "@/lib/domain/finance";
 import { computeHabitStreak } from "@/lib/domain/habits";
-import { computeKeywordRelevance } from "@/lib/domain/rag";
+import {
+  computeKeywordRelevance,
+  MIN_RAG_RELEVANCE_THRESHOLD,
+} from "@/lib/domain/rag";
 import { wrapUntrustedDocumentForPrompt } from "@/lib/security/sanitize";
 import { formatCurrencyMinor, getCurrentMonthKey, parseToMinorUnits } from "@/lib/utils";
 import type {
@@ -21,6 +29,7 @@ import type {
   HabitLog,
   JobApplication,
   KnowledgeNote,
+  Semester,
   Skill,
   Subscription,
   TaskItem,
@@ -37,6 +46,7 @@ export interface UserDataSnapshot {
   subscriptions: Subscription[];
   tasks: TaskItem[];
   calendarEvents: CalendarEvent[];
+  semesters?: Semester[];
   courses: Course[];
   assessments: Assessment[];
   attendanceRecords: AttendanceRecord[];
@@ -114,32 +124,94 @@ export const ProposeCalendarEventSchema = z.object({
   location: z.string().default(""),
 });
 
+const MONTH_NAMES: Record<string, number> = {
+  jan: 1, january: 1,
+  feb: 2, february: 2,
+  mar: 3, march: 3,
+  apr: 4, april: 4,
+  may: 5,
+  jun: 6, june: 6,
+  jul: 7, july: 7,
+  aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9,
+  oct: 10, october: 10,
+  nov: 11, november: 11,
+  dec: 12, december: 12,
+};
+
+/**
+ * Extracts a YYYY-MM month key from natural language queries such as
+ * "November 2026", "Nov 26", "2026-11", "last month", or "this month".
+ */
+export function extractMonthKeyFromQuery(
+  query: string,
+  referenceDate: Date = new Date(),
+  timezone: string = "Asia/Kolkata"
+): string {
+  const currentMonthKey = getCurrentMonthKey(referenceDate, timezone);
+  const currentYear = Number(currentMonthKey.split("-")[0]);
+  const currentMonth = Number(currentMonthKey.split("-")[1]);
+  const lower = query.toLowerCase();
+
+  if (/\b(last|previous)\s+month\b/.test(lower)) {
+    return getPreviousMonthKey(currentMonthKey);
+  }
+  if (/\b(this|current)\s+month\b/.test(lower)) {
+    return currentMonthKey;
+  }
+
+  const isoMatch = lower.match(/\b(20\d{2})-(0[1-9]|1[0-2])\b/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2]}`;
+  }
+
+  const monthRegex =
+    /\b(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)\b(?:\s*(?:,|\s)?\s*(20\d{2}))?/i;
+  const mMatch = lower.match(monthRegex);
+  if (mMatch) {
+    const monthNum = MONTH_NAMES[mMatch[1].toLowerCase()];
+    let yearNum = mMatch[2] ? Number(mMatch[2]) : currentYear;
+    // If user asks e.g. "November" in January without year, pick previous year
+    if (!mMatch[2] && monthNum > currentMonth) {
+      yearNum = currentYear - 1;
+    }
+    return `${yearNum}-${String(monthNum).padStart(2, "0")}`;
+  }
+
+  return currentMonthKey;
+}
+
 /**
  * Executes strictly scoped, read-only deterministic backend tools and/or
  * creates validated write proposals requiring explicit user approval.
  */
 export function runDeterministicLifeAiQuery(
   prompt: string,
-  snapshot: UserDataSnapshot
+  snapshot: UserDataSnapshot,
+  historyContext?: string
 ): {
   answer: string;
   toolsUsed: ToolInvocationRecord[];
   citations: DocumentCitation[];
   proposals: ProposedWriteAction[];
+  calculationsExplanation: string[];
   untrustedContextForLlm: string;
 } {
+  const combinedQuery = historyContext ? `${historyContext} ${prompt}` : prompt;
   const lower = prompt.toLowerCase();
-  const monthKey = getCurrentMonthKey();
+  const tz = snapshot.profile.timezone || "Asia/Kolkata";
+  const monthKey = extractMonthKeyFromQuery(combinedQuery, new Date(), tz);
   const currency = snapshot.profile.currency || "INR";
   const locale = snapshot.profile.locale || "en-IN";
   const toolsUsed: ToolInvocationRecord[] = [];
   const citations: DocumentCitation[] = [];
   const proposals: ProposedWriteAction[] = [];
   const sections: string[] = [];
+  const calculationsExplanation: string[] = [];
   const contextBlocks: string[] = [];
 
   // 1. Finance & Subscriptions
-  if (/spend|spent|expense|food|budget|income|savings|money|subscription|renew/.test(lower)) {
+  if (/spend|spent|expense|food|grocer|travel|budget|income|savings|money|subscription|renew|how much/.test(lower)) {
     const summary = computeMonthlySummary(snapshot.transactions, snapshot.budgets, monthKey);
     const categories = computeCategoryBreakdown(
       snapshot.transactions,
@@ -152,7 +224,7 @@ export function runDeterministicLifeAiQuery(
       tool: "get_expense_summary",
       mode: "read_only",
       input: { monthKey },
-      outputSummary: `Net spend ${formatCurrencyMinor(summary.netExpenseMinor, currency, locale)}, Income ${formatCurrencyMinor(summary.incomeMinor, currency, locale)}`,
+      outputSummary: `Net spend ${formatCurrencyMinor(summary.netExpenseMinor, currency, locale)}, Received income ${formatCurrencyMinor(summary.incomeMinor, currency, locale)}`,
     });
     toolsUsed.push({
       tool: "get_budget_status",
@@ -161,18 +233,38 @@ export function runDeterministicLifeAiQuery(
       outputSummary: `Remaining budget: ${summary.remainingBudgetMinor !== null ? formatCurrencyMinor(summary.remainingBudgetMinor, currency, locale) : "No budget set"}`,
     });
 
-    const foodCat = categories.find((c) => c.name.toLowerCase().includes("food"));
-    if (lower.includes("food") && foodCat) {
-      const foodBudgetStr = foodCat.budgetLimitMinor
-        ? ` out of your ${formatCurrencyMinor(foodCat.budgetLimitMinor, currency, locale)} Food & Dining budget (${foodCat.utilizationPct}% used)`
+    calculationsExplanation.push(
+      `Filtered cleared transactions with occurred_at in ${monthKey} (excluding future-dated scheduled items and flagged duplicates), summing integer minor units.`
+    );
+
+    const matchedCat = categories.find(
+      (c) =>
+        (lower.includes("food") && c.name.toLowerCase().includes("food")) ||
+        (lower.includes("grocer") && c.name.toLowerCase().includes("grocer")) ||
+        (lower.includes("travel") && c.name.toLowerCase().includes("travel"))
+    );
+
+    if (lower.includes("food") || lower.includes("grocer") || lower.includes("travel")) {
+      const catLabel = lower.includes("food")
+        ? "Food & Dining"
+        : lower.includes("grocer")
+          ? "Groceries"
+          : "Transport & Travel";
+      const spent = matchedCat?.spentMinor ?? 0;
+      const budgetNote = matchedCat?.budgetLimitMinor
+        ? ` out of your ${formatCurrencyMinor(matchedCat.budgetLimitMinor, currency, locale)} budget (${matchedCat.utilizationPct}% used)`
         : "";
       sections.push(
-        `**Food & Dining (${monthKey}):** You spent **${formatCurrencyMinor(foodCat.spentMinor, currency, locale)}**${foodBudgetStr}.`
+        `**${catLabel} (${monthKey}):** You spent **${formatCurrencyMinor(spent, currency, locale)}**${budgetNote}.`
       );
     }
 
     sections.push(
-      `**Monthly Finance Summary (${monthKey}):** Income **${formatCurrencyMinor(summary.incomeMinor, currency, locale)}**, Net Expenses **${formatCurrencyMinor(summary.netExpenseMinor, currency, locale)}**, Savings Rate **${summary.savingsRatePct}%**` +
+      `**Monthly Finance Summary (${monthKey}):** Received Income **${formatCurrencyMinor(summary.incomeMinor, currency, locale)}**` +
+        (summary.scheduledIncomeMinor > 0
+          ? ` (+ ${formatCurrencyMinor(summary.scheduledIncomeMinor, currency, locale)} scheduled)`
+          : "") +
+        `, Net Expenses **${formatCurrencyMinor(summary.netExpenseMinor, currency, locale)}**, Savings Rate **${summary.savingsRatePct}%**` +
         (summary.remainingBudgetMinor !== null
           ? `, Remaining Budget **${formatCurrencyMinor(summary.remainingBudgetMinor, currency, locale)}**.`
           : ".")
@@ -240,12 +332,23 @@ export function runDeterministicLifeAiQuery(
       snapshot.assessments,
       snapshot.gradingScheme
     );
+    const cgpaSummary = computeActualAndProjectedCgpa(
+      snapshot.semesters ?? [],
+      snapshot.courses,
+      snapshot.assessments,
+      snapshot.gradingScheme
+    );
+
     toolsUsed.push({
       tool: "calculate_sgpa",
       mode: "read_only",
       input: { courses: snapshot.courses.length },
-      outputSummary: `Projected SGPA ${sgpa.sgpa} across ${sgpa.totalCredits} credits`,
+      outputSummary: `Projected SGPA ${sgpa.sgpa.toFixed(2)}, Actual CGPA ${cgpaSummary.actualCgpa?.toFixed(2) ?? "N/A"}`,
     });
+
+    calculationsExplanation.push(
+      `Computed SGPA using configured PES-style weights (standard 40/40/10/100 and combined (ESA+Lab)/120*50 for lab-inclusive courses).`
+    );
 
     const attSummaries = snapshot.courses.map((course) => {
       const records = snapshot.attendanceRecords.filter((r) => r.course_id === course.id);
@@ -261,9 +364,9 @@ export function runDeterministicLifeAiQuery(
     });
 
     sections.push(
-      `**AcademicOS Summary:** Projected SGPA is **${sgpa.sgpa.toFixed(2)}** (${sgpa.totalCredits} graded credits).\n` +
+      `**AcademicOS Summary:** Actual Cumulative CGPA is **${cgpaSummary.actualCgpa !== null ? cgpaSummary.actualCgpa.toFixed(2) : "N/A"}** | Current Projected Semester SGPA is **${sgpa.sgpa.toFixed(2)}**.\n` +
         sgpa.courseResults
-          .map((cr) => `- **${cr.code} ${cr.title}**: ${cr.projectedPercentage}% (${cr.grade})`)
+          .map((cr) => `- **${cr.code} ${cr.title}**: ${cr.projectedPercentage.toFixed(2)}% (${cr.grade})`)
           .join("\n")
     );
 
@@ -271,14 +374,16 @@ export function runDeterministicLifeAiQuery(
     if (shortages.length > 0 || lower.includes("attendance")) {
       sections.push(
         `**Attendance Status:**\n${attSummaries
-          .map(
-            ({ course, stats }) =>
-              `- **${course.code}**: ${stats.percentage}% (${stats.present + stats.excused}/${stats.conducted}) — ${
-                stats.isShortage
-                  ? `Needs ${stats.classesNeededToRecover} consecutive classes for ${stats.minRequiredPct}%`
-                  : `Safe to skip ${stats.safeToSkipClasses} class(es)`
-              }`
-          )
+          .map(({ course, stats }) => {
+            if (stats.percentage === null) {
+              return `- **${course.code}**: N/A — No classes recorded`;
+            }
+            return `- **${course.code}**: ${stats.percentage}% (${stats.present + stats.excused}/${stats.conducted}) — ${
+              stats.isShortage
+                ? `Needs ${stats.classesNeededToRecover} consecutive classes for ${stats.minRequiredPct}%`
+                : `Safe to skip ${stats.safeToSkipClasses} class(es)`
+            }`;
+          })
           .join("\n")}`
       );
     }
@@ -302,9 +407,10 @@ export function runDeterministicLifeAiQuery(
     sections.push(`**HabitOS Progress:**\n${habitLines.join("\n")}`);
   }
 
-  // 5. CareerOS JD / Resume Comparison
+  // 5. CareerOS JD / Resume Comparison (uses ACTUAL CGPA, never projected!)
   if (/resume|job|jd|skill|career|interview|eligibility|compare/.test(lower)) {
-    const sgpa = computeSemesterSgpa(
+    const cgpaSummary = computeActualAndProjectedCgpa(
+      snapshot.semesters ?? [],
       snapshot.courses,
       snapshot.assessments,
       snapshot.gradingScheme
@@ -314,28 +420,29 @@ export function runDeterministicLifeAiQuery(
     const analysis = analyzeJobRequirements(
       jdText,
       snapshot.skills,
-      sgpa.sgpa || null,
+      cgpaSummary.actualCgpa,
       targetApp?.min_cgpa ?? null
     );
 
     toolsUsed.push({
       tool: "analyze_job_requirements",
       mode: "read_only",
-      input: { application: targetApp?.company ?? "custom_text" },
-      outputSummary: `${analysis.matchScorePct}% skill match`,
+      input: { application: targetApp?.company ?? "custom_text", actualCgpa: cgpaSummary.actualCgpa },
+      outputSummary: `${analysis.matchScorePct}% mandatory skill match`,
     });
 
     sections.push(
       `**CareerOS Skill-Gap Analysis${targetApp ? ` (${targetApp.company} — ${targetApp.role})` : ""}:**\n` +
-        `- Skill Match: **${analysis.matchScorePct}%**\n` +
-        `- Matched: ${analysis.matchedSkills.join(", ") || "None"}\n` +
-        `- Missing: ${analysis.missingSkills.join(", ") || "None"}\n` +
+        `- Mandatory Skill Match: **${analysis.matchScorePct}%** (Matched: ${analysis.matchedSkills.join(", ") || "None"} | Missing: ${analysis.missingSkills.join(", ") || "None"})\n` +
+        (analysis.preferredSkills.length > 0
+          ? `- Optional / Preferred Match: **${analysis.preferredMatchScorePct}%** (${analysis.preferredMatchedSkills.join(", ") || "None"})\n`
+          : "") +
         `- Eligibility: ${analysis.eligibilityNote}`
     );
   }
 
-  // 6. Document & Note Search (RAG)
-  if (/find|receipt|document|note|vault|brain|ticket|certificate|laptop|where is/.test(lower) || sections.length === 0) {
+  // 6. Document & Note Search (RAG) with strict relevance threshold
+  if (/find|receipt|document|note|vault|brain|ticket|certificate|laptop|where is|algorithm|deadlock/.test(lower) || sections.length === 0) {
     const docMatches = snapshot.documents
       .map((d) => ({
         sourceType: "document" as const,
@@ -343,9 +450,13 @@ export function runDeterministicLifeAiQuery(
         title: d.title,
         excerpt: d.summary || d.extracted_text.slice(0, 220),
         fullText: `${d.title}\n${d.summary}\n${d.extracted_text}`,
-        score: computeKeywordRelevance(prompt, `${d.title} ${d.category} ${d.tags.join(" ")} ${d.summary} ${d.extracted_text}`),
+        score: computeKeywordRelevance(
+          prompt,
+          `${d.title} ${d.category} ${d.tags.join(" ")} ${d.summary} ${d.extracted_text}`,
+          d.title
+        ),
       }))
-      .filter((m) => m.score > 0);
+      .filter((m) => m.score >= MIN_RAG_RELEVANCE_THRESHOLD);
 
     const noteMatches = snapshot.notes
       .map((n) => ({
@@ -354,9 +465,13 @@ export function runDeterministicLifeAiQuery(
         title: n.title,
         excerpt: n.content_md.slice(0, 220),
         fullText: `${n.title}\n${n.content_md}`,
-        score: computeKeywordRelevance(prompt, `${n.title} ${n.tags.join(" ")} ${n.content_md}`),
+        score: computeKeywordRelevance(
+          prompt,
+          `${n.title} ${n.tags.join(" ")} ${n.content_md}`,
+          n.title
+        ),
       }))
-      .filter((m) => m.score > 0);
+      .filter((m) => m.score >= MIN_RAG_RELEVANCE_THRESHOLD);
 
     const combined = [...docMatches, ...noteMatches]
       .sort((a, b) => b.score - a.score)
@@ -365,8 +480,8 @@ export function runDeterministicLifeAiQuery(
     toolsUsed.push({
       tool: "search_documents",
       mode: "read_only",
-      input: { query: prompt.slice(0, 80) },
-      outputSummary: `${combined.length} matching source(s)`,
+      input: { query: prompt.slice(0, 80), threshold: MIN_RAG_RELEVANCE_THRESHOLD },
+      outputSummary: `${combined.length} relevant source(s)`,
     });
 
     for (const m of combined) {
@@ -383,7 +498,7 @@ export function runDeterministicLifeAiQuery(
     if (combined.length > 0) {
       sections.push(
         `**Referenced VaultOS & BrainOS Sources:**\n${combined
-          .map((c) => `- [${c.sourceType.toUpperCase()}] **${c.title}** — ${c.excerpt.slice(0, 140)}`)
+          .map((c) => `- [${c.sourceType.toUpperCase()}] **${c.title}** (${Math.round(c.score * 100)}% relevance) — ${c.excerpt.slice(0, 140)}`)
           .join("\n")}`
       );
     }
@@ -471,13 +586,14 @@ export function runDeterministicLifeAiQuery(
   const answer =
     sections.length > 0
       ? sections.join("\n\n")
-      : "I checked your LifeOS workspace using read-only tools. Try asking about your monthly spending, upcoming deadlines, semester SGPA, attendance, subscriptions, habits, or documents.";
+      : "I checked your LifeOS workspace using read-only tools and could not find matching records for that request. Try asking about a specific month's expenses (e.g., \"November 2026\"), upcoming deadlines, SGPA, attendance, subscriptions, habits, or documents.";
 
   return {
     answer,
     toolsUsed,
     citations,
     proposals,
+    calculationsExplanation,
     untrustedContextForLlm: contextBlocks.join("\n\n"),
   };
 }

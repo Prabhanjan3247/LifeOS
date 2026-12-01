@@ -1,10 +1,13 @@
 import { DEMO_USER_ID } from "@/lib/auth/session";
 import {
-  DEFAULT_PES_ASSESSMENT_TEMPLATE,
+  computeAttendanceStats,
   DEFAULT_PES_GRADE_BOUNDARIES,
+  DEFAULT_PES_STANDARD_TEMPLATE,
 } from "@/lib/domain/academic";
 import { getCurrentMonthKey } from "@/lib/utils";
 import type {
+  AiConversation,
+  AiMessage,
   ApprovalRequest,
   Assessment,
   AttendanceRecord,
@@ -66,6 +69,8 @@ export interface DemoStoreState {
   routineJournals: RoutineJournal[];
   entityLinks: EntityLink[];
   approvalRequests: ApprovalRequest[];
+  aiConversations: AiConversation[];
+  aiMessages: AiMessage[];
   notifications: NotificationItem[];
   auditLogs: AuditLogItem[];
 }
@@ -82,7 +87,7 @@ function dateOnlyDaysFromNow(days: number): string {
 }
 
 function createInitialDemoState(): DemoStoreState {
-  const monthKey = getCurrentMonthKey();
+  const monthKey = getCurrentMonthKey(new Date(), "Asia/Kolkata");
   const prevMonthDate = new Date();
   prevMonthDate.setMonth(prevMonthDate.getMonth() - 1);
   const prevMonthIso = prevMonthDate.toISOString();
@@ -99,10 +104,12 @@ function createInitialDemoState(): DemoStoreState {
   const accCashId = "22222222-2222-4222-8222-000000000003";
 
   const schemeId = "33333333-3333-4333-8333-000000000001";
+  const sem4Id = "44444444-4444-4444-8444-000000000000";
   const sem5Id = "44444444-4444-4444-8444-000000000001";
   const courseOsId = "55555555-5555-4555-8555-000000000001";
   const courseDbmsId = "55555555-5555-4555-8555-000000000002";
   const courseCnId = "55555555-5555-4555-8555-000000000003";
+  const courseArchId = "55555555-5555-4555-8555-000000000004";
 
   const docFlightId = "66666666-6666-4666-8666-000000000001";
   const docResumeId = "66666666-6666-4666-8666-000000000002";
@@ -149,6 +156,87 @@ function createInitialDemoState(): DemoStoreState {
     }
   }
 
+  const attendanceRecords: AttendanceRecord[] = [
+    ...Array.from({ length: 17 }, (_, idx) => ({
+      id: `att-os-p-${idx}`,
+      user_id: DEMO_USER_ID,
+      course_id: courseOsId,
+      session_date: dateOnlyDaysFromNow(-(idx + 1)),
+      status: "present" as const,
+      topic: `OS Lecture ${idx + 1}`,
+    })),
+    ...Array.from({ length: 3 }, (_, idx) => ({
+      id: `att-os-a-${idx}`,
+      user_id: DEMO_USER_ID,
+      course_id: courseOsId,
+      session_date: dateOnlyDaysFromNow(-(idx + 20)),
+      status: "absent" as const,
+      topic: "OS Missed Lecture",
+    })),
+    ...Array.from({ length: 13 }, (_, idx) => ({
+      id: `att-cn-p-${idx}`,
+      user_id: DEMO_USER_ID,
+      course_id: courseCnId,
+      session_date: dateOnlyDaysFromNow(-(idx + 1)),
+      status: "present" as const,
+      topic: `CN Lecture ${idx + 1}`,
+    })),
+    ...Array.from({ length: 6 }, (_, idx) => ({
+      id: `att-cn-a-${idx}`,
+      user_id: DEMO_USER_ID,
+      course_id: courseCnId,
+      session_date: dateOnlyDaysFromNow(-(idx + 15)),
+      status: "absent" as const,
+      topic: "CN Missed Lecture",
+    })),
+  ];
+
+  // Dynamically compute CN attendance warning using centralized domain function so numbers always match
+  const cnStats = computeAttendanceStats(
+    attendanceRecords.filter((r) => r.course_id === courseCnId),
+    75
+  );
+
+  const calendarEvents: CalendarEvent[] = (
+    [
+      {
+        id: "ev-3",
+        user_id: DEMO_USER_ID,
+        title: "Technical Interview — Razorpay SWE Intern",
+        description: "System design + TypeScript round",
+        start_at: daysFromNowIso(3, 15),
+        end_at: daysFromNowIso(3, 16),
+        all_day: false,
+        location: "Google Meet",
+        category: "interview",
+      },
+      {
+        id: "ev-1",
+        user_id: DEMO_USER_ID,
+        title: "Operating Systems ISA-2 Exam",
+        description: "Hall B-204, Units 3 & 4",
+        start_at: daysFromNowIso(6, 9),
+        end_at: daysFromNowIso(6, 11),
+        all_day: false,
+        location: "PES Block B-204",
+        category: "exam",
+      },
+      {
+        id: evFlightId,
+        user_id: DEMO_USER_ID,
+        title: "IndiGo Flight BLR -> DEL (Hackathon)",
+        description: "PNR K8M4QX — Terminal 1",
+        start_at: daysFromNowIso(8, 7),
+        end_at: daysFromNowIso(8, 10),
+        all_day: false,
+        location: "Kempegowda International Airport",
+        category: "travel",
+      },
+    ] satisfies CalendarEvent[]
+  ).sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
+
+  const defaultConvId = "cccc0001-0000-4000-8000-000000000001";
+
   return {
     profile: {
       id: DEMO_USER_ID,
@@ -168,6 +256,7 @@ function createInitialDemoState(): DemoStoreState {
       },
       dashboard_layout: {
         widgets: [
+          "ai_briefing",
           "finance_summary",
           "today_tasks",
           "upcoming_events",
@@ -176,7 +265,6 @@ function createInitialDemoState(): DemoStoreState {
           "subscriptions",
           "recent_documents",
           "career_pipeline",
-          "ai_briefing",
           "activity_feed",
         ],
       },
@@ -233,17 +321,35 @@ function createInitialDemoState(): DemoStoreState {
         account_id: accHdfcId,
         category_id: catSalId,
         type: "income",
-        amount_minor: 3500000, // ₹35,000 stipend
+        amount_minor: 3500000, // ₹35,000 received on 1st of month
         currency: "INR",
         merchant: "TechCorp Internship Stipend",
-        description: "Monthly engineering internship stipend",
-        occurred_at: `${monthKey}-02T09:30:00.000Z`,
+        description: "Monthly engineering internship stipend (received)",
+        occurred_at: `${monthKey}-01T04:00:00.000Z`,
         payment_method: "bank",
         status: "cleared",
         source: "manual",
         is_shared: false,
         tags: ["stipend"],
-        created_at: daysFromNowIso(-10),
+        created_at: `${monthKey}-01T04:00:00.000Z`,
+      },
+      {
+        id: "77777777-7777-4777-8777-000000000007",
+        user_id: DEMO_USER_ID,
+        account_id: accHdfcId,
+        category_id: catSalId,
+        type: "income",
+        amount_minor: 800000, // ₹8,000 scheduled future income
+        currency: "INR",
+        merchant: "Open Source Bounty (Scheduled)",
+        description: "Expected payout scheduled later this month",
+        occurred_at: daysFromNowIso(4, 11),
+        payment_method: "bank",
+        status: "pending",
+        source: "manual",
+        is_shared: false,
+        tags: ["scheduled"],
+        created_at: daysFromNowIso(-1),
       },
       {
         id: "77777777-7777-4777-8777-000000000002",
@@ -278,7 +384,12 @@ function createInitialDemoState(): DemoStoreState {
         status: "cleared",
         source: "manual",
         is_shared: true,
-        split_metadata: { total_people: 2, my_share_minor: 74000, participants: ["Aarav", "Rohan"] },
+        split_metadata: {
+          total_people: 2,
+          my_share_minor: 74000,
+          participants: ["Aarav", "Rohan"],
+          settled: false,
+        },
         tags: ["shared"],
         created_at: daysFromNowIso(-4),
       },
@@ -393,6 +504,10 @@ function createInitialDemoState(): DemoStoreState {
         status: "active",
         color: "#6366f1",
         target_date: dateOnlyDaysFromNow(30),
+        milestones: [
+          { id: "pm-1", title: "Finalize Resume v4", done: true },
+          { id: "pm-2", title: "Complete 3 System Design mocks", done: false },
+        ],
       },
       {
         id: projExamId,
@@ -403,6 +518,9 @@ function createInitialDemoState(): DemoStoreState {
         status: "active",
         color: "#0ea5e9",
         target_date: dateOnlyDaysFromNow(14),
+        milestones: [
+          { id: "pm-3", title: "Finish OS Memory Management", done: false },
+        ],
       },
     ],
     tasks: [
@@ -417,6 +535,10 @@ function createInitialDemoState(): DemoStoreState {
         due_at: daysFromNowIso(1, 18),
         estimated_minutes: 90,
         tags: ["OS", "ISA-2"],
+        subtasks: [
+          { id: "st-1", title: "Banker's Algorithm numericals", done: true },
+          { id: "st-2", title: "Page replacement TLB ratios", done: false },
+        ],
         created_at: daysFromNowIso(-2),
       },
       {
@@ -430,6 +552,7 @@ function createInitialDemoState(): DemoStoreState {
         due_at: daysFromNowIso(2, 21),
         estimated_minutes: 120,
         tags: ["career", "interview"],
+        subtasks: [],
         created_at: daysFromNowIso(-1),
       },
       {
@@ -440,9 +563,10 @@ function createInitialDemoState(): DemoStoreState {
         description: "Upload PDF to university portal",
         status: "todo",
         priority: "medium",
-        due_at: daysFromNowIso(4, 17),
+        due_at: daysFromNowIso(-1, 17), // Overdue example
         estimated_minutes: 45,
         tags: ["DBMS", "lab"],
+        subtasks: [],
         created_at: daysFromNowIso(-3),
       },
       {
@@ -460,41 +584,7 @@ function createInitialDemoState(): DemoStoreState {
         created_at: daysFromNowIso(-5),
       },
     ],
-    calendarEvents: [
-      {
-        id: "ev-1",
-        user_id: DEMO_USER_ID,
-        title: "Operating Systems ISA-2 Exam",
-        description: "Hall B-204, Units 3 & 4",
-        start_at: daysFromNowIso(6, 9),
-        end_at: daysFromNowIso(6, 11),
-        all_day: false,
-        location: "PES Block B-204",
-        category: "exam",
-      },
-      {
-        id: evFlightId,
-        user_id: DEMO_USER_ID,
-        title: "IndiGo Flight BLR -> DEL (Hackathon)",
-        description: "PNR K8M4QX — Terminal 1",
-        start_at: daysFromNowIso(8, 7),
-        end_at: daysFromNowIso(8, 10),
-        all_day: false,
-        location: "Kempegowda International Airport",
-        category: "travel",
-      },
-      {
-        id: "ev-3",
-        user_id: DEMO_USER_ID,
-        title: "Technical Interview — Razorpay SWE Intern",
-        description: "System design + TypeScript round",
-        start_at: daysFromNowIso(3, 15),
-        end_at: daysFromNowIso(3, 16),
-        all_day: false,
-        location: "Google Meet",
-        category: "interview",
-      },
-    ],
+    calendarEvents,
     focusSessions: [
       {
         id: "fs-1",
@@ -523,10 +613,10 @@ function createInitialDemoState(): DemoStoreState {
       {
         id: schemeId,
         user_id: DEMO_USER_ID,
-        name: "PES University 10-Point Template",
+        name: "PES University 10-Point Scheme",
         scale_max: 10,
         grade_boundaries: DEFAULT_PES_GRADE_BOUNDARIES,
-        assessment_template: DEFAULT_PES_ASSESSMENT_TEMPLATE,
+        assessment_template: DEFAULT_PES_STANDARD_TEMPLATE,
         is_default: true,
       },
     ],
@@ -535,11 +625,21 @@ function createInitialDemoState(): DemoStoreState {
         id: sem5Id,
         user_id: DEMO_USER_ID,
         grading_scheme_id: schemeId,
-        name: "Semester 5 (2026)",
+        name: "Semester 5 (Current)",
         term_number: 5,
         start_date: dateOnlyDaysFromNow(-75),
         end_date: dateOnlyDaysFromNow(45),
         is_current: true,
+      },
+      {
+        id: sem4Id,
+        user_id: DEMO_USER_ID,
+        grading_scheme_id: schemeId,
+        name: "Semester 4 (Completed)",
+        term_number: 4,
+        is_current: false,
+        recorded_sgpa: 8.85,
+        recorded_credits: 20,
       },
     ],
     courses: [
@@ -550,6 +650,7 @@ function createInitialDemoState(): DemoStoreState {
         code: "UE23CS301",
         title: "Operating Systems",
         credits: 4,
+        has_lab: false,
         instructor: "Dr. Kavitha R",
         min_attendance_pct: 75,
         syllabus_units: [
@@ -567,6 +668,7 @@ function createInitialDemoState(): DemoStoreState {
         code: "UE23CS302",
         title: "Database Management Systems",
         credits: 4,
+        has_lab: false,
         instructor: "Prof. Vikram Rao",
         min_attendance_pct: 75,
         syllabus_units: [
@@ -584,6 +686,7 @@ function createInitialDemoState(): DemoStoreState {
         code: "UE23CS303",
         title: "Computer Networks",
         credits: 4,
+        has_lab: false,
         instructor: "Dr. Meera Nair",
         min_attendance_pct: 75,
         syllabus_units: [
@@ -594,50 +697,49 @@ function createInitialDemoState(): DemoStoreState {
         ],
         target_grade: "A",
       },
+      {
+        id: courseArchId,
+        user_id: DEMO_USER_ID,
+        semester_id: sem5Id,
+        code: "UE23CS304",
+        title: "Machine Learning & Lab",
+        credits: 5,
+        has_lab: true,
+        instructor: "Dr. Arjun Menon",
+        min_attendance_pct: 75,
+        syllabus_units: [
+          { unit: 1, title: "Supervised Learning", completed: true },
+          { unit: 2, title: "Neural Networks & Optimization", completed: true },
+          { unit: 3, title: "Unsupervised & Clustering", completed: false },
+          { unit: 4, title: "Deep Learning Lab", completed: false },
+        ],
+        target_grade: "A",
+      },
     ],
     assessments: [
-      { id: "a-os-1", user_id: DEMO_USER_ID, course_id: courseOsId, title: "ISA 1", kind: "isa", max_marks: 50, obtained_marks: 45, weight_pct: 25, status: "completed" },
-      { id: "a-os-2", user_id: DEMO_USER_ID, course_id: courseOsId, title: "ISA 2", kind: "isa", max_marks: 50, obtained_marks: null, weight_pct: 25, due_at: daysFromNowIso(6, 9), status: "upcoming" },
-      { id: "a-os-3", user_id: DEMO_USER_ID, course_id: courseOsId, title: "Lab & Assignments", kind: "lab", max_marks: 20, obtained_marks: 18, weight_pct: 10, status: "completed" },
-      { id: "a-os-4", user_id: DEMO_USER_ID, course_id: courseOsId, title: "ESA", kind: "esa", max_marks: 100, obtained_marks: null, weight_pct: 40, due_at: daysFromNowIso(35, 9), status: "upcoming" },
-      { id: "a-db-1", user_id: DEMO_USER_ID, course_id: courseDbmsId, title: "ISA 1", kind: "isa", max_marks: 50, obtained_marks: 42, weight_pct: 25, status: "completed" },
-      { id: "a-db-2", user_id: DEMO_USER_ID, course_id: courseDbmsId, title: "Lab & Assignments", kind: "lab", max_marks: 20, obtained_marks: 19, weight_pct: 10, status: "completed" },
-      { id: "a-cn-1", user_id: DEMO_USER_ID, course_id: courseCnId, title: "ISA 1", kind: "isa", max_marks: 50, obtained_marks: 37, weight_pct: 25, status: "completed" },
+      // Standard course (40/40/10/100)
+      { id: "a-os-1", user_id: DEMO_USER_ID, course_id: courseOsId, title: "ISA 1", kind: "isa", max_marks: 40, obtained_marks: 36, weight_pct: 20, status: "completed" },
+      { id: "a-os-2", user_id: DEMO_USER_ID, course_id: courseOsId, title: "ISA 2", kind: "isa", max_marks: 40, obtained_marks: null, weight_pct: 20, due_at: daysFromNowIso(6, 9), status: "upcoming" },
+      { id: "a-os-3", user_id: DEMO_USER_ID, course_id: courseOsId, title: "Assignments", kind: "assignment", max_marks: 10, obtained_marks: 9, weight_pct: 10, status: "completed" },
+      { id: "a-os-4", user_id: DEMO_USER_ID, course_id: courseOsId, title: "ESA", kind: "esa", max_marks: 100, obtained_marks: null, weight_pct: 50, due_at: daysFromNowIso(35, 9), status: "upcoming" },
+
+      { id: "a-db-1", user_id: DEMO_USER_ID, course_id: courseDbmsId, title: "ISA 1", kind: "isa", max_marks: 40, obtained_marks: 34, weight_pct: 20, status: "completed" },
+      { id: "a-db-2", user_id: DEMO_USER_ID, course_id: courseDbmsId, title: "ISA 2", kind: "isa", max_marks: 40, obtained_marks: 33, weight_pct: 20, status: "completed" },
+      { id: "a-db-3", user_id: DEMO_USER_ID, course_id: courseDbmsId, title: "Assignments", kind: "assignment", max_marks: 10, obtained_marks: 9, weight_pct: 10, status: "completed" },
+      { id: "a-db-4", user_id: DEMO_USER_ID, course_id: courseDbmsId, title: "ESA", kind: "esa", max_marks: 100, obtained_marks: null, weight_pct: 50, due_at: daysFromNowIso(38, 9), status: "upcoming" },
+
+      { id: "a-cn-1", user_id: DEMO_USER_ID, course_id: courseCnId, title: "ISA 1", kind: "isa", max_marks: 40, obtained_marks: 30, weight_pct: 20, status: "completed" },
+      { id: "a-cn-2", user_id: DEMO_USER_ID, course_id: courseCnId, title: "Assignments", kind: "assignment", max_marks: 10, obtained_marks: 8, weight_pct: 10, status: "completed" },
+      { id: "a-cn-3", user_id: DEMO_USER_ID, course_id: courseCnId, title: "ESA", kind: "esa", max_marks: 100, obtained_marks: null, weight_pct: 50, due_at: daysFromNowIso(40, 9), status: "upcoming" },
+
+      // 5-credit lab course: ISA1(40->20), ISA2(40->20), Assignments(10->10), ESA(100)+Lab(20) combined out of 120 -> 50
+      { id: "a-ml-1", user_id: DEMO_USER_ID, course_id: courseArchId, title: "ISA 1", kind: "isa", max_marks: 40, obtained_marks: 28, weight_pct: 20, status: "completed" },
+      { id: "a-ml-2", user_id: DEMO_USER_ID, course_id: courseArchId, title: "ISA 2", kind: "isa", max_marks: 40, obtained_marks: 30, weight_pct: 20, status: "completed" },
+      { id: "a-ml-3", user_id: DEMO_USER_ID, course_id: courseArchId, title: "Assignments", kind: "assignment", max_marks: 10, obtained_marks: 8, weight_pct: 10, status: "completed" },
+      { id: "a-ml-4", user_id: DEMO_USER_ID, course_id: courseArchId, title: "ESA", kind: "esa", max_marks: 100, obtained_marks: null, weight_pct: 50, scaling_group: "esa_lab", group_weight_pct: 50, due_at: daysFromNowIso(42, 9), status: "upcoming" },
+      { id: "a-ml-5", user_id: DEMO_USER_ID, course_id: courseArchId, title: "Laboratory Examination", kind: "lab", max_marks: 20, obtained_marks: 15, weight_pct: 0, scaling_group: "esa_lab", group_weight_pct: 50, status: "completed" },
     ],
-    attendanceRecords: [
-      ...Array.from({ length: 17 }, (_, idx) => ({
-        id: `att-os-p-${idx}`,
-        user_id: DEMO_USER_ID,
-        course_id: courseOsId,
-        session_date: dateOnlyDaysFromNow(-(idx + 1)),
-        status: "present" as const,
-        topic: `OS Lecture ${idx + 1}`,
-      })),
-      ...Array.from({ length: 3 }, (_, idx) => ({
-        id: `att-os-a-${idx}`,
-        user_id: DEMO_USER_ID,
-        course_id: courseOsId,
-        session_date: dateOnlyDaysFromNow(-(idx + 20)),
-        status: "absent" as const,
-        topic: "OS Missed Lecture",
-      })),
-      ...Array.from({ length: 13 }, (_, idx) => ({
-        id: `att-cn-p-${idx}`,
-        user_id: DEMO_USER_ID,
-        course_id: courseCnId,
-        session_date: dateOnlyDaysFromNow(-(idx + 1)),
-        status: "present" as const,
-        topic: `CN Lecture ${idx + 1}`,
-      })),
-      ...Array.from({ length: 6 }, (_, idx) => ({
-        id: `att-cn-a-${idx}`,
-        user_id: DEMO_USER_ID,
-        course_id: courseCnId,
-        session_date: dateOnlyDaysFromNow(-(idx + 15)),
-        status: "absent" as const,
-        topic: "CN Missed Lecture",
-      })),
-    ],
+    attendanceRecords,
     jobApplications: [
       {
         id: appStripeId,
@@ -650,8 +752,11 @@ function createInitialDemoState(): DemoStoreState {
         compensation_text: "₹60,000 / month",
         deadline_at: daysFromNowIso(3, 15),
         applied_at: dateOnlyDaysFromNow(-12),
+        follow_up_at: daysFromNowIso(4, 11),
+        recruiter_name: "Ananya Verma",
+        recruiter_email: "ananya.careers@example.com",
         job_url: "https://razorpay.com/jobs",
-        job_description: "Seeking TypeScript, React, Next.js, Node.js, PostgreSQL, REST API, and System Design experience.",
+        job_description: "Required: TypeScript, React, Next.js, Node.js, PostgreSQL, REST API, System Design. Minimum CGPA 7.5. Optional: Kubernetes.",
         min_cgpa: 7.5,
         resume_document_id: docResumeId,
         checklist: [
@@ -672,8 +777,10 @@ function createInitialDemoState(): DemoStoreState {
         compensation_text: "₹1,10,000 / month",
         deadline_at: daysFromNowIso(7, 23),
         applied_at: dateOnlyDaysFromNow(-5),
+        recruiter_name: "Talent Team",
+        recruiter_email: "",
         job_url: "https://atlassian.com/careers",
-        job_description: "Java, Python, TypeScript, Data Structures, Algorithms, Docker, AWS, CI/CD.",
+        job_description: "Required: TypeScript, Data Structures, Algorithms, Docker, AWS. Minimum CGPA 8.0. Preferred: Java, CI/CD.",
         min_cgpa: 8.0,
         resume_document_id: docResumeId,
         checklist: [{ id: "c3", label: "Complete HackerRank OA", done: false }],
@@ -696,8 +803,8 @@ function createInitialDemoState(): DemoStoreState {
         title: "LifeOS — AI Personal Operating System",
         summary: "Unified full-stack Next.js, Supabase pgvector, and worker platform.",
         tech_stack: ["Next.js", "TypeScript", "PostgreSQL", "pgvector", "Tailwind CSS"],
-        repo_url: "https://github.com/example/lifeos",
-        live_url: "https://lifeos-demo.vercel.app",
+        repo_url: "https://github.com/Prabhanjan3247/LifeOS",
+        live_url: "https://lifeosly.vercel.app",
         highlights: ["Integer minor-unit finance engine", "Human-in-the-loop AI tool calling"],
         status: "shipped",
       },
@@ -708,6 +815,7 @@ function createInitialDemoState(): DemoStoreState {
         user_id: DEMO_USER_ID,
         title: "IndiGo_BLR_DEL_Ticket.pdf",
         category: "travel_ticket",
+        folder: "Travel",
         storage_path: `${DEMO_USER_ID}/IndiGo_BLR_DEL_Ticket.pdf`,
         mime_type: "application/pdf",
         size_bytes: 184220,
@@ -724,13 +832,14 @@ function createInitialDemoState(): DemoStoreState {
         user_id: DEMO_USER_ID,
         title: "Aarav_Sharma_SWE_Resume_v4.pdf",
         category: "resume",
+        folder: "Career",
         storage_path: `${DEMO_USER_ID}/Aarav_Sharma_SWE_Resume_v4.pdf`,
         mime_type: "application/pdf",
         size_bytes: 245100,
         ocr_status: "completed",
-        extracted_text: "Aarav Sharma B.Tech CSE CGPA 8.75 Skills: TypeScript, React, Next.js, PostgreSQL, Python, Docker, System Design",
+        extracted_text: "Aarav Sharma B.Tech CSE CGPA 8.85 Skills: TypeScript, React, Next.js, PostgreSQL, Python, Docker, System Design",
         summary: "SWE Intern Resume v4 highlighting full-stack TypeScript & PostgreSQL projects.",
-        structured_metadata: { version: "v4", cgpa: 8.75 },
+        structured_metadata: { version: "v4", cgpa: 8.85 },
         tags: ["resume", "swe"],
         is_archived: false,
         created_at: daysFromNowIso(-14),
@@ -740,6 +849,7 @@ function createInitialDemoState(): DemoStoreState {
         user_id: DEMO_USER_ID,
         title: "AWS_Cloud_Practitioner_Cert.pdf",
         category: "certificate",
+        folder: "Certificates",
         storage_path: `${DEMO_USER_ID}/AWS_Cloud_Practitioner_Cert.pdf`,
         mime_type: "application/pdf",
         size_bytes: 312000,
@@ -858,12 +968,33 @@ function createInitialDemoState(): DemoStoreState {
       },
     ],
     approvalRequests: [],
+    aiConversations: [
+      {
+        id: defaultConvId,
+        user_id: DEMO_USER_ID,
+        title: "LifeOS Assistant",
+        provider: "none",
+        created_at: daysFromNowIso(-1),
+        updated_at: daysFromNowIso(-1),
+      },
+    ],
+    aiMessages: [
+      {
+        id: "aim-welcome",
+        user_id: DEMO_USER_ID,
+        conversation_id: defaultConvId,
+        role: "assistant",
+        content:
+          "Hello! I am **LifeAI**. I compute financial, academic, and attendance metrics using deterministic backend tools, cite your VaultOS/BrainOS sources, and require your explicit approval before modifying any records.",
+        created_at: daysFromNowIso(-1),
+      },
+    ],
     notifications: [
       {
         id: "notif-1",
         user_id: DEMO_USER_ID,
-        title: "CN Attendance Warning (68.4%)",
-        body: "Computer Networks attendance is below your 75% target. Attend next 4 classes to recover.",
+        title: `CN Attendance Warning (${cnStats.percentage ?? 0}%)`,
+        body: `Computer Networks attendance is ${cnStats.present}/${cnStats.conducted} (${cnStats.percentage ?? 0}%), below your ${cnStats.minRequiredPct}% target. Attend next ${cnStats.classesNeededToRecover} consecutive classes to recover.`,
         severity: "warning",
         module: "academicos",
         action_url: "/academics",

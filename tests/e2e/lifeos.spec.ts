@@ -1,19 +1,19 @@
 import { expect, test } from "@playwright/test";
 
-test.describe("LifeOS core end-to-end workflows", () => {
-  test("enters demo workspace, verifies dashboard, FinanceOS, AcademicOS, Smart Capture and LifeAI", async ({
+test.describe("LifeOS complete end-to-end audit verification", () => {
+  test("launches demo directly from landing, verifies FinanceOS, AcademicOS PES & lab scaling, deep search, and LifeAI", async ({
     page,
   }) => {
-    await page.goto("/login");
-    await page.getByRole("button", { name: /Explore Interactive Demo/i }).click();
+    await page.goto("/");
+    await page.getByRole("button", { name: /Launch Interactive Demo/i }).click();
 
     await expect(page).toHaveURL(/\/dashboard/);
     await expect(page.getByText(/Demo Mode/i).first()).toBeVisible();
-    await expect(page.getByText(/Monthly Income/i).first()).toBeVisible();
+    await expect(page.getByText(/Daily Briefing/i).first()).toBeVisible();
 
     const nav = page.getByRole("navigation", { name: "Primary Navigation" });
 
-    // Navigate to FinanceOS and add a transaction
+    // FinanceOS: create transaction with date/time
     await nav.getByRole("link", { name: "FinanceOS" }).click();
     await expect(page).toHaveURL(/\/finance/);
     await page.getByRole("button", { name: /Add Transaction/i }).click();
@@ -22,16 +22,17 @@ test.describe("LifeOS core end-to-end workflows", () => {
     await page.getByRole("button", { name: "Save Transaction" }).click();
     await expect(page.getByText(/Transaction recorded/i)).toBeVisible();
 
-    // Navigate to AcademicOS and inspect PES grading scheme & SGPA
+    // AcademicOS: verify PES 40/40/10/100 + 5-credit lab scaling + 0/0 attendance N/A
     await nav.getByRole("link", { name: "AcademicOS" }).click();
     await expect(page).toHaveURL(/\/academics/);
-    await expect(page.getByText(/PES University 10-Point Template/i)).toBeVisible();
-    await expect(page.getByText(/What-If Projected SGPA/i)).toBeVisible();
+    await expect(page.getByText(/PES University 10-Point Scheme/i)).toBeVisible();
+    await expect(page.getByText(/5-Cr Lab Scaling/i)).toBeVisible();
+    await expect(page.getByText(/N\/A — No classes recorded/i).first()).toBeVisible();
 
-    // Navigate to LifeAI and run a deterministic tool query
+    // LifeAI: query historical month and verify deterministic response
     await nav.getByRole("link", { name: "LifeAI" }).click();
     await expect(page).toHaveURL(/\/ai/);
-    await page.getByRole("button", { name: "How much did I spend on food this month?" }).click();
-    await expect(page.getByText(/get_expense_summary/i)).toBeVisible();
+    await page.getByRole("button", { name: "How much did I spend on food in November 2026?" }).click();
+    await expect(page.getByText(/Food & Dining \(2026-11\)/i)).toBeVisible();
   });
 });

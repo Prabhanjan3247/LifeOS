@@ -1,6 +1,7 @@
 import { handleApiError, ok } from "@/lib/api/http";
 import { requireAuthContext } from "@/lib/auth/session";
 import { loadFullSnapshot } from "@/lib/data/repository";
+import { formatCurrencyMinor } from "@/lib/utils";
 
 export async function GET(req: Request) {
   try {
@@ -11,6 +12,8 @@ export async function GET(req: Request) {
     }
 
     const snapshot = await loadFullSnapshot(ctx);
+    const currency = snapshot.profile.currency || "INR";
+    const locale = snapshot.profile.locale || "en-IN";
     const results: Array<{
       id: string;
       module: string;
@@ -24,12 +27,13 @@ export async function GET(req: Request) {
         tx.merchant.toLowerCase().includes(q) ||
         tx.description.toLowerCase().includes(q)
       ) {
+        const month = tx.occurred_at.slice(0, 7);
         results.push({
           id: tx.id,
           module: "FinanceOS",
           title: tx.merchant || tx.description,
-          subtitle: `${tx.type} • ${(tx.amount_minor / 100).toFixed(2)} ${tx.currency}`,
-          href: "/finance",
+          subtitle: `${tx.type} • ${formatCurrencyMinor(tx.amount_minor, tx.currency || currency, locale)} • ${tx.occurred_at.slice(0, 10)}`,
+          href: `/finance?tab=transactions&month=${encodeURIComponent(month)}&txId=${encodeURIComponent(tx.id)}`,
         });
       }
     }
@@ -41,7 +45,19 @@ export async function GET(req: Request) {
           module: "TimeOS",
           title: task.title,
           subtitle: `Task • ${task.status} (${task.priority})`,
-          href: "/time",
+          href: `/time?tab=kanban&taskId=${encodeURIComponent(task.id)}`,
+        });
+      }
+    }
+
+    for (const ev of snapshot.calendarEvents) {
+      if (ev.title.toLowerCase().includes(q) || ev.location.toLowerCase().includes(q)) {
+        results.push({
+          id: ev.id,
+          module: "TimeOS",
+          title: ev.title,
+          subtitle: `Event • ${ev.start_at.slice(0, 10)}`,
+          href: `/time?tab=calendar&eventId=${encodeURIComponent(ev.id)}`,
         });
       }
     }
@@ -53,7 +69,7 @@ export async function GET(req: Request) {
           module: "AcademicOS",
           title: `${course.code} ${course.title}`,
           subtitle: `${course.credits} credits`,
-          href: "/academics",
+          href: `/academics?courseId=${encodeURIComponent(course.id)}`,
         });
       }
     }
@@ -65,7 +81,7 @@ export async function GET(req: Request) {
           module: "CareerOS",
           title: `${job.company} — ${job.role}`,
           subtitle: `Stage: ${job.stage}`,
-          href: "/career",
+          href: `/career?jobId=${encodeURIComponent(job.id)}`,
         });
       }
     }
@@ -81,7 +97,7 @@ export async function GET(req: Request) {
           module: "VaultOS",
           title: doc.title,
           subtitle: `${doc.category} • ${doc.ocr_status}`,
-          href: "/vault",
+          href: `/vault?docId=${encodeURIComponent(doc.id)}`,
         });
       }
     }
@@ -93,7 +109,7 @@ export async function GET(req: Request) {
           module: "BrainOS",
           title: note.title,
           subtitle: `Folder: ${note.folder}`,
-          href: "/brain",
+          href: `/brain?noteId=${encodeURIComponent(note.id)}`,
         });
       }
     }

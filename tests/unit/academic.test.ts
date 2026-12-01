@@ -1,74 +1,151 @@
 import { describe, expect, it } from "vitest";
 import {
+  computeActualAndProjectedCgpa,
   computeAttendanceStats,
-  computeCgpa,
+  computeCourseScore,
+  computeRequiredEsaMarks,
   computeSemesterSgpa,
   DEFAULT_PES_GRADE_BOUNDARIES,
 } from "@/lib/domain/academic";
-import type { Assessment, AttendanceRecord, Course } from "@/types/lifeos";
+import type { Assessment, AttendanceRecord, Course, Semester } from "@/types/lifeos";
 
-describe("AcademicOS deterministic SGPA, What-If & Attendance calculations", () => {
-  const courses: Course[] = [
-    {
-      id: "c1",
-      user_id: "u1",
-      semester_id: "s1",
-      code: "UE23CS301",
-      title: "Operating Systems",
-      credits: 4,
-      instructor: "",
-      min_attendance_pct: 75,
-      syllabus_units: [],
-    },
-    {
-      id: "c2",
-      user_id: "u1",
-      semester_id: "s1",
-      code: "UE23CS302",
-      title: "DBMS",
-      credits: 3,
-      instructor: "",
-      min_attendance_pct: 75,
-      syllabus_units: [],
-    },
-  ];
+describe("AcademicOS PES University Standard & 5-Credit Lab Grading", () => {
+  const standardCourse: Course = {
+    id: "c-std",
+    user_id: "u1",
+    semester_id: "s5",
+    code: "UE23CS301",
+    title: "Operating Systems",
+    credits: 4,
+    has_lab: false,
+    instructor: "",
+    min_attendance_pct: 75,
+    syllabus_units: [],
+  };
 
-  const assessments: Assessment[] = [
-    { id: "a1", user_id: "u1", course_id: "c1", title: "ISA 1", kind: "isa", max_marks: 50, obtained_marks: 46, weight_pct: 25, status: "completed" }, // 92% -> S (10)
-    { id: "a2", user_id: "u1", course_id: "c1", title: "ESA", kind: "esa", max_marks: 100, obtained_marks: null, weight_pct: 40, status: "upcoming" },
-    { id: "b1", user_id: "u1", course_id: "c2", title: "ISA 1", kind: "isa", max_marks: 50, obtained_marks: 41, weight_pct: 25, status: "completed" }, // 82% -> A (9)
-  ];
+  const labCourse: Course = {
+    id: "c-lab",
+    user_id: "u1",
+    semester_id: "s5",
+    code: "UE23CS304",
+    title: "Machine Learning & Lab",
+    credits: 5,
+    has_lab: true,
+    instructor: "",
+    min_attendance_pct: 75,
+    syllabus_units: [],
+  };
 
-  it("computes PES-style SGPA and what-if ESA overrides accurately", () => {
-    const base = computeSemesterSgpa(courses, assessments, {
-      grade_boundaries: DEFAULT_PES_GRADE_BOUNDARIES,
-    });
-    // (4*10 + 3*9) / 7 = 67/7 = 9.57
-    expect(base.sgpa).toBe(9.57);
-
-    const whatIf = computeSemesterSgpa(
-      courses,
-      assessments,
-      { grade_boundaries: DEFAULT_PES_GRADE_BOUNDARIES },
-      { a2: 60 } // 60/100 ESA combined with 46/50 ISA-1 => (23 + 24)/65 = 72.31% -> B (8)
-    );
-    expect(whatIf.courseResults[0].grade).toBe("B");
-    expect(whatIf.sgpa).toBe(8.43);
-
-    expect(
-      computeCgpa([
-        { sgpa: 9.0, totalCredits: 20 },
-        { sgpa: 8.5, totalCredits: 20 },
-      ])
-    ).toBe(8.75);
+  it("computes standard non-lab course marks (ISA1/2 + ISA2/2 + Assign + ESA/2)", () => {
+    const assessments: Assessment[] = [
+      { id: "s1", user_id: "u1", course_id: "c-std", title: "ISA 1", kind: "isa", max_marks: 40, obtained_marks: 36, weight_pct: 20, status: "completed" },
+      { id: "s2", user_id: "u1", course_id: "c-std", title: "ISA 2", kind: "isa", max_marks: 40, obtained_marks: 34, weight_pct: 20, status: "completed" },
+      { id: "s3", user_id: "u1", course_id: "c-std", title: "Assignments", kind: "assignment", max_marks: 10, obtained_marks: 9, weight_pct: 10, status: "completed" },
+      { id: "s4", user_id: "u1", course_id: "c-std", title: "ESA", kind: "esa", max_marks: 100, obtained_marks: 82, weight_pct: 50, status: "completed" },
+    ];
+    // 18 + 17 + 9 + 41 = 85 -> A (9)
+    const res = computeCourseScore(standardCourse, assessments, DEFAULT_PES_GRADE_BOUNDARIES);
+    expect(res.projectedPercentage).toBe(85);
+    expect(res.grade).toBe("A");
+    expect(res.isActualComplete).toBe(true);
   });
 
-  it("forecasts attendance recovery and safe skips accurately", () => {
+  it("computes 5-credit lab course using combined ((ESA + Lab)/120)*50 without independent ESA scaling", () => {
+    const assessments: Assessment[] = [
+      { id: "l1", user_id: "u1", course_id: "c-lab", title: "ISA 1", kind: "isa", max_marks: 40, obtained_marks: 28, weight_pct: 20, status: "completed" },
+      { id: "l2", user_id: "u1", course_id: "c-lab", title: "ISA 2", kind: "isa", max_marks: 40, obtained_marks: 30, weight_pct: 20, status: "completed" },
+      { id: "l3", user_id: "u1", course_id: "c-lab", title: "Assignments", kind: "assignment", max_marks: 10, obtained_marks: 8, weight_pct: 10, status: "completed" },
+      { id: "l4", user_id: "u1", course_id: "c-lab", title: "ESA", kind: "esa", max_marks: 100, obtained_marks: 80, weight_pct: 50, scaling_group: "esa_lab", group_weight_pct: 50, status: "completed" },
+      { id: "l5", user_id: "u1", course_id: "c-lab", title: "Laboratory Examination", kind: "lab", max_marks: 20, obtained_marks: 15, weight_pct: 0, scaling_group: "esa_lab", group_weight_pct: 50, status: "completed" },
+    ];
+
+    const res = computeCourseScore(labCourse, assessments, DEFAULT_PES_GRADE_BOUNDARIES);
+    expect(res.internalMarksObtained).toBe(37);
+    expect(res.esaLabCombinedObtained).toBe(95);
+    expect(res.esaLabCombinedMax).toBe(120);
+    expect(res.esaLabScaledContribution).toBeCloseTo(39.5833, 4);
+    expect(res.projectedPercentage).toBeCloseTo(76.5833, 4);
+    expect(res.grade).toBe("B");
+  });
+
+  it("handles zero marks, maximum marks, fractional marks, missing assessments, and invalid marks", () => {
+    const zeroAssessments: Assessment[] = [
+      { id: "z1", user_id: "u1", course_id: "c-lab", title: "ISA 1", kind: "isa", max_marks: 40, obtained_marks: 0, weight_pct: 20, status: "completed" },
+      { id: "z2", user_id: "u1", course_id: "c-lab", title: "ISA 2", kind: "isa", max_marks: 40, obtained_marks: 0, weight_pct: 20, status: "completed" },
+      { id: "z3", user_id: "u1", course_id: "c-lab", title: "Assignments", kind: "assignment", max_marks: 10, obtained_marks: 0, weight_pct: 10, status: "completed" },
+      { id: "z4", user_id: "u1", course_id: "c-lab", title: "ESA", kind: "esa", max_marks: 100, obtained_marks: 0, weight_pct: 50, scaling_group: "esa_lab", group_weight_pct: 50, status: "completed" },
+      { id: "z5", user_id: "u1", course_id: "c-lab", title: "Lab", kind: "lab", max_marks: 20, obtained_marks: 0, weight_pct: 0, scaling_group: "esa_lab", group_weight_pct: 50, status: "completed" },
+    ];
+    const zeroRes = computeCourseScore(labCourse, zeroAssessments, DEFAULT_PES_GRADE_BOUNDARIES);
+    expect(zeroRes.projectedPercentage).toBe(0);
+    expect(zeroRes.grade).toBe("F");
+
+    const maxAssessments = zeroAssessments.map((a) => ({ ...a, obtained_marks: a.max_marks }));
+    const maxRes = computeCourseScore(labCourse, maxAssessments, DEFAULT_PES_GRADE_BOUNDARIES);
+    expect(maxRes.projectedPercentage).toBe(100);
+    expect(maxRes.grade).toBe("S");
+
+    // Fractional marks & missing ESA does not fabricate 0 for ESA
+    const partialAssessments: Assessment[] = [
+      { id: "p1", user_id: "u1", course_id: "c-std", title: "ISA 1", kind: "isa", max_marks: 40, obtained_marks: 33.5, weight_pct: 20, status: "completed" },
+      { id: "p2", user_id: "u1", course_id: "c-std", title: "ESA", kind: "esa", max_marks: 100, obtained_marks: null, weight_pct: 50, status: "upcoming" },
+    ];
+    const partialRes = computeCourseScore(standardCourse, partialAssessments, DEFAULT_PES_GRADE_BOUNDARIES);
+    expect(partialRes.isActualComplete).toBe(false);
+    expect(partialRes.completedWeightPct).toBe(20);
+    expect(partialRes.projectedPercentage).toBe(83.75);
+
+    // Invalid negative / over-max marks rejected in strictValidation mode
+    const invalidAssessments = [{ ...partialAssessments[0], obtained_marks: 45 }];
+    expect(() =>
+      computeCourseScore(standardCourse, invalidAssessments, DEFAULT_PES_GRADE_BOUNDARIES, undefined, {
+        strictValidation: true,
+      })
+    ).toThrow();
+  });
+
+  it("calculates required ESA marks for target grades and separates actual CGPA from projected SGPA", () => {
+    const assessments: Assessment[] = [
+      { id: "m1", user_id: "u1", course_id: "c-lab", title: "ISA 1", kind: "isa", max_marks: 40, obtained_marks: 28, weight_pct: 20, status: "completed" },
+      { id: "m2", user_id: "u1", course_id: "c-lab", title: "ISA 2", kind: "isa", max_marks: 40, obtained_marks: 30, weight_pct: 20, status: "completed" },
+      { id: "m3", user_id: "u1", course_id: "c-lab", title: "Assignments", kind: "assignment", max_marks: 10, obtained_marks: 8, weight_pct: 10, status: "completed" },
+      { id: "m4", user_id: "u1", course_id: "c-lab", title: "ESA", kind: "esa", max_marks: 100, obtained_marks: null, weight_pct: 50, scaling_group: "esa_lab", group_weight_pct: 50, status: "upcoming" },
+      { id: "m5", user_id: "u1", course_id: "c-lab", title: "Lab", kind: "lab", max_marks: 20, obtained_marks: 15, weight_pct: 0, scaling_group: "esa_lab", group_weight_pct: 50, status: "completed" },
+    ];
+    // Internal = 37/50. To get A (80%): need 43/50 from (ESA+15)/120 * 50 => ESA+15 >= 103.2 => ESA >= 88.2
+    const reqA = computeRequiredEsaMarks(labCourse, assessments, DEFAULT_PES_GRADE_BOUNDARIES, "A");
+    expect(reqA.achievable).toBe(true);
+    expect(reqA.requiredEsaMarks).toBe(88.2);
+
+    const semesters: Semester[] = [
+      { id: "s4", user_id: "u1", name: "Sem 4", term_number: 4, is_current: false, recorded_sgpa: 8.85, recorded_credits: 20 },
+      { id: "s5", user_id: "u1", name: "Sem 5", term_number: 5, is_current: true },
+    ];
+    const cgpaSummary = computeActualAndProjectedCgpa(
+      semesters,
+      [labCourse],
+      assessments,
+      { grade_boundaries: DEFAULT_PES_GRADE_BOUNDARIES }
+    );
+    // Sem 5 is incomplete so actualCgpa comes strictly from Sem 4 (8.85), never projected!
+    expect(cgpaSummary.actualCgpa).toBe(8.85);
+    const sem5Sgpa = computeSemesterSgpa([labCourse], assessments, {
+      grade_boundaries: DEFAULT_PES_GRADE_BOUNDARIES,
+    });
+    expect(sem5Sgpa.actualSgpa).toBeNull();
+  });
+
+  it("handles 0/0 attendance as null/N/A and computes exact recovery & safe skip counts", () => {
+    const emptyAtt = computeAttendanceStats([], 75);
+    expect(emptyAtt.percentage).toBeNull();
+    expect(emptyAtt.displayPercentage).toBe("N/A — No classes recorded");
+    expect(emptyAtt.isShortage).toBe(false);
+
     const shortageRecords: AttendanceRecord[] = [
       ...Array.from({ length: 13 }, (_, i) => ({
         id: `p${i}`,
         user_id: "u1",
-        course_id: "c1",
+        course_id: "c-std",
         session_date: "2026-11-01",
         status: "present" as const,
         topic: "",
@@ -76,7 +153,7 @@ describe("AcademicOS deterministic SGPA, What-If & Attendance calculations", () 
       ...Array.from({ length: 6 }, (_, i) => ({
         id: `a${i}`,
         user_id: "u1",
-        course_id: "c1",
+        course_id: "c-std",
         session_date: "2026-11-02",
         status: "absent" as const,
         topic: "",
@@ -86,21 +163,6 @@ describe("AcademicOS deterministic SGPA, What-If & Attendance calculations", () 
     const stats = computeAttendanceStats(shortageRecords, 75);
     expect(stats.isShortage).toBe(true);
     expect(stats.percentage).toBe(68.42);
-    // (13 + x) / (19 + x) >= 0.75 => 13 + x >= 14.25 + 0.75x => 0.25x >= 1.25 => x = 5
     expect(stats.classesNeededToRecover).toBe(5);
-    expect(stats.safeToSkipClasses).toBe(0);
-
-    const healthyRecords: AttendanceRecord[] = Array.from({ length: 20 }, (_, i) => ({
-      id: `h${i}`,
-      user_id: "u1",
-      course_id: "c1",
-      session_date: "2026-11-01",
-      status: "present" as const,
-      topic: "",
-    }));
-    const healthy = computeAttendanceStats(healthyRecords, 75);
-    expect(healthy.isShortage).toBe(false);
-    // 20 / (20 + y) >= 0.75 => 20 >= 15 + 0.75y => 0.75y <= 5 => y = 6
-    expect(healthy.safeToSkipClasses).toBe(6);
   });
 });

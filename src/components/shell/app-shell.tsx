@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
+import { toast } from "sonner";
 import {
   Bell,
   BookOpen,
@@ -21,6 +22,7 @@ import {
   Menu,
   Moon,
   Plus,
+  RotateCcw,
   Search,
   Settings,
   Sparkles,
@@ -33,6 +35,7 @@ import { QuickAddModal } from "@/components/shell/quick-add-modal";
 import { SmartCaptureModal } from "@/components/shell/smart-capture-modal";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { LifeOsLogo } from "@/components/ui/logo";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { cn } from "@/lib/utils";
@@ -94,6 +97,18 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
     void loadNotifications();
   }
 
+  async function handleResetDemo() {
+    const res = await fetch("/api/auth/demo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reset: true }),
+    });
+    if (res.ok) {
+      toast.success("Demo data reset to original sample state!");
+      window.location.reload();
+    }
+  }
+
   async function handleSignOut() {
     if (isDemo) {
       await fetch("/api/auth/demo", { method: "DELETE" });
@@ -112,9 +127,7 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
       <div>
         <div className="flex h-14 items-center justify-between border-b border-border px-3">
           <Link href="/dashboard" className="flex items-center gap-2.5 font-semibold tracking-tight">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white text-sm font-bold">
-              L
-            </div>
+            <LifeOsLogo className="h-8 w-8" />
             {!collapsed && (
               <div className="flex flex-col leading-none">
                 <span className="text-sm font-semibold">LifeOS</span>
@@ -168,6 +181,17 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
             </div>
           </div>
         )}
+        {isDemo && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void handleResetDemo()}
+            className="w-full justify-start text-xs"
+          >
+            <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+            {!collapsed && <span>Reset Demo Data</span>}
+          </Button>
+        )}
         <Button
           variant="ghost"
           size="sm"
@@ -183,7 +207,6 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
 
   return (
     <div className="flex min-h-screen bg-background">
-      {/* Desktop Sidebar */}
       <aside
         className={cn(
           "hidden shrink-0 border-r border-border bg-card transition-all duration-200 lg:block",
@@ -193,13 +216,9 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
         <div className="sticky top-0 h-screen">{sidebarContent}</div>
       </aside>
 
-      {/* Mobile Drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div
-            className="fixed inset-0 bg-black/50"
-            onClick={() => setMobileOpen(false)}
-          />
+          <div className="fixed inset-0 bg-black/50" onClick={() => setMobileOpen(false)} />
           <aside className="relative z-10 w-64 border-r border-border bg-card">
             <button
               type="button"
@@ -214,7 +233,6 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
         </div>
       )}
 
-      {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-border bg-card/90 px-4 backdrop-blur-md">
           <div className="flex items-center gap-2">
@@ -262,7 +280,6 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
               <span className="hidden sm:inline">Quick Add</span>
             </Button>
 
-            {/* Notification Center */}
             <div className="relative">
               <Button
                 variant="ghost"
@@ -294,9 +311,7 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
                   </div>
                   <div className="max-h-72 space-y-2 overflow-y-auto">
                     {notifications.length === 0 ? (
-                      <p className="py-4 text-center text-xs text-muted-foreground">
-                        All caught up.
-                      </p>
+                      <p className="py-4 text-center text-xs text-muted-foreground">All caught up.</p>
                     ) : (
                       notifications.map((n) => (
                         <Link

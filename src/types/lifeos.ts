@@ -56,6 +56,7 @@ export interface Transaction {
   account_id: string;
   to_account_id?: string | null;
   category_id?: string | null;
+  parent_transaction_id?: string | null;
   type: TransactionType;
   amount_minor: number;
   currency: string;
@@ -71,6 +72,8 @@ export interface Transaction {
     total_people: number;
     my_share_minor: number;
     participants?: string[];
+    settled?: boolean;
+    settled_at?: string | null;
   } | null;
   tags: string[];
   created_at: string;
@@ -119,6 +122,7 @@ export interface Project {
   status: "active" | "completed" | "archived";
   color: string;
   target_date?: string | null;
+  milestones?: Array<{ id: string; title: string; done: boolean }>;
 }
 
 export interface TaskItem {
@@ -134,6 +138,7 @@ export interface TaskItem {
   estimated_minutes?: number | null;
   tags: string[];
   recurrence_rule?: string | null;
+  subtasks?: Array<{ id: string; title: string; done: boolean }>;
   completed_at?: string | null;
   created_at: string;
 }
@@ -149,6 +154,8 @@ export interface CalendarEvent {
   location: string;
   category: "general" | "exam" | "deadline" | "interview" | "travel" | "study" | "personal";
   recurrence_rule?: string | null;
+  external_provider?: string | null;
+  external_event_id?: string | null;
 }
 
 export interface FocusSession {
@@ -174,6 +181,8 @@ export interface AssessmentTemplateItem {
   kind: "isa" | "esa" | "assignment" | "lab" | "quiz" | "project" | "other";
   max_marks: number;
   weight_pct: number;
+  scaling_group?: string | null;
+  group_weight_pct?: number | null;
 }
 
 export interface GradingScheme {
@@ -195,6 +204,8 @@ export interface Semester {
   start_date?: string | null;
   end_date?: string | null;
   is_current: boolean;
+  recorded_sgpa?: number | null;
+  recorded_credits?: number | null;
 }
 
 export interface SyllabusUnit {
@@ -210,6 +221,7 @@ export interface Course {
   code: string;
   title: string;
   credits: number;
+  has_lab?: boolean;
   instructor: string;
   min_attendance_pct: number;
   syllabus_units: SyllabusUnit[];
@@ -225,6 +237,8 @@ export interface Assessment {
   max_marks: number;
   obtained_marks: number | null;
   weight_pct: number;
+  scaling_group?: string | null;
+  group_weight_pct?: number | null;
   due_at?: string | null;
   status: "upcoming" | "completed" | "missed";
 }
@@ -249,6 +263,9 @@ export interface JobApplication {
   compensation_text: string;
   deadline_at?: string | null;
   applied_at?: string | null;
+  follow_up_at?: string | null;
+  recruiter_name?: string;
+  recruiter_email?: string;
   job_url: string;
   job_description: string;
   min_cgpa?: number | null;
@@ -294,9 +311,11 @@ export interface VaultDocument {
     | "warranty"
     | "personal"
     | "other";
+  folder?: string;
   storage_path: string;
   mime_type: string;
   size_bytes: number;
+  file_hash?: string | null;
   ocr_status: "pending" | "processing" | "completed" | "failed";
   extracted_text: string;
   summary: string;
@@ -398,6 +417,26 @@ export interface ApprovalRequest {
   status: "pending" | "approved" | "rejected" | "executed" | "failed";
   idempotency_key: string;
   executed_result?: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface AiConversation {
+  id: string;
+  user_id: string;
+  title: string;
+  provider: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AiMessage {
+  id: string;
+  user_id: string;
+  conversation_id: string;
+  role: "user" | "assistant" | "tool";
+  content: string;
+  tool_calls?: Array<Record<string, unknown>> | null;
+  citations?: Array<Record<string, unknown>> | null;
   created_at: string;
 }
 

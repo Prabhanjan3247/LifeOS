@@ -17,8 +17,25 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "LifeOS — AI-Powered Personal Life Operating System",
   description:
-    "Unified personal finance, productivity, academics, career, document vault, habits, knowledge base, and approval-gated AI assistant.",
+    "Unify your finances, academic grades & attendance, schedule, career applications, documents, habits, and personal knowledge in one intelligent workspace.",
   manifest: "/manifest.webmanifest",
+  icons: {
+    icon: "/icon.svg",
+    apple: "/icon.svg",
+  },
+  openGraph: {
+    title: "LifeOS — Personal Life Operating System",
+    description:
+      "Track spending, plan semesters & attendance, organize documents, and connect every aspect of your daily life with approval-gated AI.",
+    type: "website",
+    url: process.env.NEXT_PUBLIC_APP_URL || "https://lifeosly.vercel.app",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "LifeOS — Personal Life Operating System",
+    description:
+      "Unified personal finance, academics, productivity, career, documents, habits & AI assistant.",
+  },
 };
 
 export const viewport: Viewport = {

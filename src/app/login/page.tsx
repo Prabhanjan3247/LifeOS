@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { LifeOsLogo } from "@/components/ui/logo";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 
@@ -43,9 +44,9 @@ function LoginForm() {
 
   React.useEffect(() => {
     if (searchParams.get("mode") === "demo") {
-      // Do not auto-redirect silently without user awareness, highlight demo button
+      void handleDemoEnter();
     }
-  }, [searchParams]);
+  }, [searchParams, handleDemoEnter]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -110,8 +111,8 @@ function LoginForm() {
     <div className="flex min-h-screen items-center justify-center bg-background p-4">
       <div className="w-full max-w-md space-y-4">
         <div className="text-center space-y-2">
-          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-600 text-white font-bold text-lg">
-            L
+          <div className="flex justify-center">
+            <LifeOsLogo className="h-11 w-11" />
           </div>
           <h1 className="text-2xl font-bold tracking-tight">Welcome to LifeOS</h1>
           <p className="text-xs text-muted-foreground">
@@ -144,8 +145,11 @@ function LoginForm() {
             <form onSubmit={handleSubmit} className="space-y-3">
               {mode === "signup" && (
                 <div className="space-y-1">
-                  <label className="text-xs font-medium">Full Name</label>
+                  <label htmlFor="auth-fullname" className="text-xs font-medium">
+                    Full Name
+                  </label>
                   <Input
+                    id="auth-fullname"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                     placeholder="Aarav Sharma"
@@ -155,8 +159,11 @@ function LoginForm() {
               )}
 
               <div className="space-y-1">
-                <label className="text-xs font-medium">Email</label>
+                <label htmlFor="auth-email" className="text-xs font-medium">
+                  Email
+                </label>
                 <Input
+                  id="auth-email"
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -167,8 +174,11 @@ function LoginForm() {
 
               {mode !== "reset" && (
                 <div className="space-y-1">
-                  <label className="text-xs font-medium">Password</label>
+                  <label htmlFor="auth-password" className="text-xs font-medium">
+                    Password
+                  </label>
                   <Input
+                    id="auth-password"
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}

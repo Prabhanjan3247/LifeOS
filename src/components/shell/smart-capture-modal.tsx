@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { toast } from "sonner";
-import { CheckCircle2, FileText, Loader2, Sparkles, Upload, XCircle } from "lucide-react";
+import { CheckCircle2, FileText, Loader2, Sparkles, Trash2, Upload, XCircle } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,7 +12,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Textarea } from "@/components/ui/input";
+import { Input, Textarea } from "@/components/ui/input";
+import { parseToMinorUnits } from "@/lib/utils";
 import type { ApprovalRequest } from "@/types/lifeos";
 
 interface SmartCaptureModalProps {
@@ -22,10 +23,12 @@ interface SmartCaptureModalProps {
 }
 
 interface CaptureResponseData {
-  document: { id: string; title: string; category: string };
+  stagedOnly: boolean;
+  stagedDocument: { id: string; title: string; category: string };
   analysis: {
     detectedType: string;
     confidence: number;
+    fieldConfidences: Record<string, number>;
     uncertainFields: string[];
     extractedFields: Record<string, unknown>;
   };
@@ -44,12 +47,13 @@ export function SmartCaptureModal({
   const [ocrProgress, setOcrProgress] = React.useState<string | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
   const [result, setResult] = React.useState<CaptureResponseData | null>(null);
+  const [edits, setEdits] = React.useState<Record<string, { title?: string; merchant?: string; amountMajor?: string; occurredAt?: string }>>({});
 
   async function handleFileSelect(file: File) {
     setFileName(file.name);
     setMimeType(file.type || "text/plain");
     if (file.type.startsWith("image/")) {
-      setOcrProgress("Running OCR on image...");
+      setOcrProgress("Running local OCR on image...");
       try {
         const Tesseract = await import("tesseract.js");
         const ocr = await Tesseract.recognize(file, "eng");
@@ -84,35 +88,80 @@ export function SmartCaptureModal({
         toast.error(json.error?.message || "Failed to analyze capture.");
         return;
       }
-      setResult(json.data);
-      toast.success("Capture analyzed! Review suggested actions below.");
+      const data = json.data as CaptureResponseData;
+      const initialEdits: typeof edits = {};
+      for (const app of data.approvals) {
+        const p = app.payload;
+        initialEdits[app.id] = {
+          title: typeof p.title === "string" ? p.title : app.title,
+          merchant: typeof p.merchant === "string" ? p.merchant : undefined,
+          amountMajor:
+            typeof p.amount_minor === "number" ? (p.amount_minor / 100).toFixed(2) : undefined,
+          occurredAt:
+            typeof p.occurred_at === "string"
+              ? p.occurred_at.slice(0, 10)
+              : typeof p.start_at === "string"
+                ? p.start_at.slice(0, 10)
+                : undefined,
+        };
+      }
+      setEdits(initialEdits);
+      setResult(data);
+      toast.success("Staged for review! Nothing is saved until you approve.");
+      onCompleted?.();
     } finally {
       setSubmitting(false);
     }
   }
 
-  async function handleDecision(id: string, decision: "approve" | "reject") {
+  async function handleDecision(id: string, decision: "approve" | "reject" | "discard") {
+    const edited = edits[id];
+    const editedPayload: Record<string, unknown> = {};
+    if (decision === "approve" && edited) {
+      if (edited.title) editedPayload.title = edited.title;
+      if (edited.merchant) editedPayload.merchant = edited.merchant;
+      if (edited.amountMajor) {
+        try {
+          editedPayload.amount_minor = parseToMinorUnits(edited.amountMajor, "INR");
+        } catch {
+          toast.error("Please enter a valid monetary amount.");
+          return;
+        }
+      }
+      if (edited.occurredAt) {
+        editedPayload.occurred_at = new Date(edited.occurredAt).toISOString();
+      }
+    }
+
     const res = await fetch("/api/approvals", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, decision }),
+      body: JSON.stringify({ id, decision, editedPayload }),
     });
     const json = await res.json();
     if (!json.ok) {
       toast.error(json.error?.message || "Action failed");
       return;
     }
-    setResult((prev) =>
-      prev
-        ? {
-            ...prev,
-            approvals: prev.approvals.map((a) =>
-              a.id === id ? { ...a, status: json.data.approval.status } : a
-            ),
-          }
-        : null
-    );
-    toast.success(decision === "approve" ? "Action approved and linked!" : "Suggestion dismissed.");
+
+    if (decision === "discard") {
+      setResult((prev) =>
+        prev ? { ...prev, approvals: prev.approvals.filter((a) => a.id !== id) } : null
+      );
+      toast.success("Staged capture discarded — nothing saved.");
+    } else {
+      setResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              approvals: prev.approvals.map((a) =>
+                a.id === id ? { ...a, status: json.data.approval.status } : a
+              ),
+            }
+          : null
+      );
+      toast.success(decision === "approve" ? "Approved & saved!" : "Suggestion declined.");
+    }
     onCompleted?.();
   }
 
@@ -126,7 +175,7 @@ export function SmartCaptureModal({
           </DialogTitle>
           <DialogDescription>
             Upload a receipt, UPI screenshot, flight ticket, university notice, or paste raw text.
-            LifeOS extracts structured data and awaits your approval before writing records.
+            Captures are staged temporarily — nothing is saved to VaultOS or any module until you approve.
           </DialogDescription>
         </DialogHeader>
 
@@ -138,10 +187,11 @@ export function SmartCaptureModal({
                 Drop or click to attach receipt, ticket, CSV, or screenshot
               </span>
               <span className="mt-1 text-xs text-muted-foreground">
-                Images run local Tesseract OCR; text is sanitized as untrusted data.
+                Images run local Tesseract OCR; extracted text is sanitized against prompt injection.
               </span>
               <input
                 type="file"
+                aria-label="Attach capture file"
                 className="sr-only"
                 accept="image/*,.txt,.csv,.md,.pdf"
                 onChange={(e) => {
@@ -160,7 +210,7 @@ export function SmartCaptureModal({
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-medium text-muted-foreground">
+                <label htmlFor="capture-raw-text" className="text-xs font-medium text-muted-foreground">
                   Extracted / Pasted Content ({fileName})
                 </label>
                 <button
@@ -177,6 +227,7 @@ export function SmartCaptureModal({
                 </button>
               </div>
               <Textarea
+                id="capture-raw-text"
                 rows={5}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
@@ -191,7 +242,7 @@ export function SmartCaptureModal({
               </Button>
               <Button type="submit" disabled={submitting || !text.trim()}>
                 {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-                Analyze & Suggest Actions
+                Stage &amp; Preview Actions
               </Button>
             </div>
           </form>
@@ -200,15 +251,26 @@ export function SmartCaptureModal({
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 p-3">
               <div className="flex items-center gap-2">
                 <FileText className="h-4 w-4 text-indigo-500" />
-                <span className="text-sm font-medium">{result.document.title}</span>
+                <span className="text-sm font-medium">{result.stagedDocument.title}</span>
+                <Badge variant="outline">Staged (Unsaved)</Badge>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <Badge>{result.analysis.detectedType.replace(/_/g, " ")}</Badge>
                 <Badge variant="secondary">
-                  {Math.round(result.analysis.confidence * 100)}% match
+                  {Math.round(result.analysis.confidence * 100)}% overall
                 </Badge>
               </div>
             </div>
+
+            {Object.keys(result.analysis.fieldConfidences || {}).length > 0 && (
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
+                {Object.entries(result.analysis.fieldConfidences).map(([field, score]) => (
+                  <Badge key={field} variant={score >= 0.8 ? "success" : "warning"}>
+                    {field}: {Math.round(score * 100)}%
+                  </Badge>
+                ))}
+              </div>
+            )}
 
             {result.duplicateFlags.length > 0 && (
               <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
@@ -220,58 +282,111 @@ export function SmartCaptureModal({
 
             <div className="space-y-2">
               <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Proposed Cross-Module Actions ({result.approvals.length})
+                Editable Action Preview ({result.approvals.length})
               </h4>
-              {result.approvals.length === 0 ? (
-                <p className="rounded-lg border border-border p-3 text-xs text-muted-foreground">
-                  Saved document to VaultOS. No automated actions suggested for this item.
-                </p>
-              ) : (
-                result.approvals.map((app) => (
-                  <div
-                    key={app.id}
-                    className="flex flex-col gap-2 rounded-lg border border-border p-3 sm:flex-row sm:items-center sm:justify-between"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-medium">{app.title}</span>
-                        <Badge
-                          variant={
-                            app.status === "executed"
-                              ? "success"
-                              : app.status === "rejected"
-                                ? "secondary"
-                                : "warning"
-                          }
-                        >
-                          {app.status}
-                        </Badge>
-                      </div>
-                      <p className="text-xs text-muted-foreground">{app.summary}</p>
+              {result.approvals.map((app) => {
+                const edit = edits[app.id] || {};
+                return (
+                  <div key={app.id} className="space-y-2 rounded-lg border border-border p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-medium">{app.title}</span>
+                      <Badge
+                        variant={
+                          app.status === "executed"
+                            ? "success"
+                            : app.status === "rejected"
+                              ? "secondary"
+                              : "warning"
+                        }
+                      >
+                        {app.status}
+                      </Badge>
                     </div>
+                    <p className="text-xs text-muted-foreground">{app.summary}</p>
 
                     {app.status === "pending" && (
-                      <div className="flex shrink-0 items-center gap-2">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => void handleDecision(app.id, "reject")}
-                        >
-                          <XCircle className="h-3.5 w-3.5" />
-                          Dismiss
-                        </Button>
-                        <Button
-                          size="sm"
-                          onClick={() => void handleDecision(app.id, "approve")}
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          Approve
-                        </Button>
-                      </div>
+                      <>
+                        <div className="grid gap-2 sm:grid-cols-3 pt-1">
+                          {edit.merchant !== undefined && (
+                            <div>
+                              <label className="text-[10px] text-muted-foreground">Merchant</label>
+                              <Input
+                                aria-label="Edit extracted merchant"
+                                value={edit.merchant}
+                                onChange={(e) =>
+                                  setEdits((prev) => ({
+                                    ...prev,
+                                    [app.id]: { ...prev[app.id], merchant: e.target.value },
+                                  }))
+                                }
+                                className="h-8 text-xs"
+                              />
+                            </div>
+                          )}
+                          {edit.amountMajor !== undefined && (
+                            <div>
+                              <label className="text-[10px] text-muted-foreground">Amount</label>
+                              <Input
+                                aria-label="Edit extracted amount"
+                                type="number"
+                                step="0.01"
+                                value={edit.amountMajor}
+                                onChange={(e) =>
+                                  setEdits((prev) => ({
+                                    ...prev,
+                                    [app.id]: { ...prev[app.id], amountMajor: e.target.value },
+                                  }))
+                                }
+                                className="h-8 text-xs"
+                              />
+                            </div>
+                          )}
+                          {edit.occurredAt !== undefined && (
+                            <div>
+                              <label className="text-[10px] text-muted-foreground">Date</label>
+                              <Input
+                                aria-label="Edit extracted date"
+                                type="date"
+                                value={edit.occurredAt}
+                                onChange={(e) =>
+                                  setEdits((prev) => ({
+                                    ...prev,
+                                    [app.id]: { ...prev[app.id], occurredAt: e.target.value },
+                                  }))
+                                }
+                                className="h-8 text-xs"
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap justify-end gap-2 pt-1">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => void handleDecision(app.id, "discard")}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Discard
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void handleDecision(app.id, "reject")}
+                          >
+                            <XCircle className="h-3.5 w-3.5" /> Reject
+                          </Button>
+                          <Button
+                            size="sm"
+                            onClick={() => void handleDecision(app.id, "approve")}
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Approve &amp; Save
+                          </Button>
+                        </div>
+                      </>
                     )}
                   </div>
-                ))
-              )}
+                );
+              })}
             </div>
 
             <div className="flex justify-between">

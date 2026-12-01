@@ -22,7 +22,7 @@ import { POST as postCapture } from "@/app/api/capture/route";
 import { POST as postApproval } from "@/app/api/approvals/route";
 import { POST as postAi } from "@/app/api/ai/route";
 import { DEMO_COOKIE_NAME } from "@/lib/auth/session";
-import { resetDemoStore } from "@/lib/data/demo-store";
+import { getDemoStore, resetDemoStore } from "@/lib/data/demo-store";
 
 describe("API authorization, validation & cross-module integration", () => {
   beforeEach(() => {
@@ -61,8 +61,9 @@ describe("API authorization, validation & cross-module integration", () => {
     expect(badJson.error.code).toBe("VALIDATION_ERROR");
   });
 
-  it("runs Smart Capture -> Approval execution idempotently and links entities", async () => {
+  it("stages Smart Capture without writing to VaultOS until explicit approval, and supports editable approval & discard", async () => {
     mockCookies.set(DEMO_COOKIE_NAME, "1");
+    const initialDocCount = getDemoStore().documents.length;
 
     const capRes = await postCapture(
       new Request("http://localhost/api/capture", {
@@ -76,21 +77,29 @@ describe("API authorization, validation & cross-module integration", () => {
     );
     expect(capRes.status).toBe(201);
     const capJson = await capRes.json();
-    expect(capJson.data.approvals.length).toBeGreaterThanOrEqual(2);
+    expect(capJson.data.stagedOnly).toBe(true);
+    // Document MUST NOT be persisted to VaultOS before user approval!
+    expect(getDemoStore().documents.length).toBe(initialDocCount);
 
     const firstApprovalId = capJson.data.approvals[0].id;
     const approveRes = await postApproval(
       new Request("http://localhost/api/approvals", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: firstApprovalId, decision: "approve" }),
+        body: JSON.stringify({
+          id: firstApprovalId,
+          decision: "approve",
+          editedPayload: { title: "Edited Travel Event: BLR -> BOM" },
+        }),
       })
     );
     expect(approveRes.status).toBe(200);
     const approveJson = await approveRes.json();
     expect(approveJson.data.approval.status).toBe("executed");
+    // Now document IS persisted after approval!
+    expect(getDemoStore().documents.length).toBe(initialDocCount + 1);
 
-    // Re-submitting the same approval is idempotent and does not duplicate records
+    // Re-submitting the same approval is idempotent
     const secondRes = await postApproval(
       new Request("http://localhost/api/approvals", {
         method: "POST",
@@ -102,20 +111,24 @@ describe("API authorization, validation & cross-module integration", () => {
     expect(secondJson.data.alreadyProcessed).toBe(true);
   });
 
-  it("runs LifeAI deterministic tool-calling and creates pending write proposals instead of mutating directly", async () => {
+  it("handles historical date ranges in LifeAI and creates pending write proposals instead of mutating directly", async () => {
     mockCookies.set(DEMO_COOKIE_NAME, "1");
+    const prevMonth = new Date();
+    prevMonth.setMonth(prevMonth.getMonth() - 1);
+    const prevMonthName = prevMonth.toLocaleString("en-US", { month: "long", year: "numeric" });
+
     const res = await postAi(
       new Request("http://localhost/api/ai", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          message: "How much did I spend on food this month? Also log ₹180 expense at Cafe",
+          message: `How much did I spend on food in ${prevMonthName}? Also log ₹180 expense at Cafe`,
         }),
       })
     );
     expect(res.status).toBe(200);
     const json = await res.json();
-    expect(json.data.reply).toContain("Food & Dining");
+    expect(json.data.reply).toContain("6,625");
     expect(json.data.toolsUsed.some((t: { tool: string }) => t.tool === "get_expense_summary")).toBe(
       true
     );

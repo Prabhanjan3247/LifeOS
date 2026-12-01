@@ -5,7 +5,9 @@ import type { Budget, Category, FinancialAccount, Transaction } from "@/types/li
 export interface MonthlyFinanceSummary {
   monthKey: string;
   incomeMinor: number;
+  scheduledIncomeMinor: number;
   expenseMinor: number;
+  scheduledExpenseMinor: number;
   refundMinor: number;
   netExpenseMinor: number;
   netSavingsMinor: number;
@@ -17,9 +19,23 @@ export interface MonthlyFinanceSummary {
   monthOverMonthDeltaPct: number | null;
 }
 
-export function getMonthKeyFromIso(iso: string): string {
+export function getMonthKeyFromIso(iso: string, timezone?: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
+  if (timezone) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: timezone,
+        year: "numeric",
+        month: "2-digit",
+      }).formatToParts(d);
+      const y = parts.find((p) => p.type === "year")?.value;
+      const m = parts.find((p) => p.type === "month")?.value;
+      if (y && m) return `${y}-${m}`;
+    } catch {
+      // fall through
+    }
+  }
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 }
 
@@ -31,8 +47,7 @@ export function getPreviousMonthKey(monthKey: string): string {
 }
 
 /**
- * Computes deterministic monthly totals using integer minor units only.
- * Shared expenses use `split_metadata.my_share_minor` when present.
+ * Computes deterministic personal share using integer minor units only.
  */
 export function effectiveTransactionAmountMinor(tx: Transaction): number {
   if (tx.is_shared && tx.split_metadata?.my_share_minor && tx.split_metadata.my_share_minor > 0) {
@@ -41,14 +56,22 @@ export function effectiveTransactionAmountMinor(tx: Transaction): number {
   return Math.round(tx.amount_minor);
 }
 
+export function isFutureDatedTransaction(tx: Transaction, asOfDate: Date = new Date()): boolean {
+  const txTime = new Date(tx.occurred_at).getTime();
+  return !Number.isNaN(txTime) && txTime > asOfDate.getTime();
+}
+
 export function computeMonthlySummary(
   transactions: Transaction[],
   budgets: Budget[],
-  monthKey: string
+  monthKey: string,
+  asOfDate: Date = new Date()
 ): MonthlyFinanceSummary {
   const prevKey = getPreviousMonthKey(monthKey);
   let incomeMinor = 0;
+  let scheduledIncomeMinor = 0;
   let expenseMinor = 0;
+  let scheduledExpenseMinor = 0;
   let refundMinor = 0;
   let prevExpenseMinor = 0;
   let prevRefundMinor = 0;
@@ -57,12 +80,18 @@ export function computeMonthlySummary(
     if (tx.status === "flagged_duplicate") continue;
     const txMonth = getMonthKeyFromIso(tx.occurred_at);
     const amt = effectiveTransactionAmountMinor(tx);
+    const isFuture = isFutureDatedTransaction(tx, asOfDate) || tx.status === "pending";
 
     if (txMonth === monthKey) {
+      if (isFuture) {
+        if (tx.type === "income") scheduledIncomeMinor += amt;
+        else if (tx.type === "expense") scheduledExpenseMinor += amt;
+        continue;
+      }
       if (tx.type === "income") incomeMinor += amt;
       else if (tx.type === "expense") expenseMinor += amt;
       else if (tx.type === "refund") refundMinor += amt;
-    } else if (txMonth === prevKey) {
+    } else if (txMonth === prevKey && !isFuture) {
       if (tx.type === "expense") prevExpenseMinor += amt;
       else if (tx.type === "refund") prevRefundMinor += amt;
     }
@@ -101,7 +130,9 @@ export function computeMonthlySummary(
   return {
     monthKey,
     incomeMinor,
+    scheduledIncomeMinor,
     expenseMinor,
+    scheduledExpenseMinor,
     refundMinor,
     netExpenseMinor,
     netSavingsMinor,
@@ -112,6 +143,50 @@ export function computeMonthlySummary(
     prevMonthNetExpenseMinor,
     monthOverMonthDeltaPct,
   };
+}
+
+export function filterTransactions(
+  transactions: Transaction[],
+  filters: {
+    monthKey?: string | null;
+    startDate?: string | null;
+    endDate?: string | null;
+    type?: string;
+    categoryId?: string;
+    accountId?: string;
+    search?: string;
+  }
+): Transaction[] {
+  return transactions.filter((tx) => {
+    if (filters.monthKey && getMonthKeyFromIso(tx.occurred_at) !== filters.monthKey) {
+      return false;
+    }
+    if (filters.startDate && tx.occurred_at.slice(0, 10) < filters.startDate) {
+      return false;
+    }
+    if (filters.endDate && tx.occurred_at.slice(0, 10) > filters.endDate) {
+      return false;
+    }
+    if (filters.type && filters.type !== "all" && tx.type !== filters.type) {
+      return false;
+    }
+    if (filters.categoryId && filters.categoryId !== "all" && tx.category_id !== filters.categoryId) {
+      return false;
+    }
+    if (filters.accountId && filters.accountId !== "all" && tx.account_id !== filters.accountId) {
+      return false;
+    }
+    if (filters.search && filters.search.trim()) {
+      const q = filters.search.toLowerCase();
+      return (
+        tx.merchant.toLowerCase().includes(q) ||
+        tx.description.toLowerCase().includes(q) ||
+        tx.payment_method.toLowerCase().includes(q) ||
+        String(tx.amount_minor / 100).includes(q)
+      );
+    }
+    return true;
+  });
 }
 
 export interface CategorySpendItem {
@@ -130,13 +205,16 @@ export function computeCategoryBreakdown(
   transactions: Transaction[],
   categories: Category[],
   budgets: Budget[],
-  monthKey: string
+  monthKey: string,
+  asOfDate: Date = new Date()
 ): CategorySpendItem[] {
   const catMap = new Map(categories.map((c) => [c.id, c]));
   const spentMap = new Map<string, number>();
 
   for (const tx of transactions) {
-    if (tx.status === "flagged_duplicate") continue;
+    if (tx.status === "flagged_duplicate" || isFutureDatedTransaction(tx, asOfDate) || tx.status === "pending") {
+      continue;
+    }
     if (getMonthKeyFromIso(tx.occurred_at) !== monthKey) continue;
     if (tx.type !== "expense") continue;
     const key = tx.category_id ?? "uncategorized";
@@ -178,7 +256,11 @@ export function computeCategoryBreakdown(
   return result.sort((a, b) => b.spentMinor - a.spentMinor);
 }
 
-export function computeDailySpendingSeries(transactions: Transaction[], monthKey: string) {
+export function computeDailySpendingSeries(
+  transactions: Transaction[],
+  monthKey: string,
+  asOfDate: Date = new Date()
+) {
   const [y, m] = monthKey.split("-").map(Number);
   const daysInMonth = y && m ? new Date(Date.UTC(y, m, 0)).getUTCDate() : 30;
   const daily = Array.from({ length: daysInMonth }, (_, i) => ({
@@ -188,7 +270,9 @@ export function computeDailySpendingSeries(transactions: Transaction[], monthKey
   }));
 
   for (const tx of transactions) {
-    if (tx.status === "flagged_duplicate") continue;
+    if (tx.status === "flagged_duplicate" || isFutureDatedTransaction(tx, asOfDate) || tx.status === "pending") {
+      continue;
+    }
     if (getMonthKeyFromIso(tx.occurred_at) !== monthKey) continue;
     const d = new Date(tx.occurred_at);
     const idx = d.getUTCDate() - 1;
@@ -201,10 +285,21 @@ export function computeDailySpendingSeries(transactions: Transaction[], monthKey
   return daily;
 }
 
-export function computeMerchantBreakdown(transactions: Transaction[], monthKey: string) {
+export function computeMerchantBreakdown(
+  transactions: Transaction[],
+  monthKey: string,
+  asOfDate: Date = new Date()
+) {
   const map = new Map<string, { merchant: string; count: number; totalMinor: number }>();
   for (const tx of transactions) {
-    if (tx.status === "flagged_duplicate" || tx.type !== "expense") continue;
+    if (
+      tx.status === "flagged_duplicate" ||
+      tx.type !== "expense" ||
+      isFutureDatedTransaction(tx, asOfDate) ||
+      tx.status === "pending"
+    ) {
+      continue;
+    }
     if (getMonthKeyFromIso(tx.occurred_at) !== monthKey) continue;
     const name = (tx.merchant || "Unknown Merchant").trim();
     const prev = map.get(name.toLowerCase()) ?? { merchant: name, count: 0, totalMinor: 0 };
@@ -220,9 +315,14 @@ export interface SpendingForecast {
   dailyAverageExpenseMinor: number;
   daysElapsed: number;
   daysInMonth: number;
+  confidence: "low" | "moderate" | "high";
   explanation: string;
 }
 
+/**
+ * Computes explainable monthly spend projection using exact minor-unit scaling
+ * and blending prior-month baseline during the first 5 days of a month to avoid day-1 spikes.
+ */
 export function computeSpendingForecast(
   transactions: Transaction[],
   monthKey: string,
@@ -230,26 +330,91 @@ export function computeSpendingForecast(
 ): SpendingForecast {
   const [y, m] = monthKey.split("-").map(Number);
   const daysInMonth = y && m ? new Date(Date.UTC(y, m, 0)).getUTCDate() : 30;
-  const currentMonthKey = `${referenceDate.getFullYear()}-${String(referenceDate.getMonth() + 1).padStart(2, "0")}`;
-  const daysElapsed =
-    monthKey === currentMonthKey ? Math.max(1, referenceDate.getDate()) : daysInMonth;
+  const currentMonthKey = `${referenceDate.getUTCFullYear()}-${String(referenceDate.getUTCMonth() + 1).padStart(2, "0")}`;
+  const isCurrentMonth = monthKey === currentMonthKey;
+  const daysElapsed = isCurrentMonth ? Math.max(1, referenceDate.getUTCDate()) : daysInMonth;
 
   let spentSoFar = 0;
+  const prevKey = getPreviousMonthKey(monthKey);
+  let prevMonthSpend = 0;
+
   for (const tx of transactions) {
-    if (tx.status === "flagged_duplicate" || tx.type !== "expense") continue;
-    if (getMonthKeyFromIso(tx.occurred_at) !== monthKey) continue;
-    spentSoFar += effectiveTransactionAmountMinor(tx);
+    if (
+      tx.status === "flagged_duplicate" ||
+      tx.type !== "expense" ||
+      isFutureDatedTransaction(tx, referenceDate) ||
+      tx.status === "pending"
+    ) {
+      continue;
+    }
+    const txMonth = getMonthKeyFromIso(tx.occurred_at);
+    if (txMonth === monthKey) {
+      spentSoFar += effectiveTransactionAmountMinor(tx);
+    } else if (txMonth === prevKey) {
+      prevMonthSpend += effectiveTransactionAmountMinor(tx);
+    }
+  }
+
+  // Exact single-division projection avoids cumulative rounding drift
+  const runRateProjection = Math.round((spentSoFar * daysInMonth) / daysElapsed);
+
+  let projectedMonthExpenseMinor = runRateProjection;
+  let confidence: SpendingForecast["confidence"] = "high";
+  let explanation = `Calculated from ${daysElapsed} elapsed day(s) of ${daysInMonth} (${spentSoFar} minor units spent).`;
+
+  if (isCurrentMonth && daysElapsed < 5) {
+    confidence = "low";
+    if (prevMonthSpend > 0) {
+      // Blend early-month run rate (30%) with prior month baseline (70%)
+      projectedMonthExpenseMinor = Math.round(runRateProjection * 0.3 + prevMonthSpend * 0.7);
+      explanation = `Early-month estimate (day ${daysElapsed}/${daysInMonth}, low confidence): blended 30% current run-rate with 70% prior-month spend.`;
+    } else {
+      explanation = `Early-month run-rate estimate (day ${daysElapsed}/${daysInMonth}, low confidence due to limited data).`;
+    }
+  } else if (isCurrentMonth && daysElapsed < 15) {
+    confidence = "moderate";
   }
 
   const dailyAverageExpenseMinor = Math.round(spentSoFar / daysElapsed);
-  const projectedMonthExpenseMinor = dailyAverageExpenseMinor * daysInMonth;
 
   return {
     projectedMonthExpenseMinor,
     dailyAverageExpenseMinor,
     daysElapsed,
     daysInMonth,
-    explanation: `Calculated from ${daysElapsed} elapsed day(s) out of ${daysInMonth} using integer daily run-rate (${dailyAverageExpenseMinor} minor units/day).`,
+    confidence,
+    explanation,
+  };
+}
+
+export function computeYearlyReport(
+  transactions: Transaction[],
+  year: string,
+  asOfDate: Date = new Date()
+) {
+  const months = Array.from({ length: 12 }, (_, idx) => {
+    const mk = `${year}-${String(idx + 1).padStart(2, "0")}`;
+    const summary = computeMonthlySummary(transactions, [], mk, asOfDate);
+    return {
+      monthKey: mk,
+      label: new Date(Date.UTC(Number(year), idx, 1)).toLocaleString("en-US", {
+        month: "short",
+        timeZone: "UTC",
+      }),
+      incomeMinor: summary.incomeMinor,
+      netExpenseMinor: summary.netExpenseMinor,
+      netSavingsMinor: summary.netSavingsMinor,
+    };
+  });
+
+  const totalIncomeMinor = months.reduce((a, b) => a + b.incomeMinor, 0);
+  const totalExpenseMinor = months.reduce((a, b) => a + b.netExpenseMinor, 0);
+  return {
+    year,
+    months,
+    totalIncomeMinor,
+    totalExpenseMinor,
+    netSavingsMinor: totalIncomeMinor - totalExpenseMinor,
   };
 }
 
@@ -340,7 +505,7 @@ export function parseCsvTransactions(
         const signed = parseToMinorUnits(amountRaw, defaultCurrency);
         amountMinor = Math.abs(signed);
         txType =
-          typeRaw === "income" || typeRaw === "credit" || signed > 0 && typeRaw.includes("cr")
+          typeRaw === "income" || typeRaw === "credit" || (signed > 0 && typeRaw.includes("cr"))
             ? "income"
             : signed < 0
               ? "expense"
@@ -391,7 +556,8 @@ export function exportTransactionsToCsv(
     Description: t.description,
     Category: t.category_id ? catMap.get(t.category_id) ?? "Uncategorized" : "Uncategorized",
     Account: accMap.get(t.account_id) ?? "Account",
-    AmountMajor: (t.amount_minor / 100).toFixed(2),
+    TotalAmountMajor: (t.amount_minor / 100).toFixed(2),
+    MyShareMajor: (effectiveTransactionAmountMinor(t) / 100).toFixed(2),
     AmountMinor: t.amount_minor,
     Currency: t.currency,
     PaymentMethod: t.payment_method,

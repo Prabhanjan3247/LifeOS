@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { toast } from "sonner";
-import { CheckCircle2, Flame, Plus, Target } from "lucide-react";
+import { Archive, CheckCircle2, Flame, Pencil, Plus, Target } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -28,9 +28,15 @@ export default function HabitsPage() {
   const [data, setData] = React.useState<HabitsData | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [habitModal, setHabitModal] = React.useState(false);
+  const [editingHabit, setEditingHabit] = React.useState<Habit | null>(null);
+  const [goalModal, setGoalModal] = React.useState(false);
 
   const [name, setName] = React.useState("");
   const [freq, setFreq] = React.useState<"daily" | "weekly" | "custom">("daily");
+  const [customDays, setCustomDays] = React.useState<number[]>([1, 2, 3, 4, 5]);
+
+  const [goalTitle, setGoalTitle] = React.useState("");
+  const [goalDate, setGoalDate] = React.useState("");
 
   // Routine journal state
   const [sleepHours, setSleepHours] = React.useState("7.5");
@@ -53,29 +59,83 @@ export default function HabitsPage() {
     void loadHabits();
   }, [loadHabits]);
 
-  async function handleToggleToday(habitId: string) {
-    const today = new Date().toISOString().slice(0, 10);
+  async function handleToggleDate(habitId: string, logDate: string) {
     const res = await fetch("/api/habits", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind: "toggle_log", habit_id: habitId, log_date: today }),
+      body: JSON.stringify({ kind: "toggle_log", habit_id: habitId, log_date: logDate }),
     });
     if (res.ok) void loadHabits();
   }
 
-  async function handleCreateHabit(e: React.FormEvent) {
+  async function handleSaveHabit(e: React.FormEvent) {
     e.preventDefault();
     const res = await fetch("/api/habits", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind: "habit", name, frequency: freq }),
+      body: JSON.stringify(
+        editingHabit
+          ? { kind: "update_habit", id: editingHabit.id, name, frequency: freq }
+          : {
+              kind: "habit",
+              name,
+              frequency: freq,
+              custom_days: freq === "custom" ? customDays : [0, 1, 2, 3, 4, 5, 6],
+            }
+      ),
     });
     if (res.ok) {
-      toast.success("Habit created");
+      toast.success(editingHabit ? "Habit updated" : "Habit created");
       setHabitModal(false);
+      setEditingHabit(null);
       setName("");
       void loadHabits();
     }
+  }
+
+  async function handleArchiveHabit(habit: Habit) {
+    const res = await fetch("/api/habits", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "update_habit", id: habit.id, is_active: !habit.is_active }),
+    });
+    if (res.ok) {
+      toast.success(habit.is_active ? "Habit archived" : "Habit restored");
+      void loadHabits();
+    }
+  }
+
+  async function handleCreateGoal(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await fetch("/api/habits", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: "goal",
+        title: goalTitle,
+        target_date: goalDate || null,
+      }),
+    });
+    if (res.ok) {
+      toast.success("Goal created");
+      setGoalModal(false);
+      setGoalTitle("");
+      void loadHabits();
+    }
+  }
+
+  async function handleGoalProgress(goal: PersonalGoal, progressPct: number) {
+    await fetch("/api/habits", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: "update_goal",
+        id: goal.id,
+        progress_pct: progressPct,
+        status: progressPct >= 100 ? "completed" : "active",
+      }),
+    });
+    void loadHabits();
   }
 
   async function handleSaveJournal(e: React.FormEvent) {
@@ -102,6 +162,11 @@ export default function HabitsPage() {
   if (loading || !data) return <Skeleton className="h-72" />;
 
   const today = new Date().toISOString().slice(0, 10);
+  const last14Days = Array.from({ length: 14 }, (_, idx) => {
+    const d = new Date();
+    d.setDate(d.getDate() - (13 - idx));
+    return d.toISOString().slice(0, 10);
+  });
 
   return (
     <div className="space-y-6">
@@ -109,50 +174,114 @@ export default function HabitsPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">HabitOS</h1>
           <p className="text-xs text-muted-foreground">
-            Consistency analytics, streaks, personal goals &amp; routine reflections
+            Interactive habit calendars, undoable logs, goals &amp; routine journals
           </p>
         </div>
-        <Button size="sm" onClick={() => setHabitModal(true)}>
-          <Plus className="h-3.5 w-3.5" /> New Habit
-        </Button>
+        <div className="flex gap-2">
+          <Button size="sm" variant="outline" onClick={() => setGoalModal(true)}>
+            <Plus className="h-3.5 w-3.5" /> New Goal
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => {
+              setEditingHabit(null);
+              setName("");
+              setHabitModal(true);
+            }}
+          >
+            <Plus className="h-3.5 w-3.5" /> New Habit
+          </Button>
+        </div>
       </div>
 
       <div className="grid gap-4 md:grid-cols-3">
-        {data.habits.map((habit) => {
-          const stats = data.habitStats.find((s) => s.habitId === habit.id);
-          const doneToday = data.habitLogs.some(
-            (l) => l.habit_id === habit.id && l.log_date.slice(0, 10) === today && l.completed
-          );
-          return (
-            <Card key={habit.id}>
-              <CardHeader className="pb-2">
-                <div className="flex items-start justify-between gap-2">
-                  <CardTitle className="flex items-center gap-2">
-                    <Flame className="h-4 w-4 text-amber-500" />
-                    {habit.name}
-                  </CardTitle>
-                  <Badge variant={doneToday ? "success" : "secondary"}>
-                    {stats?.currentStreak ?? 0}d streak
-                  </Badge>
-                </div>
-                <CardDescription>
-                  30d consistency: {stats?.consistency30Pct ?? 0}% • Best: {stats?.longestStreak ?? 0}d
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <Button
-                  size="sm"
-                  variant={doneToday ? "secondary" : "default"}
-                  className="w-full"
-                  onClick={() => void handleToggleToday(habit.id)}
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  {doneToday ? "Completed Today" : "Mark Done Today"}
-                </Button>
-              </CardContent>
-            </Card>
-          );
-        })}
+        {data.habits
+          .filter((h) => h.is_active)
+          .map((habit) => {
+            const stats = data.habitStats.find((s) => s.habitId === habit.id);
+            const doneToday = data.habitLogs.some(
+              (l) => l.habit_id === habit.id && l.log_date.slice(0, 10) === today && l.completed
+            );
+            return (
+              <Card key={habit.id}>
+                <CardHeader className="pb-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <CardTitle className="flex items-center gap-2">
+                      <Flame className="h-4 w-4 text-amber-500" />
+                      {habit.name}
+                    </CardTitle>
+                    <div className="flex items-center gap-1">
+                      <Badge variant={doneToday ? "success" : "secondary"}>
+                        {stats?.currentStreak ?? 0}d
+                      </Badge>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label={`Edit ${habit.name}`}
+                        onClick={() => {
+                          setEditingHabit(habit);
+                          setName(habit.name);
+                          setFreq(habit.frequency);
+                          setHabitModal(true);
+                        }}
+                        className="h-6 w-6"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label={`Archive ${habit.name}`}
+                        onClick={() => void handleArchiveHabit(habit)}
+                        className="h-6 w-6"
+                      >
+                        <Archive className="h-3 w-3" />
+                      </Button>
+                    </div>
+                  </div>
+                  <CardDescription>
+                    30d consistency: {stats?.consistency30Pct ?? 0}% • Best: {stats?.longestStreak ?? 0}d
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {/* 14-day interactive habit calendar */}
+                  <div className="grid grid-cols-7 gap-1">
+                    {last14Days.map((ds) => {
+                      const done = data.habitLogs.some(
+                        (l) => l.habit_id === habit.id && l.log_date.slice(0, 10) === ds && l.completed
+                      );
+                      return (
+                        <button
+                          key={ds}
+                          type="button"
+                          title={`${ds} — click to toggle`}
+                          aria-label={`${habit.name} on ${ds}`}
+                          onClick={() => void handleToggleDate(habit.id, ds)}
+                          className={`h-6 rounded text-[10px] font-mono transition-colors ${
+                            done
+                              ? "bg-emerald-500 text-white"
+                              : "border border-border bg-muted/40 text-muted-foreground hover:bg-muted"
+                          }`}
+                        >
+                          {ds.slice(8)}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <Button
+                    size="sm"
+                    variant={doneToday ? "secondary" : "default"}
+                    className="w-full"
+                    onClick={() => void handleToggleDate(habit.id, today)}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {doneToday ? "Completed Today (Undo)" : "Mark Done Today"}
+                  </Button>
+                </CardContent>
+              </Card>
+            );
+          })}
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -170,9 +299,16 @@ export default function HabitsPage() {
                   <span>{g.title}</span>
                   <Badge>{g.progress_pct}%</Badge>
                 </div>
-                <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
-                  <div className="h-full bg-indigo-600" style={{ width: `${g.progress_pct}%` }} />
-                </div>
+                <input
+                  type="range"
+                  aria-label={`Progress for ${g.title}`}
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={g.progress_pct}
+                  onChange={(e) => void handleGoalProgress(g, Number(e.target.value))}
+                  className="w-full accent-indigo-600"
+                />
               </div>
             ))}
           </CardContent>
@@ -181,14 +317,15 @@ export default function HabitsPage() {
         <Card>
           <CardHeader>
             <CardTitle>Daily Routine Journal</CardTitle>
-            <CardDescription>Log sleep, exercise &amp; reflection neutrally for your own tracking</CardDescription>
+            <CardDescription>Log sleep, exercise &amp; reflection neutrally</CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-4">
             <form onSubmit={handleSaveJournal} className="space-y-3">
               <div className="grid grid-cols-3 gap-2">
                 <div>
-                  <label className="text-[11px] text-muted-foreground">Sleep (hrs)</label>
+                  <label htmlFor="rj-sleep" className="text-[11px] text-muted-foreground">Sleep (hrs)</label>
                   <Input
+                    id="rj-sleep"
                     type="number"
                     step="0.5"
                     value={sleepHours}
@@ -196,16 +333,18 @@ export default function HabitsPage() {
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-muted-foreground">Exercise (min)</label>
+                  <label htmlFor="rj-ex" className="text-[11px] text-muted-foreground">Exercise (min)</label>
                   <Input
+                    id="rj-ex"
                     type="number"
                     value={exerciseMin}
                     onChange={(e) => setExerciseMin(e.target.value)}
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-muted-foreground">Energy (1-5)</label>
+                  <label htmlFor="rj-energy" className="text-[11px] text-muted-foreground">Energy (1-5)</label>
                   <Input
+                    id="rj-energy"
                     type="number"
                     min={1}
                     max={5}
@@ -215,7 +354,8 @@ export default function HabitsPage() {
                 </div>
               </div>
               <Textarea
-                rows={3}
+                aria-label="Daily reflection"
+                rows={2}
                 placeholder="How did today's routine go?"
                 value={reflection}
                 onChange={(e) => setReflection(e.target.value)}
@@ -224,6 +364,19 @@ export default function HabitsPage() {
                 Save Today&apos;s Log
               </Button>
             </form>
+
+            {data.routineJournals.length > 0 && (
+              <div className="space-y-1.5 border-t border-border pt-3 text-xs max-h-40 overflow-y-auto">
+                {data.routineJournals.map((j) => (
+                  <div key={j.id} className="rounded border border-border px-2.5 py-1.5">
+                    <span className="font-mono font-medium">{j.entry_date}</span> •{" "}
+                    {j.sleep_hours ?? "-"}h sleep • {j.exercise_minutes ?? 0}m exercise • Energy{" "}
+                    {j.energy_level ?? "-"}/5
+                    {j.reflection ? ` — ${j.reflection}` : ""}
+                  </div>
+                ))}
+              </div>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -231,22 +384,67 @@ export default function HabitsPage() {
       <Dialog open={habitModal} onOpenChange={setHabitModal}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>Create Habit</DialogTitle>
+            <DialogTitle>{editingHabit ? "Edit Habit" : "Create Habit"}</DialogTitle>
           </DialogHeader>
-          <form onSubmit={handleCreateHabit} className="space-y-3">
+          <form onSubmit={handleSaveHabit} className="space-y-3">
             <Input
+              aria-label="Habit name"
               placeholder="Habit name (e.g. Meditate 10 min)"
               value={name}
               onChange={(e) => setName(e.target.value)}
               required
             />
-            <Select value={freq} onChange={(e) => setFreq(e.target.value as typeof freq)}>
+            <Select
+              aria-label="Habit frequency"
+              value={freq}
+              onChange={(e) => setFreq(e.target.value as typeof freq)}
+            >
               <option value="daily">Daily</option>
               <option value="weekly">Weekly</option>
-              <option value="custom">Custom</option>
+              <option value="custom">Custom Days</option>
             </Select>
+            {freq === "custom" && (
+              <div className="flex flex-wrap gap-1.5 text-xs">
+                {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((lbl, idx) => (
+                  <button
+                    key={lbl}
+                    type="button"
+                    onClick={() =>
+                      setCustomDays((prev) =>
+                        prev.includes(idx) ? prev.filter((d) => d !== idx) : [...prev, idx]
+                      )
+                    }
+                    className={`rounded px-2 py-1 ${
+                      customDays.includes(idx) ? "bg-indigo-600 text-white" : "bg-muted"
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            )}
             <Button type="submit" className="w-full">
-              Create Habit
+              {editingHabit ? "Save Habit" : "Create Habit"}
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={goalModal} onOpenChange={setGoalModal}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Create Personal Goal</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleCreateGoal} className="space-y-3">
+            <Input
+              placeholder="Goal title"
+              value={goalTitle}
+              onChange={(e) => setGoalTitle(e.target.value)}
+              required
+            />
+            <Input type="date" value={goalDate} onChange={(e) => setGoalDate(e.target.value)} />
+            <Button type="submit" className="w-full">
+              Create Goal
             </Button>
           </form>
         </DialogContent>

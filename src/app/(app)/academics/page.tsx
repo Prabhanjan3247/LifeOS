@@ -1,13 +1,19 @@
 "use client";
 
 import * as React from "react";
+import { Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import {
   AlertTriangle,
   Calculator,
+  Calendar,
   CheckCircle2,
   GraduationCap,
+  History,
   Plus,
+  Settings2,
+  Trash2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,36 +21,40 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input, Select } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { computeSemesterSgpa } from "@/lib/domain/academic";
-import type { Assessment, Course, GradingScheme, Semester } from "@/types/lifeos";
+import { computeRequiredEsaMarks, computeSemesterSgpa } from "@/lib/domain/academic";
+import { formatRelativeDate } from "@/lib/utils";
+import type {
+  Assessment,
+  AttendanceRecord,
+  Course,
+  GradeBoundary,
+  GradingScheme,
+  Semester,
+} from "@/types/lifeos";
 
 interface AcademicsData {
   gradingScheme: GradingScheme;
   semesters: Semester[];
   courses: Course[];
   assessments: Assessment[];
+  attendanceRecords: AttendanceRecord[];
   semesterSgpas: Array<{
     semesterId: string;
     name: string;
+    isHistorical: boolean;
     sgpa: number;
+    actualSgpa: number | null;
     totalCredits: number;
-    courseResults: Array<{
-      courseId: string;
-      code: string;
-      title: string;
-      credits: number;
-      projectedPercentage: number;
-      grade: string;
-      gradePoints: number;
-    }>;
   }>;
-  cgpa: number;
+  actualCgpa: number | null;
+  projectedCgpa: number;
   attendanceByCourse: Array<{
     courseId: string;
     present: number;
     absent: number;
     conducted: number;
-    percentage: number;
+    percentage: number | null;
+    displayPercentage: string;
     minRequiredPct: number;
     isShortage: boolean;
     classesNeededToRecover: number;
@@ -52,24 +62,65 @@ interface AcademicsData {
   }>;
 }
 
-export default function AcademicsPage() {
+function AcademicsContent() {
+  const searchParams = useSearchParams();
+  const highlightedCourseId = searchParams.get("courseId");
+
   const [data, setData] = React.useState<AcademicsData | null>(null);
   const [loading, setLoading] = React.useState(true);
+  const [selectedSemesterId, setSelectedSemesterId] = React.useState<string>("");
   const [whatIfMarks, setWhatIfMarks] = React.useState<Record<string, number>>({});
+  const [tab, setTab] = React.useState<"courses" | "attendance" | "timetable" | "scheme">("courses");
+
+  // Modals
   const [courseModal, setCourseModal] = React.useState(false);
+  const [semModal, setSemModal] = React.useState(false);
+  const [assessmentModalCourseId, setAssessmentModalCourseId] = React.useState<string | null>(null);
+  const [bulkAttCourseId, setBulkAttCourseId] = React.useState<string | null>(null);
 
   // Add Course form
   const [code, setCode] = React.useState("");
   const [title, setTitle] = React.useState("");
   const [credits, setCredits] = React.useState("4");
+  const [hasLab, setHasLab] = React.useState(false);
   const [applyPes, setApplyPes] = React.useState(true);
+
+  // Add Semester form
+  const [semName, setSemName] = React.useState("");
+  const [semTerm, setSemTerm] = React.useState("3");
+  const [semRecordedSgpa, setSemRecordedSgpa] = React.useState("");
+  const [semRecordedCredits, setSemRecordedCredits] = React.useState("20");
+
+  // Add Assessment form
+  const [assTitle, setAssTitle] = React.useState("");
+  const [assKind, setAssKind] = React.useState<Assessment["kind"]>("quiz");
+  const [assMax, setAssMax] = React.useState("20");
+  const [assWeight, setAssWeight] = React.useState("10");
+  const [assDue, setAssDue] = React.useState("");
+
+  // Bulk Attendance form
+  const [bulkPresent, setBulkPresent] = React.useState("5");
+  const [bulkAbsent, setBulkAbsent] = React.useState("0");
+  const [bulkDate, setBulkDate] = React.useState(new Date().toISOString().slice(0, 10));
+
+  // Grade Boundaries edit
+  const [boundariesEdit, setBoundariesEdit] = React.useState<GradeBoundary[]>([]);
 
   const loadAcademics = React.useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch("/api/academics");
       const json = await res.json();
-      if (json.ok) setData(json.data);
+      if (json.ok) {
+        const d = json.data as AcademicsData;
+        setData(d);
+        setBoundariesEdit(d.gradingScheme.grade_boundaries);
+        setSelectedSemesterId((prev) => {
+          if (prev) return prev;
+          const current = d.semesters.find((s) => s.is_current) ?? d.semesters[0];
+          return current?.id ?? "";
+        });
+      }
     } finally {
       setLoading(false);
     }
@@ -96,6 +147,39 @@ export default function AcademicsPage() {
     }
   }
 
+  async function handleBulkAttendance(e: React.FormEvent) {
+    e.preventDefault();
+    if (!bulkAttCourseId) return;
+    const res = await fetch("/api/academics", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: "bulk_attendance",
+        course_id: bulkAttCourseId,
+        session_date: bulkDate,
+        present_count: Number(bulkPresent),
+        absent_count: Number(bulkAbsent),
+      }),
+    });
+    if (res.ok) {
+      toast.success("Bulk attendance added");
+      setBulkAttCourseId(null);
+      void loadAcademics();
+    }
+  }
+
+  async function handleDeleteAttendance(id: string) {
+    const res = await fetch("/api/academics", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "update_attendance", id, delete: true }),
+    });
+    if (res.ok) {
+      toast.success("Attendance entry removed");
+      void loadAcademics();
+    }
+  }
+
   async function handleToggleUnit(courseId: string, unit: number) {
     const res = await fetch("/api/academics", {
       method: "POST",
@@ -105,30 +189,40 @@ export default function AcademicsPage() {
     if (res.ok) void loadAcademics();
   }
 
-  async function handleSaveAssessmentMarks(id: string, marks: number) {
+  async function handleSaveAssessmentMarks(id: string, marks: number | null) {
     const res = await fetch("/api/academics", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kind: "update_assessment", id, obtained_marks: marks }),
     });
-    if (res.ok) {
-      toast.success("Assessment score saved");
-      void loadAcademics();
+    const json = await res.json();
+    if (!json.ok) {
+      toast.error(json.error?.message || "Invalid marks");
+      return;
     }
+    toast.success("Actual assessment score saved");
+    setWhatIfMarks((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    void loadAcademics();
   }
 
   async function handleCreateCourse(e: React.FormEvent) {
     e.preventDefault();
-    if (!data?.semesters[0]?.id) return;
+    const semId = selectedSemesterId || data?.semesters[0]?.id;
+    if (!semId) return;
     const res = await fetch("/api/academics", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         kind: "course",
-        semester_id: data.semesters[0].id,
+        semester_id: semId,
         code,
         title,
         credits: Number(credits),
+        has_lab: hasLab,
         apply_pes_template: applyPes,
       }),
     });
@@ -137,6 +231,65 @@ export default function AcademicsPage() {
       setCourseModal(false);
       setCode("");
       setTitle("");
+      void loadAcademics();
+    }
+  }
+
+  async function handleCreateSemester(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await fetch("/api/academics", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: "semester",
+        name: semName,
+        term_number: Number(semTerm),
+        is_current: !semRecordedSgpa,
+        recorded_sgpa: semRecordedSgpa ? Number(semRecordedSgpa) : null,
+        recorded_credits: semRecordedSgpa ? Number(semRecordedCredits) : null,
+      }),
+    });
+    if (res.ok) {
+      toast.success("Semester added");
+      setSemModal(false);
+      setSemName("");
+      setSemRecordedSgpa("");
+      void loadAcademics();
+    }
+  }
+
+  async function handleAddAssessment(e: React.FormEvent) {
+    e.preventDefault();
+    if (!assessmentModalCourseId) return;
+    const res = await fetch("/api/academics", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: "assessment",
+        course_id: assessmentModalCourseId,
+        title: assTitle,
+        assessment_kind: assKind,
+        max_marks: Number(assMax),
+        weight_pct: Number(assWeight),
+        due_at: assDue ? new Date(assDue).toISOString() : null,
+      }),
+    });
+    if (res.ok) {
+      toast.success("Assessment added");
+      setAssessmentModalCourseId(null);
+      setAssTitle("");
+      void loadAcademics();
+    }
+  }
+
+  async function handleSaveBoundaries() {
+    const res = await fetch("/api/academics", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "update_boundaries", grade_boundaries: boundariesEdit }),
+    });
+    if (res.ok) {
+      toast.success("Grade boundaries updated");
       void loadAcademics();
     }
   }
@@ -150,14 +303,20 @@ export default function AcademicsPage() {
     );
   }
 
-  const currentSem = data.semesters[0];
-  const currentSemCourses = data.courses.filter((c) => c.semester_id === currentSem?.id);
-  const whatIfSgpa = computeSemesterSgpa(
-    currentSemCourses,
+  const activeSemester =
+    data.semesters.find((s) => s.id === selectedSemesterId) ?? data.semesters[0];
+  const semCourses = data.courses.filter((c) => c.semester_id === activeSemester?.id);
+  const actualSemSgpa = computeSemesterSgpa(semCourses, data.assessments, data.gradingScheme);
+  const whatIfSemSgpa = computeSemesterSgpa(
+    semCourses,
     data.assessments,
     data.gradingScheme,
     whatIfMarks
   );
+
+  const upcomingExams = data.assessments
+    .filter((a) => a.due_at && (a.kind === "isa" || a.kind === "esa" || a.status === "upcoming"))
+    .sort((a, b) => (a.due_at || "").localeCompare(b.due_at || ""));
 
   return (
     <div className="space-y-6">
@@ -165,26 +324,43 @@ export default function AcademicsPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">AcademicOS</h1>
           <p className="text-xs text-muted-foreground">
-            Scheme: {data.gradingScheme.name} • Configurable ISA/ESA weights, SGPA What-If &amp; Attendance Forecasting
+            {data.gradingScheme.name} • Standard (40/40/10/100) &amp; 5-Credit Lab ((ESA+Lab)/120×50) grading
           </p>
         </div>
-        <Button size="sm" onClick={() => setCourseModal(true)}>
-          <Plus className="h-3.5 w-3.5" /> Add Course
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            aria-label="Select semester"
+            value={selectedSemesterId}
+            onChange={(e) => setSelectedSemesterId(e.target.value)}
+            className="w-48"
+          >
+            {data.semesters.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </Select>
+          <Button size="sm" variant="outline" onClick={() => setSemModal(true)}>
+            <Plus className="h-3.5 w-3.5" /> Add Semester
+          </Button>
+          <Button size="sm" onClick={() => setCourseModal(true)}>
+            <Plus className="h-3.5 w-3.5" /> Add Course
+          </Button>
+        </div>
       </div>
 
-      {/* KPI Strip */}
-      <div className="grid gap-4 sm:grid-cols-3">
+      {/* KPI Strip: Strictly separating Actual CGPA vs What-If Projected SGPA */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card>
           <CardHeader className="pb-1">
-            <CardTitle className="text-xs text-muted-foreground">Cumulative CGPA</CardTitle>
+            <CardTitle className="text-xs text-muted-foreground">Actual Cumulative CGPA</CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="text-3xl font-bold text-indigo-600 dark:text-indigo-400">
-              {data.cgpa.toFixed(2)}
+            <div className="text-3xl font-bold text-emerald-600 dark:text-emerald-400">
+              {data.actualCgpa !== null ? data.actualCgpa.toFixed(2) : "N/A"}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Scale max: {data.gradingScheme.scale_max}
+              Used for CareerOS placement eligibility (completed grades only)
             </p>
           </CardContent>
         </Card>
@@ -192,16 +368,43 @@ export default function AcademicsPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardTitle className="text-xs text-muted-foreground">
-              What-If Projected SGPA
+              Projected Semester SGPA
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="text-3xl font-bold text-indigo-600 dark:text-indigo-400">
+              {actualSemSgpa.sgpa.toFixed(2)}
+            </div>
+            <p className="text-xs text-muted-foreground mt-1">
+              From actual marks entered so far ({actualSemSgpa.totalCredits} cr)
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-1">
+            <CardTitle className="text-xs text-muted-foreground">
+              What-If Simulated SGPA
             </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="flex items-center gap-2">
-              <span className="text-3xl font-bold">{whatIfSgpa.sgpa.toFixed(2)}</span>
-              {Object.keys(whatIfMarks).length > 0 && <Badge variant="warning">Simulated</Badge>}
+              <span className="text-3xl font-bold">{whatIfSemSgpa.sgpa.toFixed(2)}</span>
+              {Object.keys(whatIfMarks).length > 0 && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setWhatIfMarks({})}
+                  className="text-xs"
+                >
+                  Reset
+                </Button>
+              )}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Across {whatIfSgpa.totalCredits} graded credits
+              {Object.keys(whatIfMarks).length > 0
+                ? `${Object.keys(whatIfMarks).length} simulated mark override(s)`
+                : "Edit hypothetical marks below to simulate"}
             </p>
           </CardContent>
         </Card>
@@ -219,153 +422,435 @@ export default function AcademicsPage() {
         </Card>
       </div>
 
-      {/* Courses & What-If Calculator */}
-      <div className="grid gap-4 lg:grid-cols-2">
-        {currentSemCourses.map((course) => {
-          const courseAssessments = data.assessments.filter((a) => a.course_id === course.id);
-          const att = data.attendanceByCourse.find((a) => a.courseId === course.id);
-          const simResult = whatIfSgpa.courseResults.find((r) => r.courseId === course.id);
+      {/* Sub-navigation */}
+      <div className="flex flex-wrap gap-2 border-b border-border pb-2">
+        {[
+          { id: "courses", label: "Courses & What-If Calculator", icon: Calculator },
+          { id: "attendance", label: "Attendance History & Bulk Entry", icon: History },
+          { id: "timetable", label: "Exam Timetable", icon: Calendar },
+          { id: "scheme", label: "Grade Boundaries & Semesters", icon: Settings2 },
+        ].map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => setTab(item.id as typeof tab)}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
+              tab === item.id ? "bg-indigo-600 text-white" : "bg-muted text-muted-foreground"
+            }`}
+          >
+            <item.icon className="h-3.5 w-3.5" />
+            {item.label}
+          </button>
+        ))}
+      </div>
 
-          return (
-            <Card key={course.id}>
-              <CardHeader>
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <GraduationCap className="h-4 w-4 text-indigo-500" />
-                      <CardTitle>
-                        {course.code} — {course.title}
-                      </CardTitle>
-                    </div>
-                    <CardDescription>
-                      {course.credits} credits {course.instructor ? `• ${course.instructor}` : ""}
-                    </CardDescription>
-                  </div>
-                  <Badge className="text-sm px-3">
-                    {simResult ? `${simResult.grade} (${simResult.projectedPercentage}%)` : "N/A"}
-                  </Badge>
-                </div>
-              </CardHeader>
+      {tab === "courses" && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {semCourses.length === 0 ? (
+            <Card className="lg:col-span-2">
+              <CardContent className="py-10 text-center text-xs text-muted-foreground">
+                {activeSemester?.recorded_sgpa
+                  ? `Historical semester recorded with SGPA ${activeSemester.recorded_sgpa} (${activeSemester.recorded_credits} credits).`
+                  : "No courses in this semester yet. Click Add Course to get started."}
+              </CardContent>
+            </Card>
+          ) : (
+            semCourses.map((course) => {
+              const courseAssessments = data.assessments.filter((a) => a.course_id === course.id);
+              const att = data.attendanceByCourse.find((a) => a.courseId === course.id);
+              const simResult = whatIfSemSgpa.courseResults.find((r) => r.courseId === course.id);
+              const reqTargets = ["S", "A", "B"].map((g) =>
+                computeRequiredEsaMarks(
+                  course,
+                  courseAssessments,
+                  data.gradingScheme.grade_boundaries,
+                  g,
+                  whatIfMarks
+                )
+              );
 
-              <CardContent className="space-y-4">
-                {/* Attendance Bar */}
-                {att && (
-                  <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-2 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium">
-                        Attendance: {att.percentage}% ({att.present}/{att.conducted})
-                      </span>
-                      <div className="flex gap-1.5">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => void handleLogAttendance(course.id, "present")}
-                        >
-                          + Present
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => void handleLogAttendance(course.id, "absent")}
-                        >
-                          + Absent
-                        </Button>
-                      </div>
-                    </div>
-                    {att.isShortage ? (
-                      <div className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
-                        <AlertTriangle className="h-3.5 w-3.5" />
-                        Attend next {att.classesNeededToRecover} consecutive class(es) to reach{" "}
-                        {att.minRequiredPct}%.
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        Safe to skip up to {att.safeToSkipClasses} class(es).
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Assessments + What-If Sliders */}
-                <div className="space-y-2">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
-                    <Calculator className="h-3.5 w-3.5" />
-                    Assessments &amp; What-If Marks
-                  </div>
-                  {courseAssessments.map((a) => {
-                    const effectiveVal =
-                      whatIfMarks[a.id] ?? a.obtained_marks ?? Math.round(a.max_marks * 0.8);
-                    return (
-                      <div
-                        key={a.id}
-                        className="flex items-center justify-between gap-2 rounded border border-border px-2.5 py-1.5 text-xs"
-                      >
-                        <div>
-                          <span className="font-medium">{a.title}</span>
-                          <span className="ml-2 text-muted-foreground">({a.weight_pct}%)</span>
+              return (
+                <Card
+                  key={course.id}
+                  className={
+                    highlightedCourseId === course.id ? "ring-2 ring-indigo-500" : undefined
+                  }
+                >
+                  <CardHeader>
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <GraduationCap className="h-4 w-4 text-indigo-500" />
+                          <CardTitle>
+                            {course.code} — {course.title}
+                          </CardTitle>
+                          {course.has_lab && <Badge variant="outline">5-Cr Lab Scaling</Badge>}
                         </div>
-                        <div className="flex items-center gap-2">
-                          <Input
-                            type="number"
-                            min={0}
-                            max={a.max_marks}
-                            value={
-                              whatIfMarks[a.id] !== undefined
-                                ? whatIfMarks[a.id]
-                                : a.obtained_marks ?? ""
-                            }
-                            placeholder={`/${a.max_marks}`}
-                            onChange={(e) => {
-                              const val = Number(e.target.value);
-                              if (!Number.isNaN(val)) {
-                                setWhatIfMarks((prev) => ({ ...prev, [a.id]: val }));
-                              }
-                            }}
-                            className="h-7 w-20 text-xs"
-                          />
-                          <span className="text-muted-foreground">/ {a.max_marks}</span>
-                          {a.obtained_marks === null && (
+                        <CardDescription>
+                          {course.credits} credits {course.instructor ? `• ${course.instructor}` : ""}
+                        </CardDescription>
+                      </div>
+                      <div className="flex flex-col items-end gap-1">
+                        <Badge className="text-sm px-3">
+                          {simResult && simResult.completedWeightPct > 0
+                            ? `${simResult.grade} (${simResult.projectedPercentage.toFixed(2)}%)`
+                            : "No marks"}
+                        </Badge>
+                        {simResult && !simResult.isActualComplete && simResult.completedWeightPct > 0 && (
+                          <span className="text-[10px] text-muted-foreground">
+                            Projected ({simResult.completedWeightPct}% graded)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </CardHeader>
+
+                  <CardContent className="space-y-4">
+                    {/* Attendance Bar */}
+                    {att && (
+                      <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-medium">
+                            Attendance:{" "}
+                            {att.percentage !== null
+                              ? `${att.percentage}% (${att.present}/${att.conducted})`
+                              : att.displayPercentage}
+                          </span>
+                          <div className="flex gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => void handleLogAttendance(course.id, "present")}
+                            >
+                              + Present
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => void handleLogAttendance(course.id, "absent")}
+                            >
+                              + Absent
+                            </Button>
                             <Button
                               size="sm"
                               variant="ghost"
-                              onClick={() => void handleSaveAssessmentMarks(a.id, effectiveVal)}
+                              onClick={() => setBulkAttCourseId(course.id)}
                             >
-                              Save
+                              Bulk
                             </Button>
-                          )}
+                          </div>
                         </div>
+                        {att.percentage !== null && (
+                          att.isShortage ? (
+                            <div className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
+                              <AlertTriangle className="h-3.5 w-3.5" />
+                              Attend next {att.classesNeededToRecover} consecutive class(es) to reach{" "}
+                              {att.minRequiredPct}%.
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Safe to skip up to {att.safeToSkipClasses} class(es).
+                            </div>
+                          )
+                        )}
                       </div>
-                    );
-                  })}
-                </div>
+                    )}
 
-                {/* Syllabus Units */}
-                <div className="space-y-1.5">
-                  <div className="text-xs font-semibold text-muted-foreground">Syllabus Units</div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {course.syllabus_units.map((u) => (
-                      <label
-                        key={u.unit}
-                        className="flex cursor-pointer items-center gap-2 rounded border border-border px-2 py-1 text-xs hover:bg-muted/50"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={u.completed}
-                          onChange={() => void handleToggleUnit(course.id, u.unit)}
-                        />
-                        <span className={u.completed ? "line-through text-muted-foreground" : ""}>
-                          U{u.unit}: {u.title}
+                    {/* Lab + Internal breakdown when applicable */}
+                    {simResult && (
+                      <div className="rounded-lg border border-border px-3 py-2 text-[11px] text-muted-foreground flex flex-wrap justify-between gap-2">
+                        <span>
+                          Internal: {simResult.internalMarksObtained}/{simResult.internalMarksMax}
                         </span>
-                      </label>
-                    ))}
+                        {simResult.esaLabCombinedMax !== null && (
+                          <span>
+                            ESA + Lab:{" "}
+                            {simResult.esaLabCombinedObtained !== null
+                              ? `${simResult.esaLabCombinedObtained}/${simResult.esaLabCombinedMax} → ${simResult.esaLabScaledContribution}/50`
+                              : `Combined /${simResult.esaLabCombinedMax} → /50`}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Assessments + What-If Inputs */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-xs font-semibold text-muted-foreground">
+                        <span className="flex items-center gap-1.5">
+                          <Calculator className="h-3.5 w-3.5" />
+                          Assessments (Actual vs What-If)
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setAssessmentModalCourseId(course.id)}
+                          className="h-6 px-2 text-xs"
+                        >
+                          + Assessment
+                        </Button>
+                      </div>
+
+                      {courseAssessments.map((a) => {
+                        const isSimulated = whatIfMarks[a.id] !== undefined;
+                        const inputVal = isSimulated
+                          ? whatIfMarks[a.id]
+                          : a.obtained_marks ?? "";
+                        return (
+                          <div
+                            key={a.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded border border-border px-2.5 py-1.5 text-xs"
+                          >
+                            <div>
+                              <span className="font-medium">{a.title}</span>
+                              <span className="ml-2 text-muted-foreground">
+                                ({a.scaling_group ? "Grouped ESA+Lab 50%" : `${a.weight_pct}%`})
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <Input
+                                aria-label={`${course.code} ${a.title} marks`}
+                                type="number"
+                                step="0.25"
+                                min={0}
+                                max={a.max_marks}
+                                value={inputVal}
+                                placeholder={`/${a.max_marks}`}
+                                onChange={(e) => {
+                                  if (e.target.value === "") {
+                                    setWhatIfMarks((prev) => {
+                                      const next = { ...prev };
+                                      delete next[a.id];
+                                      return next;
+                                    });
+                                    return;
+                                  }
+                                  const val = Number(e.target.value);
+                                  if (!Number.isNaN(val)) {
+                                    setWhatIfMarks((prev) => ({ ...prev, [a.id]: val }));
+                                  }
+                                }}
+                                className="h-7 w-20 text-xs"
+                              />
+                              <span className="text-muted-foreground">/ {a.max_marks}</span>
+                              {isSimulated && (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  onClick={() =>
+                                    void handleSaveAssessmentMarks(a.id, whatIfMarks[a.id])
+                                  }
+                                  className="h-7 px-2 text-[11px]"
+                                >
+                                  Save Actual
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Required ESA Marks Calculator */}
+                    <div className="rounded-lg bg-muted/40 p-2.5 text-[11px] space-y-1">
+                      <div className="font-semibold text-foreground">Required ESA Calculator</div>
+                      <div className="grid gap-1 sm:grid-cols-3">
+                        {reqTargets.map((t) => (
+                          <div key={t.targetGrade} className="rounded border border-border bg-card px-2 py-1">
+                            <span className="font-semibold">{t.targetGrade}:</span>{" "}
+                            {t.achievable ? `${t.requiredEsaMarks}/${t.maxEsaMarks}` : "Unreachable"}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Syllabus Units */}
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-semibold text-muted-foreground">Syllabus Units</div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {course.syllabus_units.map((u) => (
+                          <label
+                            key={u.unit}
+                            className="flex cursor-pointer items-center gap-2 rounded border border-border px-2 py-1 text-xs hover:bg-muted/50"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={u.completed}
+                              onChange={() => void handleToggleUnit(course.id, u.unit)}
+                            />
+                            <span className={u.completed ? "line-through text-muted-foreground" : ""}>
+                              U{u.unit}: {u.title}
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {tab === "attendance" && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Subject-wise Attendance History &amp; Corrections</CardTitle>
+            <CardDescription>Review or remove recorded attendance entries</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2 max-h-[60vh] overflow-y-auto">
+            {data.attendanceRecords.length === 0 ? (
+              <p className="py-8 text-center text-xs text-muted-foreground">
+                No attendance sessions logged yet.
+              </p>
+            ) : (
+              data.attendanceRecords.slice(0, 60).map((rec) => {
+                const course = data.courses.find((c) => c.id === rec.course_id);
+                return (
+                  <div
+                    key={rec.id}
+                    className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-xs"
+                  >
+                    <div>
+                      <span className="font-medium">{course?.code || "Course"}</span> •{" "}
+                      <span>{rec.session_date}</span>{" "}
+                      {rec.topic ? `• ${rec.topic}` : ""}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge variant={rec.status === "present" ? "success" : "warning"}>
+                        {rec.status}
+                      </Badge>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label="Delete attendance record"
+                        onClick={() => void handleDeleteAttendance(rec.id)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-red-500" />
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {tab === "timetable" && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Examination &amp; Assessment Timetable</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {upcomingExams.length === 0 ? (
+              <p className="py-8 text-center text-xs text-muted-foreground">
+                No scheduled exams or upcoming deadlines.
+              </p>
+            ) : (
+              upcomingExams.map((ex) => {
+                const course = data.courses.find((c) => c.id === ex.course_id);
+                return (
+                  <div
+                    key={ex.id}
+                    className="flex items-center justify-between rounded-lg border border-border p-3 text-xs"
+                  >
+                    <div>
+                      <div className="font-medium">
+                        {course?.code} — {ex.title}
+                      </div>
+                      <div className="text-muted-foreground">
+                        {ex.due_at ? formatRelativeDate(ex.due_at) : "TBD"} • Max {ex.max_marks} marks
+                      </div>
+                    </div>
+                    <Badge variant="outline" className="uppercase">
+                      {ex.kind}
+                    </Badge>
+                  </div>
+                );
+              })
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {tab === "scheme" && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <Card>
+            <CardHeader>
+              <CardTitle>Configurable Grade Boundaries</CardTitle>
+              <CardDescription>Customize minimum percentage thresholds and grade points</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {boundariesEdit.map((b, idx) => (
+                <div key={b.grade} className="grid grid-cols-3 gap-2 items-center text-xs">
+                  <span className="font-semibold">Grade {b.grade}</span>
+                  <div>
+                    <label htmlFor={`gb-min-${b.grade}`} className="sr-only">
+                      Minimum percentage for {b.grade}
+                    </label>
+                    <Input
+                      id={`gb-min-${b.grade}`}
+                      type="number"
+                      value={b.min_percentage}
+                      onChange={(e) => {
+                        const next = [...boundariesEdit];
+                        next[idx] = { ...b, min_percentage: Number(e.target.value) };
+                        setBoundariesEdit(next);
+                      }}
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor={`gb-pts-${b.grade}`} className="sr-only">
+                      Grade points for {b.grade}
+                    </label>
+                    <Input
+                      id={`gb-pts-${b.grade}`}
+                      type="number"
+                      step="0.5"
+                      value={b.grade_points}
+                      onChange={(e) => {
+                        const next = [...boundariesEdit];
+                        next[idx] = { ...b, grade_points: Number(e.target.value) };
+                        setBoundariesEdit(next);
+                      }}
+                      className="h-8 text-xs"
+                    />
                   </div>
                 </div>
-              </CardContent>
-            </Card>
-          );
-        })}
-      </div>
+              ))}
+              <Button size="sm" onClick={() => void handleSaveBoundaries()} className="mt-2">
+                Save Grade Boundaries
+              </Button>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Semester History</CardTitle>
+              <CardDescription>Credit-weighted SGPA across recorded &amp; active semesters</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2 text-xs">
+              {data.semesterSgpas.map((s) => (
+                <div
+                  key={s.semesterId}
+                  className="flex items-center justify-between rounded-lg border border-border p-3"
+                >
+                  <div>
+                    <div className="font-semibold">{s.name}</div>
+                    <div className="text-muted-foreground">{s.totalCredits} credits</div>
+                  </div>
+                  <Badge variant={s.isHistorical ? "success" : "secondary"}>
+                    {s.isHistorical ? `Actual SGPA ${s.sgpa.toFixed(2)}` : `Projected ${s.sgpa.toFixed(2)}`}
+                  </Badge>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        </div>
+      )}
 
       {/* Add Course Modal */}
       <Dialog open={courseModal} onOpenChange={setCourseModal}>
@@ -374,31 +859,58 @@ export default function AcademicsPage() {
             <DialogTitle>Add Course</DialogTitle>
           </DialogHeader>
           <form onSubmit={handleCreateCourse} className="space-y-3">
-            <Input
-              placeholder="Course code (e.g. UE23CS304)"
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              required
-            />
-            <Input
-              placeholder="Course title"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              required
-            />
-            <Select value={credits} onChange={(e) => setCredits(e.target.value)}>
-              <option value="2">2 Credits</option>
-              <option value="3">3 Credits</option>
-              <option value="4">4 Credits</option>
-              <option value="5">5 Credits</option>
-            </Select>
+            <div>
+              <label htmlFor="course-code" className="text-xs font-medium">Course Code</label>
+              <Input
+                id="course-code"
+                placeholder="e.g. UE23CS305"
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <label htmlFor="course-title" className="text-xs font-medium">Course Title</label>
+              <Input
+                id="course-title"
+                placeholder="e.g. Cloud Computing"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <label htmlFor="course-credits" className="text-xs font-medium">Credits</label>
+              <Select
+                id="course-credits"
+                value={credits}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setCredits(v);
+                  setHasLab(Number(v) >= 5);
+                }}
+              >
+                <option value="2">2 Credits</option>
+                <option value="3">3 Credits</option>
+                <option value="4">4 Credits</option>
+                <option value="5">5 Credits (Auto-suggests Lab Scheme)</option>
+              </Select>
+            </div>
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={hasLab}
+                onChange={(e) => setHasLab(e.target.checked)}
+              />
+              Lab-inclusive scaling ((ESA + Lab) / 120 × 50)
+            </label>
             <label className="flex items-center gap-2 text-xs">
               <input
                 type="checkbox"
                 checked={applyPes}
                 onChange={(e) => setApplyPes(e.target.checked)}
               />
-              Apply PES-style ISA-1, ISA-2, Lab &amp; ESA template
+              Apply PES-style ISA-1 (40), ISA-2 (40), Assignments (10) &amp; ESA (100)
             </label>
             <Button type="submit" className="w-full">
               Add Course
@@ -406,6 +918,202 @@ export default function AcademicsPage() {
           </form>
         </DialogContent>
       </Dialog>
+
+      {/* Add Semester Modal */}
+      <Dialog open={semModal} onOpenChange={setSemModal}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Add Semester / Historical SGPA</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleCreateSemester} className="space-y-3">
+            <div>
+              <label htmlFor="sem-name" className="text-xs font-medium">Semester Name</label>
+              <Input
+                id="sem-name"
+                placeholder="e.g. Semester 3"
+                value={semName}
+                onChange={(e) => setSemName(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <label htmlFor="sem-term" className="text-xs font-medium">Term Number</label>
+              <Input
+                id="sem-term"
+                type="number"
+                min={1}
+                value={semTerm}
+                onChange={(e) => setSemTerm(e.target.value)}
+                required
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label htmlFor="sem-sgpa" className="text-xs font-medium">Past SGPA (optional)</label>
+                <Input
+                  id="sem-sgpa"
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  max={10}
+                  placeholder="e.g. 8.9"
+                  value={semRecordedSgpa}
+                  onChange={(e) => setSemRecordedSgpa(e.target.value)}
+                />
+              </div>
+              <div>
+                <label htmlFor="sem-credits" className="text-xs font-medium">Credits</label>
+                <Input
+                  id="sem-credits"
+                  type="number"
+                  value={semRecordedCredits}
+                  onChange={(e) => setSemRecordedCredits(e.target.value)}
+                />
+              </div>
+            </div>
+            <Button type="submit" className="w-full">
+              Save Semester
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Add Assessment Modal */}
+      <Dialog
+        open={Boolean(assessmentModalCourseId)}
+        onOpenChange={(o) => !o && setAssessmentModalCourseId(null)}
+      >
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Add Custom Assessment</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleAddAssessment} className="space-y-3">
+            <div>
+              <label htmlFor="ass-title" className="text-xs font-medium">Title</label>
+              <Input
+                id="ass-title"
+                placeholder="e.g. Mini Project"
+                value={assTitle}
+                onChange={(e) => setAssTitle(e.target.value)}
+                required
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label htmlFor="ass-kind" className="text-xs font-medium">Kind</label>
+                <Select
+                  id="ass-kind"
+                  value={assKind}
+                  onChange={(e) => setAssKind(e.target.value as Assessment["kind"])}
+                >
+                  <option value="quiz">Quiz</option>
+                  <option value="assignment">Assignment</option>
+                  <option value="lab">Lab</option>
+                  <option value="project">Project</option>
+                  <option value="isa">ISA</option>
+                  <option value="esa">ESA</option>
+                </Select>
+              </div>
+              <div>
+                <label htmlFor="ass-due" className="text-xs font-medium">Due Date</label>
+                <Input
+                  id="ass-due"
+                  type="date"
+                  value={assDue}
+                  onChange={(e) => setAssDue(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label htmlFor="ass-max" className="text-xs font-medium">Max Marks</label>
+                <Input
+                  id="ass-max"
+                  type="number"
+                  min={1}
+                  value={assMax}
+                  onChange={(e) => setAssMax(e.target.value)}
+                  required
+                />
+              </div>
+              <div>
+                <label htmlFor="ass-weight" className="text-xs font-medium">Weight %</label>
+                <Input
+                  id="ass-weight"
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={assWeight}
+                  onChange={(e) => setAssWeight(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+            <Button type="submit" className="w-full">
+              Save Assessment
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Bulk Attendance Modal */}
+      <Dialog
+        open={Boolean(bulkAttCourseId)}
+        onOpenChange={(o) => !o && setBulkAttCourseId(null)}
+      >
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Bulk Attendance Entry</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleBulkAttendance} className="space-y-3">
+            <div>
+              <label htmlFor="bulk-date" className="text-xs font-medium">Session Date</label>
+              <Input
+                id="bulk-date"
+                type="date"
+                value={bulkDate}
+                onChange={(e) => setBulkDate(e.target.value)}
+                required
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label htmlFor="bulk-present" className="text-xs font-medium">Present Classes</label>
+                <Input
+                  id="bulk-present"
+                  type="number"
+                  min={0}
+                  max={50}
+                  value={bulkPresent}
+                  onChange={(e) => setBulkPresent(e.target.value)}
+                />
+              </div>
+              <div>
+                <label htmlFor="bulk-absent" className="text-xs font-medium">Absent Classes</label>
+                <Input
+                  id="bulk-absent"
+                  type="number"
+                  min={0}
+                  max={50}
+                  value={bulkAbsent}
+                  onChange={(e) => setBulkAbsent(e.target.value)}
+                />
+              </div>
+            </div>
+            <Button type="submit" className="w-full">
+              Add Bulk Entries
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
+  );
+}
+
+export default function AcademicsPage() {
+  return (
+    <Suspense fallback={<Skeleton className="h-72" />}>
+      <AcademicsContent />
+    </Suspense>
   );
 }

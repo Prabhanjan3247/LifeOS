@@ -23,13 +23,14 @@ export async function POST(req: Request) {
       listTable<Transaction>(ctx, "transactions", (s) => s.transactions),
     ]);
 
+    const safeFileName = sanitizeFilename(body.fileName);
     const result = classifyAndExtractCapture(
       body.text,
-      sanitizeFilename(body.fileName),
+      safeFileName,
       profile.currency || "INR"
     );
 
-    const docId = crypto.randomUUID();
+    const stagedDocId = crypto.randomUUID();
     const mappedDocCategory: VaultDocument["category"] =
       result.detectedType === "travel_ticket"
         ? "travel_ticket"
@@ -43,12 +44,14 @@ export async function POST(req: Request) {
                 ? "certificate"
                 : "other";
 
-    const doc: VaultDocument = {
-      id: docId,
+    // Stage document metadata inside approval payload — NOTHING is saved to VaultOS until user approves!
+    const stagedDocument: VaultDocument = {
+      id: stagedDocId,
       user_id: ctx.userId,
-      title: sanitizeFilename(body.fileName),
+      title: safeFileName,
       category: mappedDocCategory,
-      storage_path: `${ctx.userId}/capture-${docId}-${sanitizeFilename(body.fileName)}`,
+      folder: "Smart Capture",
+      storage_path: `${ctx.userId}/capture-${stagedDocId}-${safeFileName}`,
       mime_type: body.mimeType,
       size_bytes: Buffer.byteLength(result.sanitizedText, "utf8"),
       ocr_status: "completed",
@@ -61,7 +64,20 @@ export async function POST(req: Request) {
     };
 
     const duplicateFlags: Array<{ actionTitle: string; duplicateTxId: string }> = [];
-    const createdApprovals: ApprovalRequest[] = result.proposedActions.map((action, idx) => {
+
+    const actionsToStage =
+      result.proposedActions.length > 0
+        ? result.proposedActions
+        : [
+            {
+              action_type: "save_document" as const,
+              title: `Save "${safeFileName}" to VaultOS`,
+              summary: "Store extracted capture in your private document vault.",
+              payload: { title: safeFileName, category: mappedDocCategory },
+            },
+          ];
+
+    const createdApprovals: ApprovalRequest[] = actionsToStage.map((action, idx) => {
       if (action.action_type === "create_transaction" && typeof action.payload.amount_minor === "number") {
         const dup = detectDuplicateTransaction(
           {
@@ -84,31 +100,32 @@ export async function POST(req: Request) {
         action_type: action.action_type,
         title: action.title,
         summary: action.summary,
-        payload: { ...action.payload, source_document_id: docId },
-        proposed_links: [{ source_type: "document", source_id: docId }],
+        payload: {
+          ...action.payload,
+          staged_document: stagedDocument,
+          save_source_document: true,
+        },
+        proposed_links: [{ source_type: "document", source_id: stagedDocId }],
         status: "pending",
-        idempotency_key: `capture-${docId}-${idx}`,
+        idempotency_key: `capture-${stagedDocId}-${idx}`,
         created_at: new Date().toISOString(),
       };
     });
 
     if (ctx.isDemo || !ctx.supabase) {
-      const store = getDemoStore();
-      store.documents.unshift(doc);
-      store.approvalRequests.unshift(...createdApprovals);
-    } else {
-      await ctx.supabase.from("documents").insert(doc);
-      if (createdApprovals.length > 0) {
-        await ctx.supabase.from("approval_requests").insert(createdApprovals);
-      }
+      getDemoStore().approvalRequests.unshift(...createdApprovals);
+    } else if (createdApprovals.length > 0) {
+      const { error } = await ctx.supabase.from("approval_requests").insert(createdApprovals);
+      if (error) throw error;
     }
 
     await recordAuditLog(ctx, {
       action: "smart_capture.analyzed",
-      entity_type: "document",
-      entity_id: docId,
+      entity_type: "approval_request",
+      entity_id: createdApprovals[0]?.id ?? null,
       metadata: {
         detectedType: result.detectedType,
+        stagedOnly: true,
         proposedActionsCount: createdApprovals.length,
         duplicateWarnings: duplicateFlags.length,
       },
@@ -116,7 +133,8 @@ export async function POST(req: Request) {
 
     return ok(
       {
-        document: doc,
+        stagedOnly: true,
+        stagedDocument,
         analysis: result,
         approvals: createdApprovals,
         duplicateFlags,

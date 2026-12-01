@@ -12,11 +12,13 @@ import type {
   Subscription,
   TaskItem,
   Transaction,
+  VaultDocument,
 } from "@/types/lifeos";
 
 const ReviewApprovalSchema = z.object({
   id: z.string().min(1),
-  decision: z.enum(["approve", "reject"]),
+  decision: z.enum(["approve", "reject", "discard"]),
+  editedPayload: z.record(z.string(), z.unknown()).optional(),
 });
 
 export async function GET() {
@@ -37,7 +39,7 @@ export async function GET() {
 export async function POST(req: Request) {
   try {
     const ctx = await requireAuthContext("approvals:post");
-    const { id, decision } = ReviewApprovalSchema.parse(await req.json());
+    const { id, decision, editedPayload } = ReviewApprovalSchema.parse(await req.json());
 
     let approval: ApprovalRequest | undefined;
     if (ctx.isDemo || !ctx.supabase) {
@@ -53,8 +55,28 @@ export async function POST(req: Request) {
     }
 
     if (!approval) throw new ApiError(404, "NOT_FOUND", "Approval request not found.");
+
+    if (decision === "discard") {
+      if (ctx.isDemo || !ctx.supabase) {
+        const store = getDemoStore();
+        store.approvalRequests = store.approvalRequests.filter((a) => a.id !== id);
+      } else {
+        await ctx.supabase
+          .from("approval_requests")
+          .delete()
+          .eq("id", id)
+          .eq("user_id", ctx.userId);
+      }
+      await recordAuditLog(ctx, {
+        actor: "user",
+        action: "smart_capture.discarded",
+        entity_type: "approval_request",
+        entity_id: id,
+      });
+      return ok({ discarded: true, id });
+    }
+
     if (approval.status !== "pending") {
-      // Idempotent guard: already reviewed/executed
       return ok({ approval, alreadyProcessed: true });
     }
 
@@ -78,12 +100,36 @@ export async function POST(req: Request) {
       return ok({ approval });
     }
 
-    // Execute approved action deterministically
+    // Merge user edits from editable Smart Capture / LifeAI review preview
+    const p: Record<string, unknown> = {
+      ...approval.payload,
+      ...(editedPayload ?? {}),
+    };
+
+    // Persist staged VaultDocument ONLY upon explicit approval when requested
+    let linkedDocId: string | null = p.source_document_id ? String(p.source_document_id) : null;
+    const stagedDoc = p.staged_document as VaultDocument | undefined;
+    const shouldSaveStagedDoc = Boolean(stagedDoc && p.save_source_document !== false);
+
+    if (shouldSaveStagedDoc && stagedDoc) {
+      const existingDocs = await listTable<VaultDocument>(ctx, "documents", (s) => s.documents);
+      if (!existingDocs.some((d) => d.id === stagedDoc.id)) {
+        if (ctx.isDemo || !ctx.supabase) {
+          getDemoStore().documents.unshift(stagedDoc);
+        } else {
+          await ctx.supabase.from("documents").insert(stagedDoc);
+        }
+      }
+      linkedDocId = stagedDoc.id;
+    }
+
     let createdEntityType = "";
     let createdEntityId = "";
-    const p = approval.payload;
 
-    if (approval.action_type === "create_transaction") {
+    if (approval.action_type === "save_document") {
+      createdEntityType = "document";
+      createdEntityId = linkedDocId || "";
+    } else if (approval.action_type === "create_transaction") {
       const accounts = await listTable<FinancialAccount>(
         ctx,
         "financial_accounts",
@@ -98,12 +144,12 @@ export async function POST(req: Request) {
         id: crypto.randomUUID(),
         user_id: ctx.userId,
         account_id: targetAccountId,
-        category_id: null,
+        category_id: p.category_id ? String(p.category_id) : null,
         type: (p.type as Transaction["type"]) || "expense",
         amount_minor: Math.max(1, Math.round(Number(p.amount_minor || 100))),
         currency: String(p.currency || "INR"),
         merchant: String(p.merchant || "Captured Expense"),
-        description: approval.summary,
+        description: String(p.description || approval.summary),
         occurred_at: String(p.occurred_at || new Date().toISOString()),
         payment_method: String(p.payment_method || "upi"),
         status: "cleared",
@@ -128,11 +174,12 @@ export async function POST(req: Request) {
         id: crypto.randomUUID(),
         user_id: ctx.userId,
         title: String(p.title || approval.title),
-        description: approval.summary,
+        description: String(p.description || approval.summary),
         status: "todo",
         priority: (p.priority as TaskItem["priority"]) || "medium",
         due_at: p.due_at ? String(p.due_at) : null,
         tags: Array.isArray(p.tags) ? (p.tags as string[]) : ["approved"],
+        subtasks: [],
         created_at: new Date().toISOString(),
       };
       if (ctx.isDemo || !ctx.supabase) {
@@ -157,6 +204,9 @@ export async function POST(req: Request) {
       };
       if (ctx.isDemo || !ctx.supabase) {
         getDemoStore().calendarEvents.push(ev);
+        getDemoStore().calendarEvents.sort(
+          (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime()
+        );
       } else {
         const { error } = await ctx.supabase.from("calendar_events").insert(ev);
         if (error) throw error;
@@ -210,14 +260,12 @@ export async function POST(req: Request) {
       createdEntityId = job.id;
     }
 
-    // Create cross-module entity link if source_document_id is attached
-    const sourceDocId = p.source_document_id ? String(p.source_document_id) : null;
-    if (sourceDocId && createdEntityId) {
+    if (linkedDocId && createdEntityId && createdEntityType !== "document") {
       const link: EntityLink = {
         id: crypto.randomUUID(),
         user_id: ctx.userId,
         source_type: "document",
-        source_id: sourceDocId,
+        source_id: linkedDocId,
         target_type: createdEntityType,
         target_id: createdEntityId,
         relationship: `approved_${approval.action_type}`,
@@ -234,18 +282,21 @@ export async function POST(req: Request) {
     const executedResult = { entity_type: createdEntityType, entity_id: createdEntityId };
     if (ctx.isDemo || !ctx.supabase) {
       approval.status = "executed";
+      approval.payload = p;
       approval.executed_result = executedResult;
     } else {
       await ctx.supabase
         .from("approval_requests")
         .update({
           status: "executed",
+          payload: p,
           executed_result: executedResult,
           reviewed_at: new Date().toISOString(),
         })
         .eq("id", id)
         .eq("user_id", ctx.userId);
       approval.status = "executed";
+      approval.payload = p;
       approval.executed_result = executedResult;
     }
 

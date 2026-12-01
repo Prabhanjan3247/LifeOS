@@ -1,17 +1,23 @@
 "use client";
 
 import * as React from "react";
+import { Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import {
   AlertTriangle,
   Calendar,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   FolderKanban,
   Pause,
+  Pencil,
   Play,
   Plus,
   RotateCcw,
+  Trash2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,37 +25,62 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input, Select } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { formatRelativeDate } from "@/lib/utils";
+import {
+  formatDateTimeInTz,
+  formatRelativeDate,
+  formatTimeInTz,
+  toDateTimeLocalInput,
+} from "@/lib/utils";
 import type { CalendarEvent, FocusSession, Project, TaskItem } from "@/types/lifeos";
 
-export default function TimePage() {
+const TIMER_STORAGE_KEY = "lifeos_pomodoro_state_v1";
+
+function TimeContent() {
+  const searchParams = useSearchParams();
+  const initialTab = (searchParams.get("tab") as "kanban" | "calendar" | "focus") || "kanban";
+  const highlightedTaskId = searchParams.get("taskId");
+  const highlightedEventId = searchParams.get("eventId");
+
+  const [timezone, setTimezone] = React.useState("Asia/Kolkata");
+  const [locale, setLocale] = React.useState("en-IN");
   const [projects, setProjects] = React.useState<Project[]>([]);
   const [tasks, setTasks] = React.useState<TaskItem[]>([]);
   const [events, setEvents] = React.useState<CalendarEvent[]>([]);
   const [focusSessions, setFocusSessions] = React.useState<FocusSession[]>([]);
   const [loading, setLoading] = React.useState(true);
-  const [tab, setTab] = React.useState<"kanban" | "calendar" | "focus">("kanban");
-  const [calendarScope, setCalendarScope] = React.useState<"daily" | "weekly" | "monthly">("weekly");
+  const [tab, setTab] = React.useState<"kanban" | "calendar" | "focus">(initialTab);
+  const [calendarScope, setCalendarScope] = React.useState<"daily" | "weekly" | "monthly">("monthly");
+  const [anchorDate, setAnchorDate] = React.useState(() => new Date());
+  const [draggedTaskId, setDraggedTaskId] = React.useState<string | null>(null);
 
   // Modals
   const [taskModal, setTaskModal] = React.useState(false);
+  const [editingTask, setEditingTask] = React.useState<TaskItem | null>(null);
   const [eventModal, setEventModal] = React.useState(false);
+  const [editingEvent, setEditingEvent] = React.useState<CalendarEvent | null>(null);
 
-  // Forms
+  // Task Form
   const [title, setTitle] = React.useState("");
   const [priority, setPriority] = React.useState<"low" | "medium" | "high" | "urgent">("medium");
   const [dueAt, setDueAt] = React.useState("");
   const [projectId, setProjectId] = React.useState("");
+  const [recurrence, setRecurrence] = React.useState("");
+  const [subtaskText, setSubtaskText] = React.useState("");
 
+  // Event Form
   const [evTitle, setEvTitle] = React.useState("");
   const [evStart, setEvStart] = React.useState("");
   const [evEnd, setEvEnd] = React.useState("");
   const [evCat, setEvCat] = React.useState<CalendarEvent["category"]>("study");
   const [evLocation, setEvLocation] = React.useState("");
 
-  // Pomodoro state
+  // Persistent Pomodoro state
+  const [workMinutes, setWorkMinutes] = React.useState(25);
+  const [breakMinutes, setBreakMinutes] = React.useState(5);
+  const [isBreakMode, setIsBreakMode] = React.useState(false);
   const [secondsLeft, setSecondsLeft] = React.useState(25 * 60);
   const [running, setRunning] = React.useState(false);
+  const [targetEndMs, setTargetEndMs] = React.useState<number | null>(null);
   const [focusTaskId, setFocusTaskId] = React.useState("");
 
   const loadTime = React.useCallback(async () => {
@@ -58,6 +89,8 @@ export default function TimePage() {
       const res = await fetch("/api/time");
       const json = await res.json();
       if (json.ok) {
+        setTimezone(json.data.timezone || "Asia/Kolkata");
+        setLocale(json.data.locale || "en-IN");
         setProjects(json.data.projects || []);
         setTasks(json.data.tasks || []);
         setEvents(json.data.calendarEvents || []);
@@ -71,6 +104,56 @@ export default function TimePage() {
   React.useEffect(() => {
     void loadTime();
   }, [loadTime]);
+
+  // Restore timer state across navigation
+  React.useEffect(() => {
+    try {
+      const saved = localStorage.getItem(TIMER_STORAGE_KEY);
+      if (!saved) return;
+      const parsed = JSON.parse(saved) as {
+        running: boolean;
+        targetEndMs: number | null;
+        secondsLeft: number;
+        workMinutes: number;
+        breakMinutes: number;
+        isBreakMode: boolean;
+        focusTaskId: string;
+      };
+      setWorkMinutes(parsed.workMinutes || 25);
+      setBreakMinutes(parsed.breakMinutes || 5);
+      setIsBreakMode(Boolean(parsed.isBreakMode));
+      setFocusTaskId(parsed.focusTaskId || "");
+      if (parsed.running && parsed.targetEndMs) {
+        const rem = Math.max(0, Math.round((parsed.targetEndMs - Date.now()) / 1000));
+        setSecondsLeft(rem);
+        setTargetEndMs(parsed.targetEndMs);
+        setRunning(rem > 0);
+      } else {
+        setSecondsLeft(parsed.secondsLeft || 25 * 60);
+      }
+    } catch {
+      // ignore invalid storage
+    }
+  }, []);
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem(
+        TIMER_STORAGE_KEY,
+        JSON.stringify({
+          running,
+          targetEndMs,
+          secondsLeft,
+          workMinutes,
+          breakMinutes,
+          isBreakMode,
+          focusTaskId,
+        })
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [running, targetEndMs, secondsLeft, workMinutes, breakMinutes, isBreakMode, focusTaskId]);
 
   const logFocusSession = React.useCallback(
     async (durationMinutes: number) => {
@@ -96,36 +179,99 @@ export default function TimePage() {
   React.useEffect(() => {
     if (!running) return;
     const timer = setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          setRunning(false);
-          toast.success("Pomodoro complete! Logging focus session...");
-          void logFocusSession(25);
-          return 25 * 60;
+      const rem = targetEndMs
+        ? Math.max(0, Math.round((targetEndMs - Date.now()) / 1000))
+        : Math.max(0, secondsLeft - 1);
+      setSecondsLeft(rem);
+      if (rem <= 0) {
+        setRunning(false);
+        setTargetEndMs(null);
+        if (!isBreakMode) {
+          toast.success(`Focus block (${workMinutes}m) complete!`);
+          void logFocusSession(workMinutes);
+          setIsBreakMode(true);
+          setSecondsLeft(breakMinutes * 60);
+        } else {
+          toast.info("Break finished! Ready for next focus block.");
+          setIsBreakMode(false);
+          setSecondsLeft(workMinutes * 60);
         }
-        return prev - 1;
-      });
+      }
     }, 1000);
     return () => clearInterval(timer);
-  }, [running, logFocusSession]);
+  }, [running, targetEndMs, secondsLeft, isBreakMode, workMinutes, breakMinutes, logFocusSession]);
 
-  async function handleCreateTask(e: React.FormEvent) {
+  function startOrPauseTimer() {
+    if (running) {
+      setRunning(false);
+      setTargetEndMs(null);
+    } else {
+      setTargetEndMs(Date.now() + secondsLeft * 1000);
+      setRunning(true);
+    }
+  }
+
+  function openNewTaskModal() {
+    setEditingTask(null);
+    setTitle("");
+    setPriority("medium");
+    setDueAt("");
+    setProjectId("");
+    setRecurrence("");
+    setSubtaskText("");
+    setTaskModal(true);
+  }
+
+  function openEditTaskModal(task: TaskItem) {
+    setEditingTask(task);
+    setTitle(task.title);
+    setPriority(task.priority);
+    setDueAt(task.due_at ? task.due_at.slice(0, 10) : "");
+    setProjectId(task.project_id || "");
+    setRecurrence(task.recurrence_rule || "");
+    setSubtaskText((task.subtasks || []).map((s) => s.title).join("\n"));
+    setTaskModal(true);
+  }
+
+  async function handleSaveTask(e: React.FormEvent) {
     e.preventDefault();
+    const parsedSubtasks = subtaskText
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((s, idx) => ({
+        id: editingTask?.subtasks?.[idx]?.id ?? crypto.randomUUID(),
+        title: s,
+        done: editingTask?.subtasks?.[idx]?.done ?? false,
+      }));
+
     const res = await fetch("/api/time", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        kind: "task",
-        title,
-        priority,
-        project_id: projectId || null,
-        due_at: dueAt ? new Date(dueAt).toISOString() : null,
-      }),
+      body: JSON.stringify(
+        editingTask
+          ? {
+              kind: "update_task",
+              id: editingTask.id,
+              title,
+              priority,
+              due_at: dueAt ? new Date(dueAt).toISOString() : null,
+              subtasks: parsedSubtasks,
+            }
+          : {
+              kind: "task",
+              title,
+              priority,
+              project_id: projectId || null,
+              due_at: dueAt ? new Date(dueAt).toISOString() : null,
+              recurrence_rule: recurrence || null,
+              subtasks: parsedSubtasks,
+            }
+      ),
     });
     if (res.ok) {
-      toast.success("Task created");
+      toast.success(editingTask ? "Task updated" : "Task created");
       setTaskModal(false);
-      setTitle("");
       void loadTime();
     }
   }
@@ -139,19 +285,84 @@ export default function TimePage() {
     if (res.ok) void loadTime();
   }
 
-  async function handleCreateEvent(e: React.FormEvent) {
+  async function handleDeleteTask(id: string) {
+    const res = await fetch("/api/time", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "update_task", id, delete: true }),
+    });
+    if (res.ok) {
+      toast.success("Task deleted");
+      void loadTime();
+    }
+  }
+
+  async function handleToggleSubtask(task: TaskItem, subId: string) {
+    const next = (task.subtasks || []).map((s) =>
+      s.id === subId ? { ...s, done: !s.done } : s
+    );
+    await fetch("/api/time", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "update_task", id: task.id, subtasks: next }),
+    });
+    void loadTime();
+  }
+
+  async function handleToggleMilestone(projId: string, milestoneId: string) {
+    await fetch("/api/time", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "toggle_milestone", project_id: projId, milestone_id: milestoneId }),
+    });
+    void loadTime();
+  }
+
+  function openNewEventModal() {
+    setEditingEvent(null);
+    setEvTitle("");
+    setEvStart("");
+    setEvEnd("");
+    setEvCat("study");
+    setEvLocation("");
+    setEventModal(true);
+  }
+
+  function openEditEventModal(ev: CalendarEvent) {
+    setEditingEvent(ev);
+    setEvTitle(ev.title);
+    setEvStart(toDateTimeLocalInput(ev.start_at, timezone));
+    setEvEnd(toDateTimeLocalInput(ev.end_at, timezone));
+    setEvCat(ev.category);
+    setEvLocation(ev.location);
+    setEventModal(true);
+  }
+
+  async function handleSaveEvent(e: React.FormEvent) {
     e.preventDefault();
     const res = await fetch("/api/time", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        kind: "event",
-        title: evTitle,
-        start_at: evStart,
-        end_at: evEnd,
-        category: evCat,
-        location: evLocation,
-      }),
+      body: JSON.stringify(
+        editingEvent
+          ? {
+              kind: "update_event",
+              id: editingEvent.id,
+              title: evTitle,
+              start_at: evStart,
+              end_at: evEnd,
+              category: evCat,
+              location: evLocation,
+            }
+          : {
+              kind: "event",
+              title: evTitle,
+              start_at: evStart,
+              end_at: evEnd,
+              category: evCat,
+              location: evLocation,
+            }
+      ),
     });
     const json = await res.json();
     if (!json.ok) {
@@ -159,48 +370,86 @@ export default function TimePage() {
       return;
     }
     if (json.data.conflicts?.length > 0) {
-      toast.warning(`Overlap detected with ${json.data.conflicts.length} existing event(s)!`);
+      toast.warning(
+        `Overlap detected with "${json.data.conflicts[0].title}". Consider shifting by 1 hour.`
+      );
     } else {
-      toast.success("Calendar event scheduled");
+      toast.success(editingEvent ? "Event updated" : "Calendar event scheduled");
     }
     setEventModal(false);
-    setEvTitle("");
     void loadTime();
   }
 
-  if (loading) {
-    return (
-      <div className="space-y-4">
-        <Skeleton className="h-10 w-64" />
-        <Skeleton className="h-72" />
-      </div>
-    );
+  async function handleDeleteEvent(id: string) {
+    const res = await fetch("/api/time", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "update_event", id, delete: true }),
+    });
+    if (res.ok) {
+      toast.success("Event removed");
+      void loadTime();
+    }
   }
+
+  function shiftAnchor(dir: -1 | 1) {
+    const next = new Date(anchorDate);
+    if (calendarScope === "daily") next.setDate(next.getDate() + dir);
+    else if (calendarScope === "weekly") next.setDate(next.getDate() + dir * 7);
+    else next.setMonth(next.getMonth() + dir);
+    setAnchorDate(next);
+  }
+
+  if (loading) return <Skeleton className="h-72" />;
 
   const mm = String(Math.floor(secondsLeft / 60)).padStart(2, "0");
   const ss = String(secondsLeft % 60).padStart(2, "0");
   const totalFocusMinutes = focusSessions.reduce((acc, s) => acc + s.duration_minutes, 0);
+  const nowMs = Date.now();
 
-  // Conflict detection across current events
+  // Chronological sorting + conflict detection
+  const sortedEvents = [...events].sort(
+    (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime()
+  );
   const conflictIds = new Set<string>();
-  for (let i = 0; i < events.length; i += 1) {
-    for (let j = i + 1; j < events.length; j += 1) {
-      const s1 = new Date(events[i].start_at).getTime();
-      const e1 = new Date(events[i].end_at).getTime();
-      const s2 = new Date(events[j].start_at).getTime();
-      const e2 = new Date(events[j].end_at).getTime();
+  for (let i = 0; i < sortedEvents.length; i += 1) {
+    for (let j = i + 1; j < sortedEvents.length; j += 1) {
+      const s1 = new Date(sortedEvents[i].start_at).getTime();
+      const e1 = new Date(sortedEvents[i].end_at).getTime();
+      const s2 = new Date(sortedEvents[j].start_at).getTime();
+      const e2 = new Date(sortedEvents[j].end_at).getTime();
       if (s1 < e2 && e1 > s2) {
-        conflictIds.add(events[i].id);
-        conflictIds.add(events[j].id);
+        conflictIds.add(sortedEvents[i].id);
+        conflictIds.add(sortedEvents[j].id);
       }
     }
   }
 
-  const horizonDays = calendarScope === "daily" ? 1 : calendarScope === "weekly" ? 7 : 31;
-  const scopedEvents = events.filter((ev) => {
-    const diffDays = (new Date(ev.start_at).getTime() - Date.now()) / 86400_000;
-    return diffDays >= -1 && diffDays <= horizonDays;
+  // Monthly calendar grid computation
+  const gridYear = anchorDate.getFullYear();
+  const gridMonth = anchorDate.getMonth();
+  const firstDayOffset = new Date(gridYear, gridMonth, 1).getDay();
+  const daysInMonth = new Date(gridYear, gridMonth + 1, 0).getDate();
+  const monthGridCells = Array.from({ length: firstDayOffset + daysInMonth }, (_, idx) => {
+    if (idx < firstDayOffset) return null;
+    const dayNum = idx - firstDayOffset + 1;
+    const dateKey = `${gridYear}-${String(gridMonth + 1).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}`;
+    return { dayNum, dateKey };
   });
+
+  // Week days for weekly view
+  const startOfWeek = new Date(anchorDate);
+  startOfWeek.setDate(anchorDate.getDate() - anchorDate.getDay());
+  const weekDays = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(startOfWeek);
+    d.setDate(startOfWeek.getDate() + i);
+    return {
+      label: d.toLocaleDateString(locale, { weekday: "short", day: "numeric", month: "short" }),
+      dateKey: d.toISOString().slice(0, 10),
+    };
+  });
+
+  const dailyKey = anchorDate.toISOString().slice(0, 10);
 
   return (
     <div className="space-y-6">
@@ -208,23 +457,23 @@ export default function TimePage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">TimeOS</h1>
           <p className="text-xs text-muted-foreground">
-            Kanban tasks, projects, conflict-aware calendar &amp; Pomodoro focus analytics
+            Draggable Kanban, interactive calendar ({timezone}), project milestones &amp; persistent Pomodoro
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" onClick={() => setEventModal(true)}>
+          <Button size="sm" variant="outline" onClick={openNewEventModal}>
             <Calendar className="h-3.5 w-3.5" /> Add Event
           </Button>
-          <Button size="sm" onClick={() => setTaskModal(true)}>
+          <Button size="sm" onClick={openNewTaskModal}>
             <Plus className="h-3.5 w-3.5" /> Add Task
           </Button>
         </div>
       </div>
 
-      <div className="flex gap-2 border-b border-border pb-2">
+      <div className="flex flex-wrap gap-2 border-b border-border pb-2">
         {[
           { id: "kanban", label: "Tasks & Kanban", icon: FolderKanban },
-          { id: "calendar", label: "Calendar & Conflicts", icon: Calendar },
+          { id: "calendar", label: "Interactive Calendar", icon: Calendar },
           { id: "focus", label: "Pomodoro & Focus", icon: Clock },
         ].map((t) => (
           <button
@@ -247,45 +496,121 @@ export default function TimePage() {
             {(["todo", "in_progress", "blocked", "done"] as const).map((col) => {
               const colTasks = tasks.filter((t) => t.status === col);
               return (
-                <Card key={col}>
+                <Card
+                  key={col}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => {
+                    if (draggedTaskId) {
+                      void handleMoveTask(draggedTaskId, col);
+                      setDraggedTaskId(null);
+                    }
+                  }}
+                >
                   <CardHeader className="pb-2">
                     <CardTitle className="flex items-center justify-between text-xs uppercase tracking-wider text-muted-foreground">
                       <span>{col.replace("_", " ")}</span>
                       <Badge variant="secondary">{colTasks.length}</Badge>
                     </CardTitle>
                   </CardHeader>
-                  <CardContent className="space-y-2.5">
+                  <CardContent className="space-y-2.5 min-h-[120px]">
                     {colTasks.length === 0 ? (
-                      <p className="py-4 text-center text-xs text-muted-foreground">Empty</p>
+                      <p className="py-4 text-center text-xs text-muted-foreground">
+                        Drop task here
+                      </p>
                     ) : (
-                      colTasks.map((t) => (
-                        <div key={t.id} className="rounded-lg border border-border bg-background p-3 space-y-2">
-                          <div className="flex items-start justify-between gap-2">
-                            <span className="text-xs font-medium">{t.title}</span>
-                            <Badge variant={t.priority === "urgent" ? "destructive" : "secondary"}>
-                              {t.priority}
-                            </Badge>
-                          </div>
-                          {t.due_at && (
-                            <div className="text-[11px] text-muted-foreground">
-                              Due {formatRelativeDate(t.due_at)}
-                            </div>
-                          )}
-                          <Select
-                            value={t.status}
-                            onChange={(e) =>
-                              void handleMoveTask(t.id, e.target.value as TaskItem["status"])
-                            }
-                            className="h-7 text-xs"
-                            aria-label={`Change status for ${t.title}`}
+                      colTasks.map((t) => {
+                        const isOverdue =
+                          t.status !== "done" &&
+                          Boolean(t.due_at && new Date(t.due_at).getTime() < nowMs);
+                        return (
+                          <div
+                            key={t.id}
+                            draggable
+                            onDragStart={() => setDraggedTaskId(t.id)}
+                            className={`cursor-grab rounded-lg border bg-background p-3 space-y-2 ${
+                              highlightedTaskId === t.id
+                                ? "border-indigo-500 ring-1 ring-indigo-500"
+                                : "border-border"
+                            }`}
                           >
-                            <option value="todo">To Do</option>
-                            <option value="in_progress">In Progress</option>
-                            <option value="blocked">Blocked</option>
-                            <option value="done">Done</option>
-                          </Select>
-                        </div>
-                      ))
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="text-xs font-medium">{t.title}</span>
+                              <div className="flex items-center gap-1">
+                                <Badge variant={t.priority === "urgent" ? "destructive" : "secondary"}>
+                                  {t.priority}
+                                </Badge>
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              {t.due_at && (
+                                <span className={isOverdue ? "text-red-500 font-medium" : "text-muted-foreground"}>
+                                  {isOverdue ? "Overdue: " : "Due "}
+                                  {formatRelativeDate(t.due_at, timezone, locale)}
+                                </span>
+                              )}
+                              {t.recurrence_rule && (
+                                <Badge variant="outline" className="text-[10px]">
+                                  {t.recurrence_rule}
+                                </Badge>
+                              )}
+                            </div>
+
+                            {t.subtasks && t.subtasks.length > 0 && (
+                              <div className="space-y-1 border-t border-border pt-1.5">
+                                {t.subtasks.map((st) => (
+                                  <label
+                                    key={st.id}
+                                    className="flex items-center gap-1.5 text-[11px] cursor-pointer"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={st.done}
+                                      onChange={() => void handleToggleSubtask(t, st.id)}
+                                    />
+                                    <span className={st.done ? "line-through text-muted-foreground" : ""}>
+                                      {st.title}
+                                    </span>
+                                  </label>
+                                ))}
+                              </div>
+                            )}
+
+                            <div className="flex items-center gap-1.5">
+                              <Select
+                                value={t.status}
+                                onChange={(e) =>
+                                  void handleMoveTask(t.id, e.target.value as TaskItem["status"])
+                                }
+                                className="h-7 text-xs flex-1"
+                                aria-label={`Change status for ${t.title}`}
+                              >
+                                <option value="todo">To Do</option>
+                                <option value="in_progress">In Progress</option>
+                                <option value="blocked">Blocked</option>
+                                <option value="done">Done</option>
+                              </Select>
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                aria-label={`Edit task ${t.title}`}
+                                onClick={() => openEditTaskModal(t)}
+                                className="h-7 w-7"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                aria-label={`Delete task ${t.title}`}
+                                onClick={() => void handleDeleteTask(t.id)}
+                                className="h-7 w-7"
+                              >
+                                <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-red-500" />
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })
                     )}
                   </CardContent>
                 </Card>
@@ -295,16 +620,32 @@ export default function TimePage() {
 
           <Card>
             <CardHeader>
-              <CardTitle>Active Projects</CardTitle>
+              <CardTitle>Projects &amp; Milestones</CardTitle>
             </CardHeader>
             <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {projects.map((p) => (
-                <div key={p.id} className="rounded-lg border border-border p-3 text-xs space-y-1">
+                <div key={p.id} className="rounded-lg border border-border p-3 text-xs space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold">{p.name}</span>
                     <Badge variant="outline">{p.domain}</Badge>
                   </div>
                   <p className="text-muted-foreground">{p.description}</p>
+                  {p.milestones && p.milestones.length > 0 && (
+                    <div className="space-y-1 border-t border-border pt-2">
+                      {p.milestones.map((m) => (
+                        <label key={m.id} className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={m.done}
+                            onChange={() => void handleToggleMilestone(p.id, m.id)}
+                          />
+                          <span className={m.done ? "line-through text-muted-foreground" : ""}>
+                            {m.title}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))}
             </CardContent>
@@ -313,40 +654,156 @@ export default function TimePage() {
       )}
 
       {tab === "calendar" && (
-        <Card>
-          <CardHeader className="flex-row items-center justify-between">
-            <div>
-              <CardTitle>Schedule &amp; Conflict Detection</CardTitle>
-              <CardDescription>
-                {conflictIds.size > 0
-                  ? `${conflictIds.size} overlapping event(s) flagged.`
-                  : "No scheduling conflicts detected."}
-              </CardDescription>
-            </div>
-            <div className="flex gap-1">
-              {(["daily", "weekly", "monthly"] as const).map((s) => (
-                <Button
-                  key={s}
-                  size="sm"
-                  variant={calendarScope === s ? "default" : "outline"}
-                  onClick={() => setCalendarScope(s)}
-                  className="capitalize"
-                >
-                  {s}
+        <div className="space-y-4">
+          <Card>
+            <CardHeader className="flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <CardTitle>
+                  {anchorDate.toLocaleDateString(locale, { month: "long", year: "numeric" })}
+                </CardTitle>
+                <CardDescription>
+                  {conflictIds.size > 0
+                    ? `${conflictIds.size} overlapping event(s) detected — shift conflicting slots to resolve.`
+                    : "Chronologically ordered with conflict detection."}
+                </CardDescription>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="icon" variant="outline" aria-label="Previous period" onClick={() => shiftAnchor(-1)}>
+                  <ChevronLeft className="h-4 w-4" />
                 </Button>
-              ))}
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-2.5">
-            {scopedEvents.length === 0 ? (
-              <p className="py-8 text-center text-xs text-muted-foreground">
-                No events in this {calendarScope} window.
-              </p>
-            ) : (
-              scopedEvents.map((ev) => (
+                <Button size="sm" variant="outline" onClick={() => setAnchorDate(new Date())}>
+                  Today
+                </Button>
+                <Button size="icon" variant="outline" aria-label="Next period" onClick={() => shiftAnchor(1)}>
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+                {(["daily", "weekly", "monthly"] as const).map((s) => (
+                  <Button
+                    key={s}
+                    size="sm"
+                    variant={calendarScope === s ? "default" : "outline"}
+                    onClick={() => setCalendarScope(s)}
+                    className="capitalize"
+                  >
+                    {s}
+                  </Button>
+                ))}
+              </div>
+            </CardHeader>
+
+            <CardContent>
+              {calendarScope === "monthly" && (
+                <div className="grid grid-cols-7 gap-1 text-xs">
+                  {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => (
+                    <div key={d} className="p-1.5 text-center font-semibold text-muted-foreground">
+                      {d}
+                    </div>
+                  ))}
+                  {monthGridCells.map((cell, i) => {
+                    if (!cell) {
+                      return <div key={`empty-${i}`} className="min-h-[76px] rounded border border-border/40 bg-muted/20" />;
+                    }
+                    const dayEvents = sortedEvents.filter(
+                      (ev) => ev.start_at.slice(0, 10) === cell.dateKey
+                    );
+                    return (
+                      <div
+                        key={cell.dateKey}
+                        className="min-h-[76px] rounded border border-border p-1.5 space-y-1 bg-card"
+                      >
+                        <div className="font-mono text-[11px] font-semibold">{cell.dayNum}</div>
+                        {dayEvents.map((ev) => (
+                          <button
+                            key={ev.id}
+                            type="button"
+                            onClick={() => openEditEventModal(ev)}
+                            className={`block w-full truncate rounded px-1 py-0.5 text-left text-[10px] ${
+                              conflictIds.has(ev.id)
+                                ? "bg-amber-500/20 text-amber-800 dark:text-amber-300"
+                                : "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
+                            }`}
+                          >
+                            {formatTimeInTz(ev.start_at, timezone, locale)} {ev.title}
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {calendarScope === "weekly" && (
+                <div className="grid gap-2 md:grid-cols-7">
+                  {weekDays.map((wd) => {
+                    const dayEvents = sortedEvents.filter(
+                      (ev) => ev.start_at.slice(0, 10) === wd.dateKey
+                    );
+                    return (
+                      <div key={wd.dateKey} className="rounded-lg border border-border p-2 space-y-2 min-h-[140px]">
+                        <div className="text-xs font-semibold border-b border-border pb-1">{wd.label}</div>
+                        {dayEvents.length === 0 ? (
+                          <p className="text-[11px] text-muted-foreground">Free</p>
+                        ) : (
+                          dayEvents.map((ev) => (
+                            <button
+                              key={ev.id}
+                              type="button"
+                              onClick={() => openEditEventModal(ev)}
+                              className="block w-full rounded border border-border bg-muted/40 p-1.5 text-left text-[11px] hover:bg-muted"
+                            >
+                              <div className="font-medium truncate">{ev.title}</div>
+                              <div className="text-muted-foreground">
+                                {formatTimeInTz(ev.start_at, timezone, locale)}
+                              </div>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {calendarScope === "daily" && (
+                <div className="space-y-2">
+                  {sortedEvents.filter((ev) => ev.start_at.slice(0, 10) === dailyKey).length === 0 ? (
+                    <p className="py-6 text-center text-xs text-muted-foreground">
+                      No events scheduled for {dailyKey}.
+                    </p>
+                  ) : (
+                    sortedEvents
+                      .filter((ev) => ev.start_at.slice(0, 10) === dailyKey)
+                      .map((ev) => (
+                        <div key={ev.id} className="flex items-center justify-between rounded-lg border border-border p-3 text-xs">
+                          <div>
+                            <div className="font-semibold">{ev.title}</div>
+                            <div className="text-muted-foreground">
+                              {formatDateTimeInTz(ev.start_at, timezone, locale)}
+                            </div>
+                          </div>
+                          <Button size="sm" variant="outline" onClick={() => openEditEventModal(ev)}>
+                            Edit
+                          </Button>
+                        </div>
+                      ))
+                  )}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Chronological Event List */}
+          <Card>
+            <CardHeader>
+              <CardTitle>All Scheduled Events (Chronological • {timezone})</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {sortedEvents.map((ev) => (
                 <div
                   key={ev.id}
-                  className="flex flex-col gap-2 rounded-lg border border-border p-3 sm:flex-row sm:items-center sm:justify-between"
+                  className={`flex flex-col gap-2 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between ${
+                    highlightedEventId === ev.id ? "border-indigo-500 bg-indigo-500/5" : "border-border"
+                  }`}
                 >
                   <div>
                     <div className="flex items-center gap-2">
@@ -359,29 +816,80 @@ export default function TimePage() {
                       )}
                     </div>
                     <div className="text-xs text-muted-foreground">
-                      {new Date(ev.start_at).toLocaleString()} — {new Date(ev.end_at).toLocaleTimeString()}
+                      {formatDateTimeInTz(ev.start_at, timezone, locale)} –{" "}
+                      {formatTimeInTz(ev.end_at, timezone, locale)}
                       {ev.location ? ` • ${ev.location}` : ""}
                     </div>
                   </div>
+                  <div className="flex gap-1.5">
+                    <Button size="sm" variant="outline" onClick={() => openEditEventModal(ev)}>
+                      <Pencil className="h-3.5 w-3.5" /> Edit
+                    </Button>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      aria-label={`Delete event ${ev.title}`}
+                      onClick={() => void handleDeleteEvent(ev.id)}
+                    >
+                      <Trash2 className="h-4 w-4 text-muted-foreground hover:text-red-500" />
+                    </Button>
+                  </div>
                 </div>
-              ))
-            )}
-          </CardContent>
-        </Card>
+              ))}
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {tab === "focus" && (
         <div className="grid gap-4 lg:grid-cols-2">
           <Card>
             <CardHeader>
-              <CardTitle>Pomodoro Focus Timer</CardTitle>
-              <CardDescription>Bind a task and track deep work blocks</CardDescription>
+              <CardTitle>Configurable Pomodoro Timer</CardTitle>
+              <CardDescription>
+                Timer continues accurately across page navigation ({isBreakMode ? "Break Mode" : "Focus Mode"})
+              </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col items-center space-y-5 py-6">
               <div className="font-mono text-5xl font-bold tracking-tight">
                 {mm}:{ss}
               </div>
+
+              <div className="grid grid-cols-2 gap-3 w-full max-w-sm text-xs">
+                <div>
+                  <label htmlFor="pomo-work-mins" className="text-muted-foreground">Focus (min)</label>
+                  <Input
+                    id="pomo-work-mins"
+                    type="number"
+                    min={5}
+                    max={120}
+                    value={workMinutes}
+                    onChange={(e) => {
+                      const val = Math.max(5, Number(e.target.value));
+                      setWorkMinutes(val);
+                      if (!running && !isBreakMode) setSecondsLeft(val * 60);
+                    }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="pomo-break-mins" className="text-muted-foreground">Break (min)</label>
+                  <Input
+                    id="pomo-break-mins"
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={breakMinutes}
+                    onChange={(e) => {
+                      const val = Math.max(1, Number(e.target.value));
+                      setBreakMinutes(val);
+                      if (!running && isBreakMode) setSecondsLeft(val * 60);
+                    }}
+                  />
+                </div>
+              </div>
+
               <Select
+                aria-label="Select task for focus session"
                 value={focusTaskId}
                 onChange={(e) => setFocusTaskId(e.target.value)}
                 className="max-w-sm"
@@ -395,8 +903,8 @@ export default function TimePage() {
                     </option>
                   ))}
               </Select>
-              <div className="flex gap-2">
-                <Button onClick={() => setRunning((r) => !r)}>
+              <div className="flex flex-wrap gap-2">
+                <Button onClick={startOrPauseTimer}>
                   {running ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
                   {running ? "Pause" : "Start"}
                 </Button>
@@ -404,13 +912,15 @@ export default function TimePage() {
                   variant="outline"
                   onClick={() => {
                     setRunning(false);
-                    setSecondsLeft(25 * 60);
+                    setTargetEndMs(null);
+                    setIsBreakMode(false);
+                    setSecondsLeft(workMinutes * 60);
                   }}
                 >
                   <RotateCcw className="h-4 w-4" /> Reset
                 </Button>
-                <Button variant="secondary" onClick={() => void logFocusSession(25)}>
-                  <CheckCircle2 className="h-4 w-4" /> Log 25m Now
+                <Button variant="secondary" onClick={() => void logFocusSession(workMinutes)}>
+                  <CheckCircle2 className="h-4 w-4" /> Log {workMinutes}m Now
                 </Button>
               </div>
             </CardContent>
@@ -439,97 +949,163 @@ export default function TimePage() {
         </div>
       )}
 
-      {/* Add Task Modal */}
+      {/* Add / Edit Task Modal */}
       <Dialog open={taskModal} onOpenChange={setTaskModal}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Create Task</DialogTitle>
+            <DialogTitle>{editingTask ? "Edit Task" : "Create Task"}</DialogTitle>
           </DialogHeader>
-          <form onSubmit={handleCreateTask} className="space-y-3">
-            <Input
-              placeholder="Task title"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              required
-            />
-            <div className="grid grid-cols-2 gap-2">
-              <Select
-                value={priority}
-                onChange={(e) => setPriority(e.target.value as typeof priority)}
-              >
-                <option value="low">Low</option>
-                <option value="medium">Medium</option>
-                <option value="high">High</option>
-                <option value="urgent">Urgent</option>
-              </Select>
-              <Input type="date" value={dueAt} onChange={(e) => setDueAt(e.target.value)} />
+          <form onSubmit={handleSaveTask} className="space-y-3">
+            <div>
+              <label htmlFor="task-title" className="text-xs font-medium">Task Title</label>
+              <Input
+                id="task-title"
+                placeholder="Task title"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                required
+              />
             </div>
-            <Select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-              <option value="">No Project</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </Select>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label htmlFor="task-priority" className="text-xs font-medium">Priority</label>
+                <Select
+                  id="task-priority"
+                  value={priority}
+                  onChange={(e) => setPriority(e.target.value as typeof priority)}
+                >
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="urgent">Urgent</option>
+                </Select>
+              </div>
+              <div>
+                <label htmlFor="task-due" className="text-xs font-medium">Due Date</label>
+                <Input id="task-due" type="date" value={dueAt} onChange={(e) => setDueAt(e.target.value)} />
+              </div>
+            </div>
+            {!editingTask && (
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor="task-project" className="text-xs font-medium">Project</label>
+                  <Select id="task-project" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+                    <option value="">No Project</option>
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div>
+                  <label htmlFor="task-recurrence" className="text-xs font-medium">Recurrence</label>
+                  <Select id="task-recurrence" value={recurrence} onChange={(e) => setRecurrence(e.target.value)}>
+                    <option value="">One-time</option>
+                    <option value="daily">Daily</option>
+                    <option value="weekly">Weekly</option>
+                    <option value="monthly">Monthly</option>
+                  </Select>
+                </div>
+              </div>
+            )}
+            <div>
+              <label htmlFor="task-subtasks" className="text-xs font-medium">Subtasks (one per line)</label>
+              <textarea
+                id="task-subtasks"
+                rows={3}
+                value={subtaskText}
+                onChange={(e) => setSubtaskText(e.target.value)}
+                placeholder="Subtask 1&#10;Subtask 2"
+                className="flex w-full rounded-lg border border-border bg-background px-3 py-2 text-xs"
+              />
+            </div>
             <Button type="submit" className="w-full">
-              Save Task
+              {editingTask ? "Update Task" : "Save Task"}
             </Button>
           </form>
         </DialogContent>
       </Dialog>
 
-      {/* Add Event Modal */}
+      {/* Add / Edit Event Modal */}
       <Dialog open={eventModal} onOpenChange={setEventModal}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Schedule Calendar Event</DialogTitle>
+            <DialogTitle>{editingEvent ? "Edit Event" : "Schedule Calendar Event"}</DialogTitle>
           </DialogHeader>
-          <form onSubmit={handleCreateEvent} className="space-y-3">
-            <Input
-              placeholder="Event title"
-              value={evTitle}
-              onChange={(e) => setEvTitle(e.target.value)}
-              required
-            />
-            <div className="grid grid-cols-2 gap-2">
+          <form onSubmit={handleSaveEvent} className="space-y-3">
+            <div>
+              <label htmlFor="ev-title" className="text-xs font-medium">Event Title</label>
               <Input
-                type="datetime-local"
-                value={evStart}
-                onChange={(e) => setEvStart(e.target.value)}
-                required
-              />
-              <Input
-                type="datetime-local"
-                value={evEnd}
-                onChange={(e) => setEvEnd(e.target.value)}
+                id="ev-title"
+                placeholder="Event title"
+                value={evTitle}
+                onChange={(e) => setEvTitle(e.target.value)}
                 required
               />
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <Select
-                value={evCat}
-                onChange={(e) => setEvCat(e.target.value as CalendarEvent["category"])}
-              >
-                <option value="study">Study</option>
-                <option value="exam">Exam</option>
-                <option value="deadline">Deadline</option>
-                <option value="interview">Interview</option>
-                <option value="travel">Travel</option>
-                <option value="general">General</option>
-              </Select>
-              <Input
-                placeholder="Location / link"
-                value={evLocation}
-                onChange={(e) => setEvLocation(e.target.value)}
-              />
+              <div>
+                <label htmlFor="ev-start" className="text-xs font-medium">Start</label>
+                <Input
+                  id="ev-start"
+                  type="datetime-local"
+                  value={evStart}
+                  onChange={(e) => setEvStart(e.target.value)}
+                  required
+                />
+              </div>
+              <div>
+                <label htmlFor="ev-end" className="text-xs font-medium">End</label>
+                <Input
+                  id="ev-end"
+                  type="datetime-local"
+                  value={evEnd}
+                  onChange={(e) => setEvEnd(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label htmlFor="ev-cat" className="text-xs font-medium">Category</label>
+                <Select
+                  id="ev-cat"
+                  value={evCat}
+                  onChange={(e) => setEvCat(e.target.value as CalendarEvent["category"])}
+                >
+                  <option value="study">Study</option>
+                  <option value="exam">Exam</option>
+                  <option value="deadline">Deadline</option>
+                  <option value="interview">Interview</option>
+                  <option value="travel">Travel</option>
+                  <option value="general">General</option>
+                </Select>
+              </div>
+              <div>
+                <label htmlFor="ev-loc" className="text-xs font-medium">Location / Link</label>
+                <Input
+                  id="ev-loc"
+                  placeholder="Location / link"
+                  value={evLocation}
+                  onChange={(e) => setEvLocation(e.target.value)}
+                />
+              </div>
             </div>
             <Button type="submit" className="w-full">
-              Save Event
+              {editingEvent ? "Update Event" : "Save Event"}
             </Button>
           </form>
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+export default function TimePage() {
+  return (
+    <Suspense fallback={<Skeleton className="h-72" />}>
+      <TimeContent />
+    </Suspense>
   );
 }

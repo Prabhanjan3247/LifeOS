@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { z } from "zod";
 import { ApiError, handleApiError, ok } from "@/lib/api/http";
 import { requireAuthContext } from "@/lib/auth/session";
@@ -34,11 +35,34 @@ const CreateDocSchema = z.object({
       "other",
     ])
     .default("other"),
+  folder: z.string().max(60).default("General"),
   mime_type: z.string().default("text/plain"),
   size_bytes: z.number().int().min(0).max(MAX_FILE_BYTES).default(0),
   extracted_text: z.string().max(100_000).default(""),
   tags: z.array(z.string()).default([]),
   expiry_date: z.string().nullable().optional(),
+});
+
+const PatchDocSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1).max(200).optional(),
+  category: z
+    .enum([
+      "certificate",
+      "receipt",
+      "invoice",
+      "travel_ticket",
+      "academic",
+      "resume",
+      "warranty",
+      "personal",
+      "other",
+    ])
+    .optional(),
+  folder: z.string().max(60).optional(),
+  tags: z.array(z.string()).optional(),
+  expiry_date: z.string().nullable().optional(),
+  retry_ocr: z.boolean().optional(),
 });
 
 export async function GET(req: Request) {
@@ -54,6 +78,8 @@ export async function GET(req: Request) {
         return ok({
           signedUrl: null,
           previewText: doc.extracted_text || doc.summary,
+          mimeType: doc.mime_type,
+          title: doc.title,
           isDemoPreview: true,
         });
       }
@@ -68,13 +94,20 @@ export async function GET(req: Request) {
         .from("vault")
         .createSignedUrl(doc.storage_path, 120);
       if (error) throw error;
-      return ok({ signedUrl: signed.signedUrl, expiresInSeconds: 120 });
+      return ok({
+        signedUrl: signed.signedUrl,
+        expiresInSeconds: 120,
+        mimeType: doc.mime_type,
+        title: doc.title,
+        previewText: doc.extracted_text || doc.summary,
+      });
     }
 
     const documents = await listTable<VaultDocument>(ctx, "documents", (s) => s.documents, {
       column: "created_at",
     });
-    return ok({ documents });
+    const totalBytes = documents.reduce((acc, d) => acc + (d.size_bytes || 0), 0);
+    return ok({ documents, totalBytes, storageLimitBytes: 1024 * 1024 * 1024 });
   } catch (err) {
     return handleApiError(err);
   }
@@ -87,12 +120,14 @@ export async function POST(req: Request) {
 
     let title = "";
     let category: VaultDocument["category"] = "other";
+    let folder = "General";
     let mimeType = "text/plain";
     let sizeBytes = 0;
     let extractedText = "";
     let tags: string[] = [];
     let expiryDate: string | null = null;
     let fileBuffer: ArrayBuffer | null = null;
+    let fileHash: string | null = null;
 
     if (contentType.includes("multipart/form-data")) {
       const form = await req.formData();
@@ -108,11 +143,19 @@ export async function POST(req: Request) {
         mimeType = file.type || "text/plain";
         sizeBytes = file.size;
         fileBuffer = await file.arrayBuffer();
+        fileHash = crypto.createHash("sha256").update(Buffer.from(fileBuffer)).digest("hex");
         if (mimeType.startsWith("text/")) {
           extractedText = new TextDecoder().decode(fileBuffer);
         }
       }
       category = (String(form.get("category") || "other") as VaultDocument["category"]) || "other";
+      folder = String(form.get("folder") || "General").slice(0, 60);
+      const rawExpiry = String(form.get("expiry_date") || "");
+      if (rawExpiry) expiryDate = rawExpiry;
+      const rawTags = String(form.get("tags") || "");
+      if (rawTags) {
+        tags = rawTags.split(",").map((s) => s.trim()).filter(Boolean);
+      }
       const extraText = String(form.get("extracted_text") || "");
       if (extraText) extractedText = extraText;
     } else {
@@ -122,12 +165,21 @@ export async function POST(req: Request) {
       }
       title = sanitizeFilename(parsed.title);
       category = parsed.category;
+      folder = parsed.folder;
       mimeType = parsed.mime_type;
       sizeBytes = parsed.size_bytes;
       extractedText = parsed.extracted_text;
       tags = parsed.tags;
       expiryDate = parsed.expiry_date ?? null;
+      if (extractedText) {
+        fileHash = crypto.createHash("sha256").update(extractedText).digest("hex");
+      }
     }
+
+    const existingDocs = await listTable<VaultDocument>(ctx, "documents", (s) => s.documents);
+    const duplicateDoc = fileHash
+      ? existingDocs.find((d) => d.file_hash && d.file_hash === fileHash)
+      : existingDocs.find((d) => d.title === title && d.size_bytes === sizeBytes && sizeBytes > 0);
 
     const docId = crypto.randomUUID();
     const safeText = sanitizeUntrustedText(extractedText);
@@ -141,9 +193,11 @@ export async function POST(req: Request) {
       user_id: ctx.userId,
       title,
       category,
+      folder,
       storage_path: storagePath,
       mime_type: mimeType,
       size_bytes: sizeBytes,
+      file_hash: fileHash,
       ocr_status: safeText ? "completed" : "pending",
       extracted_text: safeText,
       summary,
@@ -167,7 +221,6 @@ export async function POST(req: Request) {
       const { error: insertErr } = await ctx.supabase.from("documents").insert(doc);
       if (insertErr) throw insertErr;
 
-      // Chunk extracted text & enqueue background OCR/embedding job
       if (safeText) {
         const chunks = chunkText(safeText);
         if (chunks.length > 0) {
@@ -199,7 +252,84 @@ export async function POST(req: Request) {
       metadata: { category: doc.category, size_bytes: doc.size_bytes },
     });
 
-    return ok({ document: doc }, 201);
+    return ok({ document: doc, duplicateWarning: duplicateDoc ?? null }, 201);
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
+
+export async function PATCH(req: Request) {
+  try {
+    const ctx = await requireAuthContext("vault:patch");
+    const body = PatchDocSchema.parse(await req.json());
+
+    if (ctx.isDemo || !ctx.supabase) {
+      const doc = getDemoStore().documents.find((d) => d.id === body.id);
+      if (!doc) throw new ApiError(404, "NOT_FOUND", "Document not found.");
+      if (body.title !== undefined) doc.title = sanitizeFilename(body.title);
+      if (body.category !== undefined) doc.category = body.category;
+      if (body.folder !== undefined) doc.folder = body.folder;
+      if (body.tags !== undefined) doc.tags = body.tags;
+      if (body.expiry_date !== undefined) doc.expiry_date = body.expiry_date;
+      if (body.retry_ocr) doc.ocr_status = "completed";
+      return ok({ document: doc });
+    }
+
+    const updates: Record<string, unknown> = {};
+    if (body.title !== undefined) updates.title = sanitizeFilename(body.title);
+    if (body.category !== undefined) updates.category = body.category;
+    if (body.folder !== undefined) updates.folder = body.folder;
+    if (body.tags !== undefined) updates.tags = body.tags;
+    if (body.expiry_date !== undefined) updates.expiry_date = body.expiry_date;
+    if (body.retry_ocr) updates.ocr_status = "pending";
+
+    const { data, error } = await ctx.supabase
+      .from("documents")
+      .update(updates)
+      .eq("id", body.id)
+      .eq("user_id", ctx.userId)
+      .select("*")
+      .single();
+    if (error || !data) throw new ApiError(404, "NOT_FOUND", "Document not found.");
+
+    if (body.retry_ocr) {
+      await ctx.supabase.from("background_jobs").insert({
+        user_id: ctx.userId,
+        job_type: "ocr_document",
+        payload: { document_id: data.id, storage_path: data.storage_path, mime_type: data.mime_type },
+        idempotency_key: `doc-retry-${data.id}-${Date.now()}`,
+      });
+    }
+
+    return ok({ document: data });
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
+
+export async function DELETE(req: Request) {
+  try {
+    const ctx = await requireAuthContext("vault:delete");
+    const id = new URL(req.url).searchParams.get("id");
+    if (!id) throw new ApiError(400, "MISSING_ID", "Document id is required.");
+
+    if (ctx.isDemo || !ctx.supabase) {
+      const store = getDemoStore();
+      store.documents = store.documents.filter((d) => d.id !== id);
+      return ok({ deleted: true });
+    }
+
+    const { data: doc } = await ctx.supabase
+      .from("documents")
+      .select("storage_path")
+      .eq("id", id)
+      .eq("user_id", ctx.userId)
+      .single();
+    if (!doc) throw new ApiError(404, "NOT_FOUND", "Document not found.");
+
+    await ctx.supabase.storage.from("vault").remove([doc.storage_path]);
+    await ctx.supabase.from("documents").delete().eq("id", id).eq("user_id", ctx.userId);
+    return ok({ deleted: true });
   } catch (err) {
     return handleApiError(err);
   }

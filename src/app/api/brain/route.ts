@@ -3,7 +3,11 @@ import { ApiError, handleApiError, ok } from "@/lib/api/http";
 import { requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore } from "@/lib/data/demo-store";
 import { listTable } from "@/lib/data/repository";
-import { chunkText, computeKeywordRelevance } from "@/lib/domain/rag";
+import {
+  chunkText,
+  computeKeywordRelevance,
+  MIN_RAG_RELEVANCE_THRESHOLD,
+} from "@/lib/domain/rag";
 import type { BookmarkItem, KnowledgeNote, VaultDocument } from "@/types/lifeos";
 
 const CreateNoteSchema = z.object({
@@ -20,7 +24,15 @@ const UpdateNoteSchema = z.object({
   id: z.string().min(1),
   title: z.string().min(1).max(200).optional(),
   content_md: z.string().max(50_000).optional(),
+  folder: z.string().max(60).optional(),
   tags: z.array(z.string()).optional(),
+  linked_note_ids: z.array(z.string()).optional(),
+  is_pinned: z.boolean().optional(),
+});
+
+const DeleteNoteSchema = z.object({
+  kind: z.literal("delete_note"),
+  id: z.string().min(1),
 });
 
 const CreateBookmarkSchema = z.object({
@@ -32,6 +44,11 @@ const CreateBookmarkSchema = z.object({
   tags: z.array(z.string()).default([]),
 });
 
+const DeleteBookmarkSchema = z.object({
+  kind: z.literal("delete_bookmark"),
+  id: z.string().min(1),
+});
+
 const BrainQuerySchema = z.object({
   kind: z.literal("ask"),
   query: z.string().min(2).max(500),
@@ -40,7 +57,9 @@ const BrainQuerySchema = z.object({
 const BrainPostSchema = z.discriminatedUnion("kind", [
   CreateNoteSchema,
   UpdateNoteSchema,
+  DeleteNoteSchema,
   CreateBookmarkSchema,
+  DeleteBookmarkSchema,
   BrainQuerySchema,
 ]);
 
@@ -102,7 +121,10 @@ export async function POST(req: Request) {
         if (!note) throw new ApiError(404, "NOT_FOUND", "Note not found.");
         if (body.title !== undefined) note.title = body.title;
         if (body.content_md !== undefined) note.content_md = body.content_md;
+        if (body.folder !== undefined) note.folder = body.folder;
         if (body.tags !== undefined) note.tags = body.tags;
+        if (body.linked_note_ids !== undefined) note.linked_note_ids = body.linked_note_ids;
+        if (body.is_pinned !== undefined) note.is_pinned = body.is_pinned;
         note.updated_at = new Date().toISOString();
         return ok({ note });
       }
@@ -111,7 +133,10 @@ export async function POST(req: Request) {
         .update({
           ...(body.title !== undefined ? { title: body.title } : {}),
           ...(body.content_md !== undefined ? { content_md: body.content_md } : {}),
+          ...(body.folder !== undefined ? { folder: body.folder } : {}),
           ...(body.tags !== undefined ? { tags: body.tags } : {}),
+          ...(body.linked_note_ids !== undefined ? { linked_note_ids: body.linked_note_ids } : {}),
+          ...(body.is_pinned !== undefined ? { is_pinned: body.is_pinned } : {}),
         })
         .eq("id", body.id)
         .eq("user_id", ctx.userId)
@@ -119,6 +144,16 @@ export async function POST(req: Request) {
         .single();
       if (error || !data) throw new ApiError(404, "NOT_FOUND", "Note not found.");
       return ok({ note: data });
+    }
+
+    if (body.kind === "delete_note") {
+      if (ctx.isDemo || !ctx.supabase) {
+        const store = getDemoStore();
+        store.notes = store.notes.filter((n) => n.id !== body.id);
+      } else {
+        await ctx.supabase.from("notes").delete().eq("id", body.id).eq("user_id", ctx.userId);
+      }
+      return ok({ deleted: true });
     }
 
     if (body.kind === "bookmark") {
@@ -141,7 +176,17 @@ export async function POST(req: Request) {
       return ok({ bookmark: bm }, 201);
     }
 
-    // ask BrainOS (strictly user-isolated RAG)
+    if (body.kind === "delete_bookmark") {
+      if (ctx.isDemo || !ctx.supabase) {
+        const store = getDemoStore();
+        store.bookmarks = store.bookmarks.filter((b) => b.id !== body.id);
+      } else {
+        await ctx.supabase.from("bookmarks").delete().eq("id", body.id).eq("user_id", ctx.userId);
+      }
+      return ok({ deleted: true });
+    }
+
+    // ask BrainOS (strictly user-isolated RAG with stop-word filtering & relevance threshold)
     const [notes, documents] = await Promise.all([
       listTable<KnowledgeNote>(ctx, "notes", (s) => s.notes),
       listTable<VaultDocument>(ctx, "documents", (s) => s.documents),
@@ -152,29 +197,41 @@ export async function POST(req: Request) {
         sourceType: "note" as const,
         id: n.id,
         title: n.title,
+        href: `/brain?noteId=${encodeURIComponent(n.id)}`,
         excerpt: n.content_md.slice(0, 260),
-        score: computeKeywordRelevance(body.query, `${n.title} ${n.tags.join(" ")} ${n.content_md}`),
+        score: computeKeywordRelevance(
+          body.query,
+          `${n.title} ${n.tags.join(" ")} ${n.content_md}`,
+          n.title
+        ),
       })),
       ...documents.map((d) => ({
         sourceType: "document" as const,
         id: d.id,
         title: d.title,
+        href: `/vault?docId=${encodeURIComponent(d.id)}`,
         excerpt: d.summary || d.extracted_text.slice(0, 260),
         score: computeKeywordRelevance(
           body.query,
-          `${d.title} ${d.tags.join(" ")} ${d.summary} ${d.extracted_text}`
+          `${d.title} ${d.tags.join(" ")} ${d.summary} ${d.extracted_text}`,
+          d.title
         ),
       })),
     ]
-      .filter((m) => m.score > 0)
+      .filter((m) => m.score >= MIN_RAG_RELEVANCE_THRESHOLD)
       .sort((a, b) => b.score - a.score)
       .slice(0, 5);
 
     const answer =
       matches.length > 0
-        ? `Found ${matches.length} relevant source(s) in your personal BrainOS & VaultOS:\n\n` +
-          matches.map((m) => `- **${m.title}** (${m.sourceType}): ${m.excerpt}`).join("\n")
-        : "No matching notes or documents found for that query in your personal knowledge base.";
+        ? `Found **${matches.length}** high-relevance source(s) in your BrainOS & VaultOS:\n\n` +
+          matches
+            .map(
+              (m) =>
+                `- **${m.title}** (${m.sourceType}, ${Math.round(m.score * 100)}% match): ${m.excerpt}`
+            )
+            .join("\n")
+        : "No high-relevance notes or documents matched that query in your personal knowledge base.";
 
     return ok({ answer, sources: matches });
   } catch (err) {

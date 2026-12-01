@@ -149,7 +149,10 @@ export async function loadFullSnapshot(ctx: AuthContext): Promise<UserDataSnapsh
       budgets: s.budgets,
       subscriptions: s.subscriptions,
       tasks: s.tasks,
-      calendarEvents: s.calendarEvents,
+      calendarEvents: [...s.calendarEvents].sort(
+        (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime()
+      ),
+      semesters: s.semesters,
       courses: s.courses,
       assessments: s.assessments,
       attendanceRecords: s.attendanceRecords,
@@ -171,6 +174,7 @@ export async function loadFullSnapshot(ctx: AuthContext): Promise<UserDataSnapsh
     subscriptions,
     tasks,
     calendarEvents,
+    semesters,
     courses,
     assessments,
     attendanceRecords,
@@ -189,6 +193,7 @@ export async function loadFullSnapshot(ctx: AuthContext): Promise<UserDataSnapsh
     listTable<Subscription>(ctx, "subscriptions", (s) => s.subscriptions),
     listTable<TaskItem>(ctx, "tasks", (s) => s.tasks, { column: "created_at" }),
     listTable<CalendarEvent>(ctx, "calendar_events", (s) => s.calendarEvents, { column: "start_at", ascending: true }),
+    listTable<Semester>(ctx, "semesters", (s) => s.semesters, { column: "term_number", ascending: false }),
     listTable<Course>(ctx, "courses", (s) => s.courses),
     listTable<Assessment>(ctx, "assessments", (s) => s.assessments),
     listTable<AttendanceRecord>(ctx, "attendance_records", (s) => s.attendanceRecords),
@@ -208,7 +213,10 @@ export async function loadFullSnapshot(ctx: AuthContext): Promise<UserDataSnapsh
     budgets,
     subscriptions,
     tasks,
-    calendarEvents,
+    calendarEvents: [...calendarEvents].sort(
+      (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime()
+    ),
+    semesters,
     courses,
     assessments,
     attendanceRecords,

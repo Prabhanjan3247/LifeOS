@@ -4,20 +4,51 @@ import { generateLlmCompletion, resolveConfiguredProvider } from "@/lib/ai/provi
 import { runDeterministicLifeAiQuery } from "@/lib/ai/tools";
 import { requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore } from "@/lib/data/demo-store";
-import { loadFullSnapshot, recordAuditLog } from "@/lib/data/repository";
-import type { ApprovalRequest } from "@/types/lifeos";
+import { listTable, loadFullSnapshot, recordAuditLog } from "@/lib/data/repository";
+import type { AiConversation, AiMessage, ApprovalRequest } from "@/types/lifeos";
 
 const AiChatSchema = z.object({
   message: z.string().min(1).max(4000),
+  conversationId: z.string().optional(),
+  newConversation: z.boolean().optional(),
 });
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
     const ctx = await requireAuthContext("ai:get");
+    const url = new URL(req.url);
+    const convIdParam = url.searchParams.get("conversationId");
     const snapshot = await loadFullSnapshot(ctx);
+
+    const conversations = await listTable<AiConversation>(
+      ctx,
+      "ai_conversations",
+      (s) => s.aiConversations,
+      { column: "updated_at" }
+    );
+    const activeConvId = convIdParam || conversations[0]?.id || null;
+
+    let messages: AiMessage[] = [];
+    if (activeConvId) {
+      if (ctx.isDemo || !ctx.supabase) {
+        messages = getDemoStore().aiMessages.filter((m) => m.conversation_id === activeConvId);
+      } else {
+        const { data } = await ctx.supabase
+          .from("ai_messages")
+          .select("*")
+          .eq("user_id", ctx.userId)
+          .eq("conversation_id", activeConvId)
+          .order("created_at", { ascending: true });
+        messages = (data ?? []) as AiMessage[];
+      }
+    }
+
     return ok({
       configuredProvider: resolveConfiguredProvider(snapshot.profile.ai_provider),
       profileProvider: snapshot.profile.ai_provider,
+      conversations,
+      activeConversationId: activeConvId,
+      messages,
     });
   } catch (err) {
     return handleApiError(err);
@@ -27,12 +58,52 @@ export async function GET() {
 export async function POST(req: Request) {
   try {
     const ctx = await requireAuthContext("ai:post");
-    const { message } = AiChatSchema.parse(await req.json());
+    const { message, conversationId, newConversation } = AiChatSchema.parse(await req.json());
     const snapshot = await loadFullSnapshot(ctx);
 
-    const deterministic = runDeterministicLifeAiQuery(message, snapshot);
+    const provider = resolveConfiguredProvider(snapshot.profile.ai_provider);
+    let targetConvId = conversationId || "";
+    const nowIso = new Date().toISOString();
 
-    // Create pending approval requests for any write proposals
+    if (newConversation || !targetConvId) {
+      const conv: AiConversation = {
+        id: crypto.randomUUID(),
+        user_id: ctx.userId,
+        title: message.slice(0, 60),
+        provider,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      targetConvId = conv.id;
+      if (ctx.isDemo || !ctx.supabase) {
+        getDemoStore().aiConversations.unshift(conv);
+      } else {
+        await ctx.supabase.from("ai_conversations").insert(conv);
+      }
+    }
+
+    // Gather recent turns for follow-up context (e.g., asking follow-up about November 2026)
+    let recentUserContext = "";
+    if (ctx.isDemo || !ctx.supabase) {
+      recentUserContext = getDemoStore()
+        .aiMessages.filter((m) => m.conversation_id === targetConvId && m.role === "user")
+        .slice(-2)
+        .map((m) => m.content)
+        .join(" ");
+    } else {
+      const { data: prevMsgs } = await ctx.supabase
+        .from("ai_messages")
+        .select("content")
+        .eq("user_id", ctx.userId)
+        .eq("conversation_id", targetConvId)
+        .eq("role", "user")
+        .order("created_at", { ascending: false })
+        .limit(2);
+      recentUserContext = (prevMsgs ?? []).map((m) => m.content).join(" ");
+    }
+
+    const deterministic = runDeterministicLifeAiQuery(message, snapshot, recentUserContext);
+
     const createdProposals: ApprovalRequest[] = deterministic.proposals.map((p) => ({
       id: crypto.randomUUID(),
       user_id: ctx.userId,
@@ -44,7 +115,7 @@ export async function POST(req: Request) {
       proposed_links: [],
       status: "pending",
       idempotency_key: p.idempotency_key,
-      created_at: new Date().toISOString(),
+      created_at: nowIso,
     }));
 
     if (createdProposals.length > 0) {
@@ -55,7 +126,6 @@ export async function POST(req: Request) {
       }
     }
 
-    // Optionally enhance narrative via configured LLM provider using ONLY deterministic outputs & wrapped untrusted docs
     const llm = await generateLlmCompletion(
       [
         {
@@ -76,24 +146,61 @@ export async function POST(req: Request) {
     );
 
     const finalReply = llm.text || deterministic.answer;
+    const providerUsed = llm.text ? llm.provider : "deterministic-fallback";
+
+    const userMsg: AiMessage = {
+      id: crypto.randomUUID(),
+      user_id: ctx.userId,
+      conversation_id: targetConvId,
+      role: "user",
+      content: message,
+      created_at: nowIso,
+    };
+    const assistantMsg: AiMessage = {
+      id: crypto.randomUUID(),
+      user_id: ctx.userId,
+      conversation_id: targetConvId,
+      role: "assistant",
+      content: finalReply,
+      tool_calls: deterministic.toolsUsed as unknown as Array<Record<string, unknown>>,
+      citations: deterministic.citations as unknown as Array<Record<string, unknown>>,
+      created_at: new Date().toISOString(),
+    };
+
+    if (ctx.isDemo || !ctx.supabase) {
+      const store = getDemoStore();
+      store.aiMessages.push(userMsg, assistantMsg);
+      const conv = store.aiConversations.find((c) => c.id === targetConvId);
+      if (conv) conv.updated_at = assistantMsg.created_at;
+    } else {
+      await ctx.supabase.from("ai_messages").insert([userMsg, assistantMsg]);
+      await ctx.supabase
+        .from("ai_conversations")
+        .update({ updated_at: assistantMsg.created_at })
+        .eq("id", targetConvId)
+        .eq("user_id", ctx.userId);
+    }
 
     await recordAuditLog(ctx, {
       actor: "user",
       action: "lifeai.query_executed",
       entity_type: "ai_conversation",
+      entity_id: targetConvId,
       metadata: {
-        provider: llm.provider,
+        provider: providerUsed,
         toolsCount: deterministic.toolsUsed.length,
         proposalsCreated: createdProposals.length,
       },
     });
 
     return ok({
+      conversationId: targetConvId,
       reply: finalReply,
-      providerUsed: llm.text ? llm.provider : "deterministic-fallback",
+      providerUsed,
       toolsUsed: deterministic.toolsUsed,
       citations: deterministic.citations,
       proposals: createdProposals,
+      calculationsExplanation: deterministic.calculationsExplanation,
     });
   } catch (err) {
     return handleApiError(err);

@@ -6,10 +6,16 @@ import { recordAuditLog } from "@/lib/data/repository";
 
 const PatchTransactionSchema = z.object({
   status: z.enum(["cleared", "pending", "flagged_duplicate"]).optional(),
+  type: z.enum(["expense", "income", "refund", "transfer"]).optional(),
+  account_id: z.string().min(1).optional(),
   merchant: z.string().min(1).max(120).optional(),
   description: z.string().max(300).optional(),
   category_id: z.string().nullable().optional(),
   amount_minor: z.number().int().positive().optional(),
+  occurred_at: z.string().optional(),
+  payment_method: z.string().max(40).optional(),
+  is_shared: z.boolean().optional(),
+  total_people: z.number().int().min(2).max(50).optional(),
 });
 
 export async function PATCH(
@@ -21,17 +27,52 @@ export async function PATCH(
     const { id } = await context.params;
     const body = PatchTransactionSchema.parse(await req.json());
 
+    const normalizedOccurred = body.occurred_at
+      ? new Date(body.occurred_at).toISOString()
+      : undefined;
+
     if (ctx.isDemo || !ctx.supabase) {
       const store = getDemoStore();
       const tx = store.transactions.find((t) => t.id === id);
       if (!tx) throw new ApiError(404, "NOT_FOUND", "Transaction not found.");
-      const wasFlagged = tx.status === "flagged_duplicate";
-      Object.assign(tx, body);
-      if (wasFlagged && tx.status === "cleared") {
-        const delta = tx.type === "income" || tx.type === "refund" ? tx.amount_minor : -tx.amount_minor;
-        const acc = store.accounts.find((a) => a.id === tx.account_id);
-        if (acc) acc.balance_minor += delta;
+
+      // Reverse old balance effect if cleared
+      if (tx.status === "cleared") {
+        const oldDelta =
+          tx.type === "income" || tx.type === "refund" ? -tx.amount_minor : tx.amount_minor;
+        const oldAcc = store.accounts.find((a) => a.id === tx.account_id);
+        if (oldAcc) oldAcc.balance_minor += oldDelta;
       }
+
+      if (body.status !== undefined) tx.status = body.status;
+      if (body.type !== undefined) tx.type = body.type;
+      if (body.account_id !== undefined) tx.account_id = body.account_id;
+      if (body.merchant !== undefined) tx.merchant = body.merchant;
+      if (body.description !== undefined) tx.description = body.description;
+      if (body.category_id !== undefined) tx.category_id = body.category_id;
+      if (body.amount_minor !== undefined) tx.amount_minor = body.amount_minor;
+      if (normalizedOccurred !== undefined) tx.occurred_at = normalizedOccurred;
+      if (body.payment_method !== undefined) tx.payment_method = body.payment_method;
+      if (body.is_shared !== undefined) {
+        tx.is_shared = body.is_shared;
+        tx.split_metadata = body.is_shared
+          ? {
+              total_people: body.total_people ?? tx.split_metadata?.total_people ?? 2,
+              my_share_minor: Math.round(
+                tx.amount_minor / (body.total_people ?? tx.split_metadata?.total_people ?? 2)
+              ),
+              settled: tx.split_metadata?.settled ?? false,
+            }
+          : null;
+      }
+
+      if (tx.status === "cleared") {
+        const newDelta =
+          tx.type === "income" || tx.type === "refund" ? tx.amount_minor : -tx.amount_minor;
+        const newAcc = store.accounts.find((a) => a.id === tx.account_id);
+        if (newAcc) newAcc.balance_minor += newDelta;
+      }
+
       await recordAuditLog(ctx, {
         action: "finance.transaction_updated",
         entity_type: "transaction",
@@ -40,9 +81,13 @@ export async function PATCH(
       return ok({ transaction: tx });
     }
 
+    const updates: Record<string, unknown> = { ...body };
+    delete updates.total_people;
+    if (normalizedOccurred) updates.occurred_at = normalizedOccurred;
+
     const { data, error } = await ctx.supabase
       .from("transactions")
-      .update(body)
+      .update(updates)
       .eq("id", id)
       .eq("user_id", ctx.userId)
       .select("*")

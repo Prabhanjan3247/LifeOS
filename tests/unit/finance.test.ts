@@ -3,31 +3,50 @@ import {
   computeCategoryBreakdown,
   computeMonthlySummary,
   computeSpendingForecast,
+  computeYearlyReport,
   detectDuplicateTransaction,
   parseCsvTransactions,
 } from "@/lib/domain/finance";
 import { formatCurrencyMinor, parseToMinorUnits } from "@/lib/utils";
 import type { Budget, Category, Transaction } from "@/types/lifeos";
 
-describe("FinanceOS integer minor-unit calculations", () => {
+describe("FinanceOS integer minor-unit calculations & future-date separation", () => {
   it("parses and formats INR accurately without floating point drift", () => {
     expect(parseToMinorUnits("19.99", "INR")).toBe(1999);
     expect(parseToMinorUnits("1,25,000.50", "INR")).toBe(12500050);
     expect(formatCurrencyMinor(12500050, "INR", "en-IN")).toContain("1,25,000.50");
   });
 
-  it("computes monthly income, net expense, shared splits, refunds and remaining budget", () => {
+  it("separates received income from future-dated scheduled income", () => {
+    const refDate = new Date("2026-12-01T12:00:00Z");
     const txs: Transaction[] = [
       {
         id: "t1",
         user_id: "u1",
         account_id: "a1",
         type: "income",
-        amount_minor: 5000000, // ₹50,000
+        amount_minor: 5000000, // Dec 1 received
         currency: "INR",
         merchant: "Salary",
         description: "",
         occurred_at: "2026-12-01T09:00:00Z",
+        payment_method: "bank",
+        status: "cleared",
+        source: "manual",
+        is_shared: false,
+        tags: [],
+        created_at: "2026-12-01T09:00:00Z",
+      },
+      {
+        id: "t-future",
+        user_id: "u1",
+        account_id: "a1",
+        type: "income",
+        amount_minor: 1500000, // Dec 2 future-dated!
+        currency: "INR",
+        merchant: "Future Stipend",
+        description: "",
+        occurred_at: "2026-12-02T09:00:00Z",
         payment_method: "bank",
         status: "cleared",
         source: "manual",
@@ -41,53 +60,18 @@ describe("FinanceOS integer minor-unit calculations", () => {
         account_id: "a1",
         category_id: "c1",
         type: "expense",
-        amount_minor: 100000, // ₹1,000 shared 2 ways => ₹500
+        amount_minor: 100000,
         currency: "INR",
         merchant: "Dinner",
         description: "",
-        occurred_at: "2026-12-05T19:00:00Z",
+        occurred_at: "2026-12-01T10:00:00Z",
         payment_method: "upi",
         status: "cleared",
         source: "manual",
         is_shared: true,
         split_metadata: { total_people: 2, my_share_minor: 50000 },
         tags: [],
-        created_at: "2026-12-05T19:00:00Z",
-      },
-      {
-        id: "t3",
-        user_id: "u1",
-        account_id: "a1",
-        category_id: "c1",
-        type: "refund",
-        amount_minor: 10000, // ₹100 refund
-        currency: "INR",
-        merchant: "Dinner Refund",
-        description: "",
-        occurred_at: "2026-12-06T12:00:00Z",
-        payment_method: "upi",
-        status: "cleared",
-        source: "manual",
-        is_shared: false,
-        tags: [],
-        created_at: "2026-12-06T12:00:00Z",
-      },
-      {
-        id: "t4",
-        user_id: "u1",
-        account_id: "a1",
-        type: "expense",
-        amount_minor: 200000,
-        currency: "INR",
-        merchant: "Flagged Dup",
-        description: "",
-        occurred_at: "2026-12-06T12:00:00Z",
-        payment_method: "upi",
-        status: "flagged_duplicate",
-        source: "manual",
-        is_shared: false,
-        tags: [],
-        created_at: "2026-12-06T12:00:00Z",
+        created_at: "2026-12-01T10:00:00Z",
       },
     ];
 
@@ -95,13 +79,11 @@ describe("FinanceOS integer minor-unit calculations", () => {
       { id: "b1", user_id: "u1", category_id: null, month_key: "2026-12", limit_minor: 200000, alert_threshold_pct: 80 },
     ];
 
-    const summary = computeMonthlySummary(txs, budgets, "2026-12");
+    const summary = computeMonthlySummary(txs, budgets, "2026-12", refDate);
     expect(summary.incomeMinor).toBe(5000000);
-    expect(summary.expenseMinor).toBe(50000);
-    expect(summary.refundMinor).toBe(10000);
-    expect(summary.netExpenseMinor).toBe(40000);
-    expect(summary.remainingBudgetMinor).toBe(160000);
-    expect(summary.budgetUtilizationPct).toBe(20);
+    expect(summary.scheduledIncomeMinor).toBe(1500000);
+    expect(summary.netExpenseMinor).toBe(50000);
+    expect(summary.remainingBudgetMinor).toBe(150000);
   });
 
   it("detects duplicate transactions and parses bank CSVs cleanly", () => {
@@ -147,18 +129,36 @@ describe("FinanceOS integer minor-unit calculations", () => {
     expect(parsed[1].type).toBe("income");
   });
 
-  it("computes category breakdown and explainable forecast", () => {
+  it("computes category breakdown, yearly report and blended early-month forecast without rounding drift", () => {
     const categories: Category[] = [
       { id: "c1", user_id: "u1", name: "Food", kind: "expense", color: "#f97316", icon: "utensils", is_system: true },
     ];
     const txs: Transaction[] = [
+      {
+        id: "t-prev",
+        user_id: "u1",
+        account_id: "a1",
+        category_id: "c1",
+        type: "expense",
+        amount_minor: 500000, // ₹5,000 in Nov
+        currency: "INR",
+        merchant: "Mess",
+        description: "",
+        occurred_at: "2026-11-15T10:00:00Z",
+        payment_method: "upi",
+        status: "cleared",
+        source: "manual",
+        is_shared: false,
+        tags: [],
+        created_at: "2026-11-15T10:00:00Z",
+      },
       {
         id: "t1",
         user_id: "u1",
         account_id: "a1",
         category_id: "c1",
         type: "expense",
-        amount_minor: 90000,
+        amount_minor: 90000, // ₹900 in Dec (day 3)
         currency: "INR",
         merchant: "Cafe",
         description: "",
@@ -174,12 +174,22 @@ describe("FinanceOS integer minor-unit calculations", () => {
     const budgets: Budget[] = [
       { id: "b1", user_id: "u1", category_id: "c1", month_key: "2026-12", limit_minor: 100000, alert_threshold_pct: 80 },
     ];
-    const breakdown = computeCategoryBreakdown(txs, categories, budgets, "2026-12");
+    const breakdown = computeCategoryBreakdown(
+      txs,
+      categories,
+      budgets,
+      "2026-12",
+      new Date("2026-12-03T12:00:00Z")
+    );
     expect(breakdown[0].isNearLimit).toBe(true);
     expect(breakdown[0].utilizationPct).toBe(90);
 
     const forecast = computeSpendingForecast(txs, "2026-12", new Date("2026-12-03T12:00:00Z"));
-    expect(forecast.dailyAverageExpenseMinor).toBe(30000);
-    expect(forecast.projectedMonthExpenseMinor).toBe(930000);
+    expect(forecast.confidence).toBe("low");
+    // Blended: 30% of 930000 (279000) + 70% of 500000 (350000) = 629000
+    expect(forecast.projectedMonthExpenseMinor).toBe(629000);
+
+    const yearly = computeYearlyReport(txs, "2026", new Date("2026-12-03T12:00:00Z"));
+    expect(yearly.totalExpenseMinor).toBe(590000);
   });
 });

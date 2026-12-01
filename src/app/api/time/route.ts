@@ -2,8 +2,14 @@ import { z } from "zod";
 import { ApiError, handleApiError, ok } from "@/lib/api/http";
 import { requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore } from "@/lib/data/demo-store";
-import { listTable, recordAuditLog } from "@/lib/data/repository";
+import { getProfile, listTable, recordAuditLog } from "@/lib/data/repository";
 import type { CalendarEvent, FocusSession, Project, TaskItem } from "@/types/lifeos";
+
+const SubtaskSchema = z.object({
+  id: z.string(),
+  title: z.string().min(1),
+  done: z.boolean(),
+});
 
 const CreateTaskSchema = z.object({
   kind: z.literal("task"),
@@ -14,7 +20,9 @@ const CreateTaskSchema = z.object({
   priority: z.enum(["low", "medium", "high", "urgent"]).default("medium"),
   due_at: z.string().nullable().optional(),
   estimated_minutes: z.number().int().positive().nullable().optional(),
+  recurrence_rule: z.string().nullable().optional(),
   tags: z.array(z.string()).default([]),
+  subtasks: z.array(SubtaskSchema).default([]),
 });
 
 const UpdateTaskStatusSchema = z.object({
@@ -23,6 +31,10 @@ const UpdateTaskStatusSchema = z.object({
   status: z.enum(["todo", "in_progress", "blocked", "done"]).optional(),
   priority: z.enum(["low", "medium", "high", "urgent"]).optional(),
   title: z.string().min(1).max(200).optional(),
+  description: z.string().max(1000).optional(),
+  due_at: z.string().nullable().optional(),
+  subtasks: z.array(SubtaskSchema).optional(),
+  delete: z.boolean().optional(),
 });
 
 const CreateProjectSchema = z.object({
@@ -32,6 +44,13 @@ const CreateProjectSchema = z.object({
   domain: z.enum(["general", "academic", "career", "finance", "personal"]).default("general"),
   color: z.string().default("#6366f1"),
   target_date: z.string().nullable().optional(),
+  milestones: z.array(SubtaskSchema).default([]),
+});
+
+const ToggleProjectMilestoneSchema = z.object({
+  kind: z.literal("toggle_milestone"),
+  project_id: z.string().min(1),
+  milestone_id: z.string().min(1),
 });
 
 const CreateEventSchema = z.object({
@@ -47,6 +66,19 @@ const CreateEventSchema = z.object({
     .default("general"),
 });
 
+const UpdateEventSchema = z.object({
+  kind: z.literal("update_event"),
+  id: z.string().min(1),
+  title: z.string().min(1).max(200).optional(),
+  start_at: z.string().optional(),
+  end_at: z.string().optional(),
+  location: z.string().max(150).optional(),
+  category: z
+    .enum(["general", "exam", "deadline", "interview", "travel", "study", "personal"])
+    .optional(),
+  delete: z.boolean().optional(),
+});
+
 const CreateFocusSchema = z.object({
   kind: z.literal("focus_session"),
   task_id: z.string().nullable().optional(),
@@ -60,14 +92,17 @@ const TimePostSchema = z.discriminatedUnion("kind", [
   CreateTaskSchema,
   UpdateTaskStatusSchema,
   CreateProjectSchema,
+  ToggleProjectMilestoneSchema,
   CreateEventSchema,
+  UpdateEventSchema,
   CreateFocusSchema,
 ]);
 
 export async function GET() {
   try {
     const ctx = await requireAuthContext("time:get");
-    const [projects, tasks, calendarEvents, focusSessions] = await Promise.all([
+    const [profile, projects, tasks, calendarEvents, focusSessions] = await Promise.all([
+      getProfile(ctx),
       listTable<Project>(ctx, "projects", (s) => s.projects),
       listTable<TaskItem>(ctx, "tasks", (s) => s.tasks, { column: "created_at" }),
       listTable<CalendarEvent>(ctx, "calendar_events", (s) => s.calendarEvents, {
@@ -79,7 +114,18 @@ export async function GET() {
       }),
     ]);
 
-    return ok({ projects, tasks, calendarEvents, focusSessions });
+    const sortedEvents = [...calendarEvents].sort(
+      (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime()
+    );
+
+    return ok({
+      timezone: profile.timezone,
+      locale: profile.locale,
+      projects,
+      tasks,
+      calendarEvents: sortedEvents,
+      focusSessions,
+    });
   } catch (err) {
     return handleApiError(err);
   }
@@ -101,7 +147,9 @@ export async function POST(req: Request) {
         priority: body.priority,
         due_at: body.due_at ?? null,
         estimated_minutes: body.estimated_minutes ?? null,
+        recurrence_rule: body.recurrence_rule ?? null,
         tags: body.tags,
+        subtasks: body.subtasks,
         completed_at: body.status === "done" ? new Date().toISOString() : null,
         created_at: new Date().toISOString(),
       };
@@ -120,6 +168,16 @@ export async function POST(req: Request) {
     }
 
     if (body.kind === "update_task") {
+      if (body.delete) {
+        if (ctx.isDemo || !ctx.supabase) {
+          const store = getDemoStore();
+          store.tasks = store.tasks.filter((t) => t.id !== body.id);
+        } else {
+          await ctx.supabase.from("tasks").delete().eq("id", body.id).eq("user_id", ctx.userId);
+        }
+        return ok({ deleted: true });
+      }
+
       const updates: Partial<TaskItem> = {};
       if (body.status) {
         updates.status = body.status;
@@ -127,11 +185,19 @@ export async function POST(req: Request) {
       }
       if (body.priority) updates.priority = body.priority;
       if (body.title) updates.title = body.title;
+      if (body.description !== undefined) updates.description = body.description;
+      if (body.due_at !== undefined) updates.due_at = body.due_at;
+      if (body.subtasks !== undefined) updates.subtasks = body.subtasks;
 
       if (ctx.isDemo || !ctx.supabase) {
         const task = getDemoStore().tasks.find((t) => t.id === body.id);
         if (!task) throw new ApiError(404, "NOT_FOUND", "Task not found.");
         Object.assign(task, updates);
+        await recordAuditLog(ctx, {
+          action: "time.task_updated",
+          entity_type: "task",
+          entity_id: body.id,
+        });
         return ok({ task });
       }
       const { data, error } = await ctx.supabase
@@ -142,6 +208,11 @@ export async function POST(req: Request) {
         .select("*")
         .single();
       if (error || !data) throw new ApiError(404, "NOT_FOUND", "Task not found.");
+      await recordAuditLog(ctx, {
+        action: "time.task_updated",
+        entity_type: "task",
+        entity_id: body.id,
+      });
       return ok({ task: data });
     }
 
@@ -155,6 +226,7 @@ export async function POST(req: Request) {
         status: "active",
         color: body.color,
         target_date: body.target_date ?? null,
+        milestones: body.milestones,
       };
       if (ctx.isDemo || !ctx.supabase) {
         getDemoStore().projects.push(project);
@@ -163,6 +235,35 @@ export async function POST(req: Request) {
         if (error) throw error;
       }
       return ok({ project }, 201);
+    }
+
+    if (body.kind === "toggle_milestone") {
+      if (ctx.isDemo || !ctx.supabase) {
+        const proj = getDemoStore().projects.find((p) => p.id === body.project_id);
+        if (!proj) throw new ApiError(404, "NOT_FOUND", "Project not found.");
+        proj.milestones = (proj.milestones || []).map((m) =>
+          m.id === body.milestone_id ? { ...m, done: !m.done } : m
+        );
+        return ok({ project: proj });
+      }
+      const { data: proj } = await ctx.supabase
+        .from("projects")
+        .select("*")
+        .eq("id", body.project_id)
+        .eq("user_id", ctx.userId)
+        .single();
+      if (!proj) throw new ApiError(404, "NOT_FOUND", "Project not found.");
+      const next = ((proj.milestones as Project["milestones"]) || []).map((m) =>
+        m.id === body.milestone_id ? { ...m, done: !m.done } : m
+      );
+      const { data: updated } = await ctx.supabase
+        .from("projects")
+        .update({ milestones: next })
+        .eq("id", body.project_id)
+        .eq("user_id", ctx.userId)
+        .select("*")
+        .single();
+      return ok({ project: updated });
     }
 
     if (body.kind === "event") {
@@ -192,11 +293,56 @@ export async function POST(req: Request) {
       };
       if (ctx.isDemo || !ctx.supabase) {
         getDemoStore().calendarEvents.push(event);
+        getDemoStore().calendarEvents.sort(
+          (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime()
+        );
       } else {
         const { error } = await ctx.supabase.from("calendar_events").insert(event);
         if (error) throw error;
       }
       return ok({ event, conflicts }, 201);
+    }
+
+    if (body.kind === "update_event") {
+      if (body.delete) {
+        if (ctx.isDemo || !ctx.supabase) {
+          const store = getDemoStore();
+          store.calendarEvents = store.calendarEvents.filter((e) => e.id !== body.id);
+        } else {
+          await ctx.supabase
+            .from("calendar_events")
+            .delete()
+            .eq("id", body.id)
+            .eq("user_id", ctx.userId);
+        }
+        return ok({ deleted: true });
+      }
+
+      const updates: Partial<CalendarEvent> = {};
+      if (body.title !== undefined) updates.title = body.title;
+      if (body.start_at !== undefined) updates.start_at = new Date(body.start_at).toISOString();
+      if (body.end_at !== undefined) updates.end_at = new Date(body.end_at).toISOString();
+      if (body.location !== undefined) updates.location = body.location;
+      if (body.category !== undefined) updates.category = body.category;
+
+      if (ctx.isDemo || !ctx.supabase) {
+        const ev = getDemoStore().calendarEvents.find((e) => e.id === body.id);
+        if (!ev) throw new ApiError(404, "NOT_FOUND", "Event not found.");
+        Object.assign(ev, updates);
+        getDemoStore().calendarEvents.sort(
+          (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime()
+        );
+        return ok({ event: ev });
+      }
+      const { data, error } = await ctx.supabase
+        .from("calendar_events")
+        .update(updates)
+        .eq("id", body.id)
+        .eq("user_id", ctx.userId)
+        .select("*")
+        .single();
+      if (error || !data) throw new ApiError(404, "NOT_FOUND", "Event not found.");
+      return ok({ event: data });
     }
 
     // focus_session

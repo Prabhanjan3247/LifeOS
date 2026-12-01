@@ -5,11 +5,14 @@ import { Activity, Link2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { formatDateTimeInTz, formatRelativeDate } from "@/lib/utils";
 import type { AuditLogItem, EntityLink } from "@/types/lifeos";
 
 export default function TimelinePage() {
+  const [timezone, setTimezone] = React.useState("Asia/Kolkata");
+  const [locale, setLocale] = React.useState("en-IN");
   const [links, setLinks] = React.useState<EntityLink[]>([]);
-  const [logs, setLogs] = React.useState<AuditLogItem[]>([]);
+  const [logs, setLogs] = React.useState<Array<AuditLogItem & { humanDescription?: string }>>([]);
   const [loading, setLoading] = React.useState(true);
 
   React.useEffect(() => {
@@ -17,6 +20,8 @@ export default function TimelinePage() {
       .then((r) => r.json())
       .then((json) => {
         if (json.ok) {
+          setTimezone(json.data.timezone || "Asia/Kolkata");
+          setLocale(json.data.locale || "en-IN");
           setLinks(json.data.entityLinks || []);
           setLogs(json.data.auditLogs || []);
         }
@@ -31,7 +36,7 @@ export default function TimelinePage() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Cross-Module Intelligence &amp; Timeline</h1>
         <p className="text-xs text-muted-foreground">
-          Relational entity links connecting Documents, Expenses, Events, Skills &amp; Audit trail
+          Connected records and activity history shown in your configured timezone ({timezone})
         </p>
       </div>
 
@@ -40,14 +45,14 @@ export default function TimelinePage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Link2 className="h-4 w-4 text-indigo-500" />
-              Entity Links ({links.length})
+              Connected Records ({links.length})
             </CardTitle>
-            <CardDescription>How records across LifeOS modules connect together</CardDescription>
+            <CardDescription>Relationships across LifeOS modules</CardDescription>
           </CardHeader>
           <CardContent className="space-y-2">
             {links.length === 0 ? (
               <p className="text-xs text-muted-foreground">
-                No cross-module links yet. Approve a Smart Capture bundle to create automatic links.
+                No cross-module links yet. Approve a Smart Capture bundle to connect records automatically.
               </p>
             ) : (
               links.map((link) => (
@@ -65,12 +70,12 @@ export default function TimelinePage() {
                         {link.target_type}
                       </Badge>
                     </div>
-                    <div className="text-muted-foreground font-mono text-[11px]">
-                      {link.relationship}
+                    <div className="text-muted-foreground text-[11px] capitalize">
+                      {link.relationship.replace(/_/g, " ")}
                     </div>
                   </div>
                   <span className="text-[11px] text-muted-foreground">
-                    {link.created_at.slice(0, 10)}
+                    {formatRelativeDate(link.created_at, timezone, locale)}
                   </span>
                 </div>
               ))
@@ -82,7 +87,7 @@ export default function TimelinePage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Activity className="h-4 w-4 text-emerald-500" />
-              Audit &amp; Activity Timeline ({logs.length})
+              Activity Timeline ({logs.length})
             </CardTitle>
             <CardDescription>Sanitized log of user, worker, and AI-approved actions</CardDescription>
           </CardHeader>
@@ -93,9 +98,9 @@ export default function TimelinePage() {
                 className="flex items-center justify-between rounded-lg border border-border p-3 text-xs"
               >
                 <div>
-                  <div className="font-mono font-medium">{log.action}</div>
+                  <div className="font-medium">{log.humanDescription || log.action}</div>
                   <div className="text-muted-foreground">
-                    {log.entity_type} • {new Date(log.created_at).toLocaleString()}
+                    {log.entity_type} • {formatDateTimeInTz(log.created_at, timezone, locale)}
                   </div>
                 </div>
                 <Badge variant={log.actor === "ai_approved" ? "default" : "secondary"}>

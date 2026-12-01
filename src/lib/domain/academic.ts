@@ -1,9 +1,11 @@
 import type {
   Assessment,
+  AssessmentTemplateItem,
   AttendanceRecord,
   Course,
   GradeBoundary,
   GradingScheme,
+  Semester,
 } from "@/types/lifeos";
 
 export const DEFAULT_PES_GRADE_BOUNDARIES: GradeBoundary[] = [
@@ -16,12 +18,51 @@ export const DEFAULT_PES_GRADE_BOUNDARIES: GradeBoundary[] = [
   { grade: "F", min_percentage: 0, grade_points: 0 },
 ];
 
-export const DEFAULT_PES_ASSESSMENT_TEMPLATE = [
-  { title: "ISA 1", kind: "isa" as const, max_marks: 50, weight_pct: 25 },
-  { title: "ISA 2", kind: "isa" as const, max_marks: 50, weight_pct: 25 },
-  { title: "Assignments & Lab", kind: "assignment" as const, max_marks: 20, weight_pct: 10 },
-  { title: "ESA", kind: "esa" as const, max_marks: 100, weight_pct: 40 },
+/**
+ * PES University standard non-lab course template (100 total):
+ * ISA 1: 40 -> 20 | ISA 2: 40 -> 20 | Assignments: 10 -> 10 | ESA: 100 -> 50
+ */
+export const DEFAULT_PES_STANDARD_TEMPLATE: AssessmentTemplateItem[] = [
+  { title: "ISA 1", kind: "isa", max_marks: 40, weight_pct: 20 },
+  { title: "ISA 2", kind: "isa", max_marks: 40, weight_pct: 20 },
+  { title: "Assignments", kind: "assignment", max_marks: 10, weight_pct: 10 },
+  { title: "ESA", kind: "esa", max_marks: 100, weight_pct: 50 },
 ];
+
+/**
+ * PES University 5-credit lab-inclusive course template (100 total):
+ * ISA 1: 40 -> 20 | ISA 2: 40 -> 20 | Assignments: 10 -> 10
+ * ESA (100) + Lab (20) = 120 combined -> scaled to 50: ((ESA + Lab) / 120) * 50
+ */
+export const DEFAULT_PES_LAB_TEMPLATE: AssessmentTemplateItem[] = [
+  { title: "ISA 1", kind: "isa", max_marks: 40, weight_pct: 20 },
+  { title: "ISA 2", kind: "isa", max_marks: 40, weight_pct: 20 },
+  { title: "Assignments", kind: "assignment", max_marks: 10, weight_pct: 10 },
+  {
+    title: "ESA",
+    kind: "esa",
+    max_marks: 100,
+    weight_pct: 50,
+    scaling_group: "esa_lab",
+    group_weight_pct: 50,
+  },
+  {
+    title: "Laboratory Examination",
+    kind: "lab",
+    max_marks: 20,
+    weight_pct: 0,
+    scaling_group: "esa_lab",
+    group_weight_pct: 50,
+  },
+];
+
+// Backward-compatible export alias
+export const DEFAULT_PES_ASSESSMENT_TEMPLATE = DEFAULT_PES_STANDARD_TEMPLATE;
+
+export function getSuggestedTemplateForCourse(credits: number, hasLab?: boolean): AssessmentTemplateItem[] {
+  const useLab = hasLab !== undefined ? hasLab : credits >= 5;
+  return useLab ? DEFAULT_PES_LAB_TEMPLATE : DEFAULT_PES_STANDARD_TEMPLATE;
+}
 
 export function resolveGradeFromBoundaries(
   percentage: number,
@@ -41,39 +82,144 @@ export interface CourseScoreResult {
   code: string;
   title: string;
   credits: number;
-  weightedObtainedPct: number;
+  hasLab: boolean;
+  /** Marks earned out of total possible weight completed so far */
+  weightedObtainedMarks: number;
   completedWeightPct: number;
+  /** Normalized percentage across completed assessments (or final /100 when all are graded) */
   projectedPercentage: number;
+  /** True only when all course assessments have actual marks (no missing assessments, no what-if overrides) */
+  isActualComplete: boolean;
+  internalMarksObtained: number;
+  internalMarksMax: number;
+  esaLabCombinedObtained: number | null;
+  esaLabCombinedMax: number | null;
+  esaLabScaledContribution: number | null;
   grade: string;
   gradePoints: number;
 }
 
+function validateAndClampMark(marks: number, maxMarks: number): number {
+  if (!Number.isFinite(marks) || marks < 0) {
+    throw new Error(`Invalid negative or non-finite marks: ${marks}`);
+  }
+  if (marks > maxMarks) {
+    throw new Error(`Obtained marks (${marks}) cannot exceed maximum marks (${maxMarks}).`);
+  }
+  return marks;
+}
+
+/**
+ * Computes deterministic course marks supporting both independent assessments and
+ * combined scaling groups (such as PES University 5-credit ESA + Lab out of 120 scaled to 50).
+ */
 export function computeCourseScore(
   course: Course,
   assessments: Assessment[],
   boundaries: GradeBoundary[],
-  whatIfOverrides?: Record<string, number>
+  whatIfOverrides?: Record<string, number>,
+  options?: { strictValidation?: boolean }
 ): CourseScoreResult {
-  let weightedObtainedPct = 0;
+  const courseAssessments = assessments.filter((a) => a.course_id === course.id);
+  let weightedObtainedMarks = 0;
   let completedWeightPct = 0;
+  let internalMarksObtained = 0;
+  let internalMarksMax = 0;
+  let missingCount = 0;
+  let usedOverride = false;
 
-  for (const a of assessments) {
-    if (a.course_id !== course.id) continue;
-    const override = whatIfOverrides?.[a.id];
-    const marks = override !== undefined ? override : a.obtained_marks;
-    if (marks === null || marks === undefined || a.max_marks <= 0) continue;
+  const grouped = new Map<string, Assessment[]>();
+  const ungrouped: Assessment[] = [];
 
-    const clampedMarks = Math.max(0, Math.min(marks, a.max_marks));
-    const ratio = clampedMarks / a.max_marks;
-    weightedObtainedPct += ratio * a.weight_pct;
-    completedWeightPct += a.weight_pct;
+  for (const a of courseAssessments) {
+    if (a.scaling_group) {
+      const list = grouped.get(a.scaling_group) ?? [];
+      list.push(a);
+      grouped.set(a.scaling_group, list);
+    } else {
+      ungrouped.push(a);
+    }
   }
 
-  // If only partial assessments are graded, normalize projected percentage over completed weights
+  for (const a of ungrouped) {
+    if (a.max_marks <= 0) continue;
+    if (a.kind === "isa" || a.kind === "assignment" || a.kind === "quiz") {
+      internalMarksMax += a.weight_pct;
+    }
+
+    const override = whatIfOverrides?.[a.id];
+    if (override !== undefined) usedOverride = true;
+    const rawMarks = override !== undefined ? override : a.obtained_marks;
+    if (rawMarks === null || rawMarks === undefined) {
+      missingCount += 1;
+      continue;
+    }
+
+    const validMarks = options?.strictValidation
+      ? validateAndClampMark(rawMarks, a.max_marks)
+      : Math.max(0, Math.min(rawMarks, a.max_marks));
+
+    const contribution = (validMarks / a.max_marks) * a.weight_pct;
+    weightedObtainedMarks += contribution;
+    completedWeightPct += a.weight_pct;
+    if (a.kind === "isa" || a.kind === "assignment" || a.kind === "quiz") {
+      internalMarksObtained += contribution;
+    }
+  }
+
+  let esaLabCombinedObtained: number | null = null;
+  let esaLabCombinedMax: number | null = null;
+  let esaLabScaledContribution: number | null = null;
+
+  for (const [groupName, members] of grouped.entries()) {
+    const groupWeight =
+      members.find((m) => m.group_weight_pct && m.group_weight_pct > 0)?.group_weight_pct ??
+      members.reduce((acc, m) => acc + m.weight_pct, 0);
+
+    let sumObtained = 0;
+    let sumMax = 0;
+    let allPresent = true;
+
+    for (const m of members) {
+      if (m.max_marks <= 0) continue;
+      const override = whatIfOverrides?.[m.id];
+      if (override !== undefined) usedOverride = true;
+      const rawMarks = override !== undefined ? override : m.obtained_marks;
+      sumMax += m.max_marks;
+      if (rawMarks === null || rawMarks === undefined) {
+        allPresent = false;
+        missingCount += 1;
+      } else {
+        const validMarks = options?.strictValidation
+          ? validateAndClampMark(rawMarks, m.max_marks)
+          : Math.max(0, Math.min(rawMarks, m.max_marks));
+        sumObtained += validMarks;
+      }
+    }
+
+    if (groupName === "esa_lab") {
+      esaLabCombinedMax = sumMax;
+    }
+
+    // Combined group scaling only applies once all parts of the combined total exist
+    if (allPresent && sumMax > 0) {
+      const scaled = (sumObtained / sumMax) * groupWeight;
+      weightedObtainedMarks += scaled;
+      completedWeightPct += groupWeight;
+      if (groupName === "esa_lab") {
+        esaLabCombinedObtained = sumObtained;
+        esaLabScaledContribution = Math.round(scaled * 10000) / 10000;
+      }
+    }
+  }
+
   const projectedPercentage =
     completedWeightPct > 0
-      ? Math.round(((weightedObtainedPct / completedWeightPct) * 100) * 100) / 100
+      ? Math.round(((weightedObtainedMarks / completedWeightPct) * 100) * 10000) / 10000
       : 0;
+
+  const isActualComplete =
+    courseAssessments.length > 0 && missingCount === 0 && !usedOverride;
 
   const resolved = resolveGradeFromBoundaries(projectedPercentage, boundaries);
 
@@ -82,17 +228,26 @@ export function computeCourseScore(
     code: course.code,
     title: course.title,
     credits: course.credits,
-    weightedObtainedPct: Math.round(weightedObtainedPct * 100) / 100,
+    hasLab: Boolean(course.has_lab || grouped.has("esa_lab")),
+    weightedObtainedMarks: Math.round(weightedObtainedMarks * 10000) / 10000,
     completedWeightPct: Math.round(completedWeightPct * 100) / 100,
     projectedPercentage,
-    grade: resolved.grade,
-    gradePoints: resolved.grade_points,
+    isActualComplete,
+    internalMarksObtained: Math.round(internalMarksObtained * 10000) / 10000,
+    internalMarksMax: Math.round(internalMarksMax * 100) / 100,
+    esaLabCombinedObtained,
+    esaLabCombinedMax,
+    esaLabScaledContribution,
+    grade: completedWeightPct > 0 ? resolved.grade : "N/A",
+    gradePoints: completedWeightPct > 0 ? resolved.grade_points : 0,
   };
 }
 
 export interface SgpaResult {
   sgpa: number;
+  actualSgpa: number | null;
   totalCredits: number;
+  actualCompletedCredits: number;
   courseResults: CourseScoreResult[];
 }
 
@@ -108,26 +263,175 @@ export function computeSemesterSgpa(
 
   let totalCredits = 0;
   let weightedPoints = 0;
+  let actualCompletedCredits = 0;
+  let actualWeightedPoints = 0;
 
   for (const cr of courseResults) {
     if (cr.completedWeightPct <= 0) continue;
     totalCredits += cr.credits;
     weightedPoints += cr.credits * cr.gradePoints;
+    if (cr.isActualComplete) {
+      actualCompletedCredits += cr.credits;
+      actualWeightedPoints += cr.credits * cr.gradePoints;
+    }
   }
 
   const sgpa = totalCredits > 0 ? Math.round((weightedPoints / totalCredits) * 100) / 100 : 0;
-  return { sgpa, totalCredits, courseResults };
+  const actualSgpa =
+    actualCompletedCredits > 0
+      ? Math.round((actualWeightedPoints / actualCompletedCredits) * 100) / 100
+      : null;
+
+  return { sgpa, actualSgpa, totalCredits, actualCompletedCredits, courseResults };
 }
 
-export function computeCgpa(semesterSummaries: Array<{ sgpa: number; totalCredits: number }>): number {
+export function computeCgpa(semesterSummaries: Array<{ sgpa: number | null; totalCredits: number }>): number {
   let totalCredits = 0;
   let totalQualityPoints = 0;
   for (const s of semesterSummaries) {
-    if (s.totalCredits <= 0) continue;
+    if (s.sgpa === null || s.totalCredits <= 0) continue;
     totalCredits += s.totalCredits;
     totalQualityPoints += s.sgpa * s.totalCredits;
   }
   return totalCredits > 0 ? Math.round((totalQualityPoints / totalCredits) * 100) / 100 : 0;
+}
+
+/**
+ * Computes actual cumulative CGPA strictly from completed courses & recorded historical
+ * semesters (never using projected/what-if grades).
+ */
+export function computeActualAndProjectedCgpa(
+  semesters: Semester[],
+  courses: Course[],
+  assessments: Assessment[],
+  scheme: Pick<GradingScheme, "grade_boundaries">
+): { actualCgpa: number | null; projectedCgpa: number } {
+  const actualEntries: Array<{ sgpa: number | null; totalCredits: number }> = [];
+  const projectedEntries: Array<{ sgpa: number | null; totalCredits: number }> = [];
+
+  for (const sem of semesters) {
+    const semCourses = courses.filter((c) => c.semester_id === sem.id);
+    if (semCourses.length > 0) {
+      const res = computeSemesterSgpa(semCourses, assessments, scheme);
+      if (res.actualSgpa !== null && res.actualCompletedCredits > 0) {
+        actualEntries.push({ sgpa: res.actualSgpa, totalCredits: res.actualCompletedCredits });
+      }
+      if (res.totalCredits > 0) {
+        projectedEntries.push({ sgpa: res.sgpa, totalCredits: res.totalCredits });
+      }
+    } else if (sem.recorded_sgpa !== null && sem.recorded_sgpa !== undefined && sem.recorded_credits) {
+      actualEntries.push({ sgpa: sem.recorded_sgpa, totalCredits: sem.recorded_credits });
+      projectedEntries.push({ sgpa: sem.recorded_sgpa, totalCredits: sem.recorded_credits });
+    }
+  }
+
+  return {
+    actualCgpa: actualEntries.length > 0 ? computeCgpa(actualEntries) : null,
+    projectedCgpa: computeCgpa(projectedEntries),
+  };
+}
+
+export interface RequiredEsaResult {
+  targetGrade: string;
+  targetMinPct: number;
+  requiredEsaMarks: number;
+  maxEsaMarks: number;
+  achievable: boolean;
+  note: string;
+}
+
+/**
+ * Calculates the exact ESA score required to hit a target grade in a course,
+ * respecting combined ESA + Lab scaling for 5-credit lab courses.
+ */
+export function computeRequiredEsaMarks(
+  course: Course,
+  assessments: Assessment[],
+  boundaries: GradeBoundary[],
+  targetGrade: string,
+  whatIfOverrides?: Record<string, number>
+): RequiredEsaResult {
+  const targetBoundary = boundaries.find(
+    (b) => b.grade.toUpperCase() === targetGrade.toUpperCase()
+  );
+  if (!targetBoundary) {
+    return {
+      targetGrade,
+      targetMinPct: 0,
+      requiredEsaMarks: 0,
+      maxEsaMarks: 100,
+      achievable: false,
+      note: `Unknown grade '${targetGrade}'.`,
+    };
+  }
+
+  const courseAssessments = assessments.filter((a) => a.course_id === course.id);
+  const esa = courseAssessments.find((a) => a.kind === "esa");
+  if (!esa) {
+    return {
+      targetGrade,
+      targetMinPct: targetBoundary.min_percentage,
+      requiredEsaMarks: 0,
+      maxEsaMarks: 100,
+      achievable: false,
+      note: "No ESA assessment configured for this course.",
+    };
+  }
+
+  let internalObtained = 0;
+  for (const a of courseAssessments) {
+    if (a.id === esa.id || a.scaling_group === esa.scaling_group) continue;
+    const raw = whatIfOverrides?.[a.id] ?? a.obtained_marks;
+    if (raw !== null && raw !== undefined && a.max_marks > 0) {
+      internalObtained += (Math.max(0, Math.min(raw, a.max_marks)) / a.max_marks) * a.weight_pct;
+    }
+  }
+
+  const neededFromFinalBlock = Math.max(0, targetBoundary.min_percentage - internalObtained);
+
+  if (esa.scaling_group) {
+    const groupMembers = courseAssessments.filter((a) => a.scaling_group === esa.scaling_group);
+    const groupWeight =
+      groupMembers.find((m) => m.group_weight_pct && m.group_weight_pct > 0)?.group_weight_pct ??
+      50;
+    const totalGroupMax = groupMembers.reduce((acc, m) => acc + m.max_marks, 0);
+    const labMember = groupMembers.find((m) => m.id !== esa.id);
+    const labMarks = labMember
+      ? (whatIfOverrides?.[labMember.id] ?? labMember.obtained_marks ?? 0)
+      : 0;
+
+    // ((ESA + Lab) / totalGroupMax) * groupWeight >= neededFromFinalBlock
+    const neededCombined = (neededFromFinalBlock / groupWeight) * totalGroupMax;
+    const requiredEsa = Math.ceil((neededCombined - labMarks) * 100) / 100;
+    const achievable = requiredEsa <= esa.max_marks;
+    const clamped = Math.max(0, requiredEsa);
+
+    return {
+      targetGrade: targetBoundary.grade,
+      targetMinPct: targetBoundary.min_percentage,
+      requiredEsaMarks: clamped,
+      maxEsaMarks: esa.max_marks,
+      achievable,
+      note: achievable
+        ? `Need ${clamped}/${esa.max_marks} in ESA (with ${labMarks}/${labMember?.max_marks ?? 20} Lab) for grade ${targetBoundary.grade}.`
+        : `Not mathematically reachable (would require ${clamped}/${esa.max_marks} in ESA).`,
+    };
+  }
+
+  const requiredEsa = Math.ceil(((neededFromFinalBlock / esa.weight_pct) * esa.max_marks) * 100) / 100;
+  const clamped = Math.max(0, requiredEsa);
+  const achievable = clamped <= esa.max_marks;
+
+  return {
+    targetGrade: targetBoundary.grade,
+    targetMinPct: targetBoundary.min_percentage,
+    requiredEsaMarks: clamped,
+    maxEsaMarks: esa.max_marks,
+    achievable,
+    note: achievable
+      ? `Need ${clamped}/${esa.max_marks} in ESA for grade ${targetBoundary.grade}.`
+      : `Not mathematically reachable (would require ${clamped}/${esa.max_marks} in ESA).`,
+  };
 }
 
 export interface AttendanceStats {
@@ -136,7 +440,8 @@ export interface AttendanceStats {
   excused: number;
   cancelled: number;
   conducted: number;
-  percentage: number;
+  percentage: number | null;
+  displayPercentage: string;
   minRequiredPct: number;
   isShortage: boolean;
   classesNeededToRecover: number;
@@ -159,12 +464,15 @@ export function computeAttendanceStats(
     else if (r.status === "cancelled") cancelled += 1;
   }
 
-  // Excused classes count as attended; cancelled classes are excluded from denominator
   const attended = present + excused;
   const conducted = attended + absent;
-  const percentage = conducted > 0 ? Math.round(((attended / conducted) * 100) * 100) / 100 : 100;
+  const percentage =
+    conducted > 0 ? Math.round(((attended / conducted) * 100) * 100) / 100 : null;
+  const displayPercentage =
+    percentage !== null ? `${percentage}%` : "N/A — No classes recorded";
+
   const targetRatio = minRequiredPct / 100;
-  const isShortage = conducted > 0 && percentage < minRequiredPct;
+  const isShortage = percentage !== null && percentage < minRequiredPct;
 
   let classesNeededToRecover = 0;
   if (isShortage && targetRatio < 1) {
@@ -187,6 +495,7 @@ export function computeAttendanceStats(
     cancelled,
     conducted,
     percentage,
+    displayPercentage,
     minRequiredPct,
     isShortage,
     classesNeededToRecover,
