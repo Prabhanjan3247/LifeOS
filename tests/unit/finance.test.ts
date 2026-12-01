@@ -1,13 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   computeCategoryBreakdown,
+  computeDailySpendingSeries,
   computeMonthlySummary,
   computeSpendingForecast,
   computeYearlyReport,
   detectDuplicateTransaction,
+  filterTransactions,
+  getMonthKeyFromIso,
   parseCsvTransactions,
 } from "@/lib/domain/finance";
-import { formatCurrencyMinor, parseToMinorUnits } from "@/lib/utils";
+import { formatCurrencyMinor, formatDateKeyInTz, parseToMinorUnits, parseUserDateTimeToUtcIso } from "@/lib/utils";
 import type { Budget, Category, Transaction } from "@/types/lifeos";
 
 describe("FinanceOS integer minor-unit calculations & future-date separation", () => {
@@ -191,5 +194,86 @@ describe("FinanceOS integer minor-unit calculations & future-date separation", (
 
     const yearly = computeYearlyReport(txs, "2026", new Date("2026-12-03T12:00:00Z"));
     expect(yearly.totalExpenseMinor).toBe(590000);
+  });
+
+  it("handles ₹0.01 minor precision, refunds, invalid inputs, and IST midnight boundaries (11:45 PM vs 12:15 AM)", () => {
+    expect(parseToMinorUnits("0.01", "INR")).toBe(1);
+    expect(formatCurrencyMinor(1, "INR", "en-IN")).toBe("₹0.01");
+    expect(() => parseToMinorUnits("abc", "INR")).toThrow();
+
+    // 11:45 PM IST on Nov 30 -> 2026-11-30T18:15:00Z -> must stay in 2026-11 in Asia/Kolkata
+    const novNightUtc = parseUserDateTimeToUtcIso("2026-11-30T23:45", "Asia/Kolkata");
+    // 12:15 AM IST on Dec 1 -> 2026-11-30T18:45:00Z -> MUST belong to 2026-12 in Asia/Kolkata!
+    const decMorningUtc = parseUserDateTimeToUtcIso("2026-12-01T00:15", "Asia/Kolkata");
+
+    expect(getMonthKeyFromIso(novNightUtc, "Asia/Kolkata")).toBe("2026-11");
+    expect(getMonthKeyFromIso(decMorningUtc, "Asia/Kolkata")).toBe("2026-12");
+    expect(formatDateKeyInTz(decMorningUtc, "Asia/Kolkata")).toBe("2026-12-01");
+
+    const refDate = new Date("2026-12-05T12:00:00Z");
+    const txs: Transaction[] = [
+      {
+        id: "t-nov-late",
+        user_id: "u1",
+        account_id: "a1",
+        type: "expense",
+        amount_minor: 50000,
+        currency: "INR",
+        merchant: "Late Night Cab",
+        description: "",
+        occurred_at: novNightUtc,
+        payment_method: "upi",
+        status: "cleared",
+        source: "manual",
+        is_shared: false,
+        tags: [],
+        created_at: novNightUtc,
+      },
+      {
+        id: "t-dec-early",
+        user_id: "u1",
+        account_id: "a1",
+        type: "expense",
+        amount_minor: 1, // ₹0.01 edge test
+        currency: "INR",
+        merchant: "Midnight Verification",
+        description: "",
+        occurred_at: decMorningUtc,
+        payment_method: "upi",
+        status: "cleared",
+        source: "manual",
+        is_shared: false,
+        tags: [],
+        created_at: decMorningUtc,
+      },
+      {
+        id: "t-refund",
+        user_id: "u1",
+        account_id: "a1",
+        type: "refund",
+        amount_minor: 10000, // ₹100 refund in Nov
+        currency: "INR",
+        merchant: "Late Night Cab Refund",
+        description: "",
+        occurred_at: novNightUtc,
+        payment_method: "upi",
+        status: "cleared",
+        source: "manual",
+        is_shared: false,
+        tags: [],
+        created_at: novNightUtc,
+      },
+    ];
+
+    const novSummary = computeMonthlySummary(txs, [], "2026-11", refDate, "Asia/Kolkata");
+    const decSummary = computeMonthlySummary(txs, [], "2026-12", refDate, "Asia/Kolkata");
+    expect(novSummary.netExpenseMinor).toBe(40000); // 50000 - 10000 refund
+    expect(decSummary.netExpenseMinor).toBe(1); // Only the 12:15 AM IST Dec 1 ₹0.01 tx
+
+    const decFiltered = filterTransactions(txs, { monthKey: "2026-12" }, "Asia/Kolkata");
+    expect(decFiltered.map((t) => t.id)).toEqual(["t-dec-early"]);
+
+    const decSeries = computeDailySpendingSeries(txs, "2026-12", refDate, "Asia/Kolkata");
+    expect(decSeries[0]?.expenseMinor).toBe(1); // Dec 1 bucket
   });
 });

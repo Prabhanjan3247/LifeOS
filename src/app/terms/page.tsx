@@ -7,6 +7,7 @@ import { LifeOsLogo } from "@/components/ui/logo";
 export const metadata = {
   title: "Terms of Service — LifeOS",
   description: "Terms of use, scope, and responsibilities for using the LifeOS personal operating system.",
+  alternates: { canonical: "/terms" },
 };
 
 export default function TermsPage() {

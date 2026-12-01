@@ -1,5 +1,10 @@
 import Papa from "papaparse";
-import { parseToMinorUnits } from "@/lib/utils";
+import {
+  formatDateKeyInTz,
+  getCurrentMonthKey,
+  parseToMinorUnits,
+  parseUserDateTimeToUtcIso,
+} from "@/lib/utils";
 import type { Budget, Category, FinancialAccount, Transaction } from "@/types/lifeos";
 
 export interface MonthlyFinanceSummary {
@@ -65,7 +70,8 @@ export function computeMonthlySummary(
   transactions: Transaction[],
   budgets: Budget[],
   monthKey: string,
-  asOfDate: Date = new Date()
+  asOfDate: Date = new Date(),
+  timezone: string = "Asia/Kolkata"
 ): MonthlyFinanceSummary {
   const prevKey = getPreviousMonthKey(monthKey);
   let incomeMinor = 0;
@@ -78,7 +84,7 @@ export function computeMonthlySummary(
 
   for (const tx of transactions) {
     if (tx.status === "flagged_duplicate") continue;
-    const txMonth = getMonthKeyFromIso(tx.occurred_at);
+    const txMonth = getMonthKeyFromIso(tx.occurred_at, timezone);
     const amt = effectiveTransactionAmountMinor(tx);
     const isFuture = isFutureDatedTransaction(tx, asOfDate) || tx.status === "pending";
 
@@ -155,16 +161,18 @@ export function filterTransactions(
     categoryId?: string;
     accountId?: string;
     search?: string;
-  }
+  },
+  timezone: string = "Asia/Kolkata"
 ): Transaction[] {
   return transactions.filter((tx) => {
-    if (filters.monthKey && getMonthKeyFromIso(tx.occurred_at) !== filters.monthKey) {
+    const txDateKey = formatDateKeyInTz(tx.occurred_at, timezone);
+    if (filters.monthKey && getMonthKeyFromIso(tx.occurred_at, timezone) !== filters.monthKey) {
       return false;
     }
-    if (filters.startDate && tx.occurred_at.slice(0, 10) < filters.startDate) {
+    if (filters.startDate && txDateKey < filters.startDate) {
       return false;
     }
-    if (filters.endDate && tx.occurred_at.slice(0, 10) > filters.endDate) {
+    if (filters.endDate && txDateKey > filters.endDate) {
       return false;
     }
     if (filters.type && filters.type !== "all" && tx.type !== filters.type) {
@@ -206,7 +214,8 @@ export function computeCategoryBreakdown(
   categories: Category[],
   budgets: Budget[],
   monthKey: string,
-  asOfDate: Date = new Date()
+  asOfDate: Date = new Date(),
+  timezone: string = "Asia/Kolkata"
 ): CategorySpendItem[] {
   const catMap = new Map(categories.map((c) => [c.id, c]));
   const spentMap = new Map<string, number>();
@@ -215,7 +224,7 @@ export function computeCategoryBreakdown(
     if (tx.status === "flagged_duplicate" || isFutureDatedTransaction(tx, asOfDate) || tx.status === "pending") {
       continue;
     }
-    if (getMonthKeyFromIso(tx.occurred_at) !== monthKey) continue;
+    if (getMonthKeyFromIso(tx.occurred_at, timezone) !== monthKey) continue;
     if (tx.type !== "expense") continue;
     const key = tx.category_id ?? "uncategorized";
     spentMap.set(key, (spentMap.get(key) ?? 0) + effectiveTransactionAmountMinor(tx));
@@ -259,7 +268,8 @@ export function computeCategoryBreakdown(
 export function computeDailySpendingSeries(
   transactions: Transaction[],
   monthKey: string,
-  asOfDate: Date = new Date()
+  asOfDate: Date = new Date(),
+  timezone: string = "Asia/Kolkata"
 ) {
   const [y, m] = monthKey.split("-").map(Number);
   const daysInMonth = y && m ? new Date(Date.UTC(y, m, 0)).getUTCDate() : 30;
@@ -273,9 +283,9 @@ export function computeDailySpendingSeries(
     if (tx.status === "flagged_duplicate" || isFutureDatedTransaction(tx, asOfDate) || tx.status === "pending") {
       continue;
     }
-    if (getMonthKeyFromIso(tx.occurred_at) !== monthKey) continue;
-    const d = new Date(tx.occurred_at);
-    const idx = d.getUTCDate() - 1;
+    if (getMonthKeyFromIso(tx.occurred_at, timezone) !== monthKey) continue;
+    const dateKey = formatDateKeyInTz(tx.occurred_at, timezone);
+    const idx = Number(dateKey.split("-")[2]) - 1;
     if (idx < 0 || idx >= daily.length) continue;
     const amt = effectiveTransactionAmountMinor(tx);
     if (tx.type === "expense") daily[idx].expenseMinor += amt;
@@ -288,7 +298,8 @@ export function computeDailySpendingSeries(
 export function computeMerchantBreakdown(
   transactions: Transaction[],
   monthKey: string,
-  asOfDate: Date = new Date()
+  asOfDate: Date = new Date(),
+  timezone: string = "Asia/Kolkata"
 ) {
   const map = new Map<string, { merchant: string; count: number; totalMinor: number }>();
   for (const tx of transactions) {
@@ -300,7 +311,7 @@ export function computeMerchantBreakdown(
     ) {
       continue;
     }
-    if (getMonthKeyFromIso(tx.occurred_at) !== monthKey) continue;
+    if (getMonthKeyFromIso(tx.occurred_at, timezone) !== monthKey) continue;
     const name = (tx.merchant || "Unknown Merchant").trim();
     const prev = map.get(name.toLowerCase()) ?? { merchant: name, count: 0, totalMinor: 0 };
     prev.count += 1;
@@ -326,13 +337,15 @@ export interface SpendingForecast {
 export function computeSpendingForecast(
   transactions: Transaction[],
   monthKey: string,
-  referenceDate: Date = new Date()
+  referenceDate: Date = new Date(),
+  timezone: string = "Asia/Kolkata"
 ): SpendingForecast {
   const [y, m] = monthKey.split("-").map(Number);
   const daysInMonth = y && m ? new Date(Date.UTC(y, m, 0)).getUTCDate() : 30;
-  const currentMonthKey = `${referenceDate.getUTCFullYear()}-${String(referenceDate.getUTCMonth() + 1).padStart(2, "0")}`;
+  const currentMonthKey = getCurrentMonthKey(referenceDate, timezone);
   const isCurrentMonth = monthKey === currentMonthKey;
-  const daysElapsed = isCurrentMonth ? Math.max(1, referenceDate.getUTCDate()) : daysInMonth;
+  const refDayInTz = Number(formatDateKeyInTz(referenceDate, timezone).split("-")[2]) || 1;
+  const daysElapsed = isCurrentMonth ? Math.max(1, refDayInTz) : daysInMonth;
 
   let spentSoFar = 0;
   const prevKey = getPreviousMonthKey(monthKey);
@@ -347,7 +360,7 @@ export function computeSpendingForecast(
     ) {
       continue;
     }
-    const txMonth = getMonthKeyFromIso(tx.occurred_at);
+    const txMonth = getMonthKeyFromIso(tx.occurred_at, timezone);
     if (txMonth === monthKey) {
       spentSoFar += effectiveTransactionAmountMinor(tx);
     } else if (txMonth === prevKey) {
@@ -390,11 +403,12 @@ export function computeSpendingForecast(
 export function computeYearlyReport(
   transactions: Transaction[],
   year: string,
-  asOfDate: Date = new Date()
+  asOfDate: Date = new Date(),
+  timezone: string = "Asia/Kolkata"
 ) {
   const months = Array.from({ length: 12 }, (_, idx) => {
     const mk = `${year}-${String(idx + 1).padStart(2, "0")}`;
-    const summary = computeMonthlySummary(transactions, [], mk, asOfDate);
+    const summary = computeMonthlySummary(transactions, [], mk, asOfDate, timezone);
     return {
       monthKey: mk,
       label: new Date(Date.UTC(Number(year), idx, 1)).toLocaleString("en-US", {
@@ -465,13 +479,18 @@ export interface ParsedCsvTransaction {
 
 export function parseCsvTransactions(
   csvText: string,
-  defaultCurrency: string = "INR"
+  defaultCurrency: string = "INR",
+  timezone: string = "Asia/Kolkata"
 ): ParsedCsvTransaction[] {
   const parsed = Papa.parse<Record<string, string>>(csvText.trim(), {
     header: true,
     skipEmptyLines: true,
     transformHeader: (h) => h.trim().toLowerCase(),
   });
+
+  if (parsed.errors.length > 0 && parsed.data.length === 0) {
+    throw new Error(`Malformed CSV: ${parsed.errors[0]?.message || "Invalid CSV syntax"}`);
+  }
 
   const rows: ParsedCsvTransaction[] = [];
 
@@ -519,13 +538,10 @@ export function parseCsvTransactions(
 
     if (amountMinor <= 0) continue;
 
-    const parsedDate = dateRaw ? new Date(dateRaw) : new Date();
-    const isoDate = Number.isNaN(parsedDate.getTime())
-      ? new Date().toISOString()
-      : parsedDate.toISOString();
-
+    const isoDate = dateRaw ? parseUserDateTimeToUtcIso(dateRaw, timezone) : new Date().toISOString();
+    const dateKey = formatDateKeyInTz(isoDate, timezone);
     const merchantClean = narration.split(/[\/|-]/)[0].trim().slice(0, 80) || "Imported Entry";
-    const externalHash = `${isoDate.slice(0, 10)}:${amountMinor}:${merchantClean.toLowerCase()}`;
+    const externalHash = `${dateKey}:${amountMinor}:${merchantClean.toLowerCase()}`;
 
     rows.push({
       occurred_at: isoDate,
@@ -544,13 +560,14 @@ export function parseCsvTransactions(
 export function exportTransactionsToCsv(
   transactions: Transaction[],
   categories: Category[],
-  accounts: FinancialAccount[]
+  accounts: FinancialAccount[],
+  timezone: string = "Asia/Kolkata"
 ): string {
   const catMap = new Map(categories.map((c) => [c.id, c.name]));
   const accMap = new Map(accounts.map((a) => [a.id, a.name]));
 
   const rows = transactions.map((t) => ({
-    Date: t.occurred_at.slice(0, 10),
+    Date: formatDateKeyInTz(t.occurred_at, timezone),
     Type: t.type,
     Merchant: t.merchant,
     Description: t.description,

@@ -110,6 +110,15 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
   }
 
   async function handleSignOut() {
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith("lifeos_pomodoro_state_")) {
+          localStorage.removeItem(key);
+        }
+      }
+    } catch {
+      // ignore
+    }
     if (isDemo) {
       await fetch("/api/auth/demo", { method: "DELETE" });
     } else if (isSupabaseConfigured()) {

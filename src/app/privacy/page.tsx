@@ -5,8 +5,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { LifeOsLogo } from "@/components/ui/logo";
 
 export const metadata = {
-  title: "Privacy Policy — LifeOS",
-  description: "How LifeOS isolates personal workspaces, protects documents, and supports full data export and deletion.",
+  title: "Privacy Policy & AI Transparency — LifeOS",
+  description:
+    "How LifeOS handles deterministic processing, browser/worker OCR, external AI providers, private storage, JSON exports, and permanent deletion.",
+  alternates: { canonical: "/privacy" },
 };
 
 export default function PrivacyPage() {
@@ -29,69 +31,83 @@ export default function PrivacyPage() {
       <main className="mx-auto max-w-4xl px-4 py-10 space-y-6">
         <div className="space-y-2">
           <div className="inline-flex items-center gap-2 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-            <ShieldCheck className="h-4 w-4" /> Data Ownership &amp; Tenant Isolation
+            <ShieldCheck className="h-4 w-4" /> Data Ownership &amp; AI Transparency
           </div>
           <h1 className="text-3xl font-bold tracking-tight">Privacy Policy</h1>
-          <p className="text-xs text-muted-foreground">Effective December 2026 • Applicable to https://lifeosly.vercel.app</p>
+          <p className="text-xs text-muted-foreground">
+            Effective December 2026 • Deployed at https://lifeosly.vercel.app
+          </p>
         </div>
 
         <Card>
           <CardHeader>
-            <CardTitle>1. Private User Accounts vs. Interactive Demo Sandbox</CardTitle>
+            <CardTitle>1. Account Isolation &amp; Interactive Demo Sandbox</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 text-sm leading-relaxed text-muted-foreground">
             <p>
-              When you explore LifeOS via <strong>Launch Interactive Demo</strong>, you interact with an isolated,
-              cookie-scoped demonstration sandbox loaded with synthetic sample data (Aarav Sharma). Demo sessions
-              never read from or write to real Supabase user tables.
+              Visiting <strong>/demo</strong> or clicking <strong>Launch Interactive Demo</strong> runs in an
+              isolated, cookie-scoped sample sandbox. Demo actions never query or write to real Supabase user tables.
             </p>
             <p>
-              When you sign up for a personal account, your data is isolated by PostgreSQL Row-Level Security
-              (<code className="rounded bg-muted px-1 py-0.5 text-xs">auth.uid() = user_id</code>) so only your authenticated session can read or modify your records.
+              Registered user accounts store structured records in Supabase PostgreSQL protected by Row-Level
+              Security policies (<code className="rounded bg-muted px-1 py-0.5 text-xs">auth.uid() = user_id</code>),
+              coupled with server-side authorization checks on every API route.
             </p>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader>
-            <CardTitle>2. Uploaded Documents &amp; Smart Capture Staging</CardTitle>
+            <CardTitle>2. Deterministic Calculations vs. External AI Providers</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 text-sm leading-relaxed text-muted-foreground">
             <p>
-              Files uploaded to VaultOS are stored in a private storage bucket scoped under your user folder and accessed
-              solely through short-lived (120-second) signed URLs.
+              By default (<strong>Deterministic Fallback</strong>), all spending totals, monthly/yearly reports,
+              SGPA/CGPA calculations, Required ESA targets, attendance recovery math, and LifeAI tool queries execute
+              deterministically on our Next.js server without transmitting any user data to external AI vendors.
             </p>
             <p>
-              Text analyzed in Smart Capture is staged inside an approval queue first. No document record, financial transaction,
-              or calendar event is written to permanent modules unless you review and click <strong>Approve</strong>.
+              If you choose an external AI provider (OpenAI, Google Gemini, or Anthropic) in <strong>Settings</strong>{" "}
+              on a deployment with a configured server-side API key, your LifeAI prompt, verified summary figures, and
+              retrieved document/note text snippets (wrapped in untrusted-data delimiters) are sent to that provider solely
+              to generate the response. Raw binary files are never uploaded to AI providers.
             </p>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader>
-            <CardTitle>3. AI Processing &amp; Secrets Hygiene</CardTitle>
+            <CardTitle>3. OCR Processing &amp; Private Document Storage</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 text-sm leading-relaxed text-muted-foreground">
             <p>
-              LifeAI defaults to deterministic backend computations that run entirely on your LifeOS server without sending
-              prompts to third-party AI APIs. If you enable an optional external AI provider, API keys remain strictly on the
-              server and untrusted document excerpts are wrapped as passive data blocks.
+              Supported uploads (PDF, PNG, JPEG, WebP, TXT, CSV, MD up to 25 MB per file) undergo initial image text
+              recognition in your browser via <code className="rounded bg-muted px-1 py-0.5 text-xs">tesseract.js</code>.
+              For asynchronous background OCR jobs queued by VaultOS, the optional background worker downloads the
+              private object from Supabase Storage and runs <code className="rounded bg-muted px-1 py-0.5 text-xs">tesseract.js</code>.
             </p>
             <p>
-              LifeOS never asks for or stores bank login passwords, UPI PINs, or third-party credentials.
+              VaultOS files are stored in a private Supabase Storage bucket scoped under your user folder and accessed
+              via short-lived signed URLs that expire after <strong>120 seconds</strong>. Captures analyzed in Smart Capture
+              stay staged in the approval queue and are saved to VaultOS only if you approve them with archiving enabled.
             </p>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader>
-            <CardTitle>4. Data Export &amp; Permanent Account Deletion</CardTitle>
+            <CardTitle>4. Data Export, Retention &amp; Permanent Deletion</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 text-sm leading-relaxed text-muted-foreground">
             <p>
-              You can download a complete JSON archive of your workspace anytime from <strong>Settings → Export All Data</strong>,
-              or permanently delete your account, Vault files, and associated database rows via <strong>Delete Account Permanently</strong>.
+              <strong>Settings → Export All Data (JSON)</strong> exports all structured LifeOS database tables and
+              extracted OCR text across every module. Original binary file attachments stored in VaultOS are excluded
+              from the JSON export and should be downloaded individually from VaultOS before account deletion.
+            </p>
+            <p>
+              Clicking <strong>Delete Account Permanently</strong> deletes your queued background jobs, removes your
+              files from private Vault storage, deletes your Supabase Auth user (cascading database tables), and revokes
+              active authentication sessions.
             </p>
           </CardContent>
         </Card>

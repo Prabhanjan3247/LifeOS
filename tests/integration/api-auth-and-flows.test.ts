@@ -18,8 +18,11 @@ vi.mock("next/headers", () => ({
 
 import { GET as getDashboard } from "@/app/api/dashboard/route";
 import { GET as getFinance, POST as postFinance } from "@/app/api/finance/route";
+import { POST as postImport } from "@/app/api/finance/import/route";
+import { GET as getProfile } from "@/app/api/profile/route";
 import { POST as postCapture } from "@/app/api/capture/route";
 import { POST as postApproval } from "@/app/api/approvals/route";
+import { DELETE as exitDemo } from "@/app/api/auth/demo/route";
 import { POST as postAi } from "@/app/api/ai/route";
 import { DEMO_COOKIE_NAME } from "@/lib/auth/session";
 import { getDemoStore, resetDemoStore } from "@/lib/data/demo-store";
@@ -99,16 +102,63 @@ describe("API authorization, validation & cross-module integration", () => {
     // Now document IS persisted after approval!
     expect(getDemoStore().documents.length).toBe(initialDocCount + 1);
 
-    // Re-submitting the same approval is idempotent
-    const secondRes = await postApproval(
-      new Request("http://localhost/api/approvals", {
+    // Concurrent double-click approval test on remaining pending request prevents duplicates
+    const secondApprovalId = capJson.data.approvals[1].id;
+    const initialTxCount = getDemoStore().transactions.length;
+    const [race1, race2] = await Promise.all([
+      postApproval(
+        new Request("http://localhost/api/approvals", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: secondApprovalId, decision: "approve" }),
+        })
+      ),
+      postApproval(
+        new Request("http://localhost/api/approvals", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: secondApprovalId, decision: "approve" }),
+        })
+      ),
+    ]);
+    const [r1Json, r2Json] = await Promise.all([race1.json(), race2.json()]);
+    expect(r1Json.ok && r2Json.ok).toBe(true);
+    // Exactly one wins the claim, second reports alreadyProcessed, and only 1 transaction created
+    expect([Boolean(r1Json.data.alreadyProcessed), Boolean(r2Json.data.alreadyProcessed)].sort()).toEqual([false, true]);
+    expect(getDemoStore().transactions.length).toBe(initialTxCount + 1);
+  });
+
+  it("handles malformed CSVs, complete JSON export metadata, and auth session revocation on logout", async () => {
+    mockCookies.set(DEMO_COOKIE_NAME, "1");
+
+    const badCsvRes = await postImport(
+      new Request("http://localhost/api/finance/import", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: firstApprovalId, decision: "approve" }),
+        body: JSON.stringify({
+          csvText: "col_a,col_b\nnot_a_date,invalid_row",
+          account_id: "22222222-2222-4222-8222-000000000001",
+          currency: "INR",
+          commit: false,
+        }),
       })
     );
-    const secondJson = await secondRes.json();
-    expect(secondJson.data.alreadyProcessed).toBe(true);
+    expect(badCsvRes.status).toBe(400);
+    const badCsvJson = await badCsvRes.json();
+    expect(badCsvJson.error.code).toBe("MALFORMED_CSV");
+
+    const exportRes = await getProfile(new Request("http://localhost/api/profile?export=1"));
+    expect(exportRes.status).toBe(200);
+    const exported = JSON.parse(await exportRes.text());
+    expect(exported._exportMetadata.includesDatabaseRecords).toBe(true);
+    expect(exported._exportMetadata.includesBinaryAttachments).toBe(false);
+    expect(Array.isArray(exported.aiConversations)).toBe(true);
+    expect(Array.isArray(exported.transactions)).toBe(true);
+
+    // Exiting demo revokes cookie and subsequent protected route fails with 401
+    await exitDemo();
+    const afterLogout = await getDashboard();
+    expect(afterLogout.status).toBe(401);
   });
 
   it("handles historical date ranges in LifeAI and creates pending write proposals instead of mutating directly", async () => {

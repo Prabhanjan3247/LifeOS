@@ -42,7 +42,20 @@ export async function GET(req: Request) {
         entity_type: "profile",
         entity_id: ctx.userId,
       });
-      return new Response(JSON.stringify(bundle, null, 2), {
+      const exportPayload = {
+        _exportMetadata: {
+          exportedAt: new Date().toISOString(),
+          userId: ctx.userId,
+          isDemo: ctx.isDemo,
+          includesDatabaseRecords: true,
+          includesOcrExtractedText: true,
+          includesBinaryAttachments: false,
+          attachmentNote:
+            "Original binary files uploaded to VaultOS are stored separately in private object storage and are not bundled inside this JSON archive; download individual attachments from VaultOS before account deletion.",
+        },
+        ...bundle,
+      };
+      return new Response(JSON.stringify(exportPayload, null, 2), {
         status: 200,
         headers: {
           "Content-Type": "application/json",
@@ -108,15 +121,21 @@ export async function DELETE() {
     }
 
     const admin = createSupabaseAdminClient();
-    // Clean up user files in private vault storage first
-    const { data: files } = await admin.storage.from("vault").list(ctx.userId);
+    // 1. Delete queued/failed background jobs BEFORE deleting user so worker cannot recreate data
+    await admin.from("background_jobs").delete().eq("user_id", ctx.userId);
+
+    // 2. Clean up all user files in private vault storage
+    const { data: files } = await admin.storage.from("vault").list(ctx.userId, { limit: 1000 });
     if (files && files.length > 0) {
       await admin.storage
         .from("vault")
         .remove(files.map((f) => `${ctx.userId}/${f.name}`));
     }
+
+    // 3. Delete Supabase Auth user (cascades profiles & all RLS tenant tables) and clear active sessions
     const { error } = await admin.auth.admin.deleteUser(ctx.userId);
     if (error) throw error;
+    await ctx.supabase.auth.signOut({ scope: "global" }).catch(() => undefined);
 
     return ok({ deleted: true });
   } catch (err) {

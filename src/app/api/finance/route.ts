@@ -14,7 +14,7 @@ import {
   filterTransactions,
   isFutureDatedTransaction,
 } from "@/lib/domain/finance";
-import { getCurrentMonthKey } from "@/lib/utils";
+import { getCurrentMonthKey, parseUserDateTimeToUtcIso } from "@/lib/utils";
 import type {
   Budget,
   Category,
@@ -145,7 +145,8 @@ export async function GET(req: Request) {
     const ctx = await requireAuthContext("finance:get");
     const url = new URL(req.url);
     const profile = await getProfile(ctx);
-    const monthKey = url.searchParams.get("month") || getCurrentMonthKey(new Date(), profile.timezone);
+    const tz = profile.timezone || "Asia/Kolkata";
+    const monthKey = url.searchParams.get("month") || getCurrentMonthKey(new Date(), tz);
     const startDate = url.searchParams.get("startDate");
     const endDate = url.searchParams.get("endDate");
     const scope = url.searchParams.get("scope") || "month"; // "month" | "all" | "range"
@@ -162,24 +163,26 @@ export async function GET(req: Request) {
         listTable<Subscription>(ctx, "subscriptions", (s) => s.subscriptions),
       ]);
 
-    const summary = computeMonthlySummary(transactions, budgets, monthKey);
+    const summary = computeMonthlySummary(transactions, budgets, monthKey, new Date(), tz);
     const categoryBreakdown = computeCategoryBreakdown(
       transactions,
       categories,
       budgets,
-      monthKey
+      monthKey,
+      new Date(),
+      tz
     );
-    const dailySeries = computeDailySpendingSeries(transactions, monthKey);
-    const merchantBreakdown = computeMerchantBreakdown(transactions, monthKey);
-    const forecast = computeSpendingForecast(transactions, monthKey);
-    const yearlyReport = computeYearlyReport(transactions, monthKey.slice(0, 4));
+    const dailySeries = computeDailySpendingSeries(transactions, monthKey, new Date(), tz);
+    const merchantBreakdown = computeMerchantBreakdown(transactions, monthKey, new Date(), tz);
+    const forecast = computeSpendingForecast(transactions, monthKey, new Date(), tz);
+    const yearlyReport = computeYearlyReport(transactions, monthKey.slice(0, 4), new Date(), tz);
 
     const scopedTransactions =
       scope === "all"
         ? transactions
         : scope === "range"
-          ? filterTransactions(transactions, { startDate, endDate })
-          : filterTransactions(transactions, { monthKey });
+          ? filterTransactions(transactions, { startDate, endDate }, tz)
+          : filterTransactions(transactions, { monthKey }, tz);
 
     const availableBalanceMinor = accounts.reduce((acc, a) => acc + a.balance_minor, 0);
     const projectedBalanceMinor =
@@ -301,8 +304,11 @@ export async function POST(req: Request) {
         throw new ApiError(400, "INVALID_TRANSFER", "Transfers require a distinct destination account.");
       }
 
-      const existing = await listTable<Transaction>(ctx, "transactions", (s) => s.transactions);
-      const occurredAt = body.occurred_at ? new Date(body.occurred_at).toISOString() : new Date().toISOString();
+      const [profile, existing] = await Promise.all([
+        getProfile(ctx),
+        listTable<Transaction>(ctx, "transactions", (s) => s.transactions),
+      ]);
+      const occurredAt = parseUserDateTimeToUtcIso(body.occurred_at, profile.timezone || "Asia/Kolkata");
       const duplicateMatch = !body.force_create
         ? detectDuplicateTransaction(
             {

@@ -46,27 +46,51 @@ export function SmartCaptureModal({
   const [mimeType, setMimeType] = React.useState("text/plain");
   const [ocrProgress, setOcrProgress] = React.useState<string | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
+  const [archiveDoc, setArchiveDoc] = React.useState(true);
+  const [busyIds, setBusyIds] = React.useState<Record<string, boolean>>({});
   const [result, setResult] = React.useState<CaptureResponseData | null>(null);
   const [edits, setEdits] = React.useState<Record<string, { title?: string; merchant?: string; amountMajor?: string; occurredAt?: string }>>({});
 
   async function handleFileSelect(file: File) {
+    const allowedExt = /\.(png|jpg|jpeg|webp|txt|csv|md|pdf)$/i;
+    if (!allowedExt.test(file.name)) {
+      toast.error("Unsupported file type. Allowed: PNG, JPEG, WebP, TXT, CSV, MD, or PDF (max 25 MB).");
+      return;
+    }
+    if (file.size === 0) {
+      toast.error("Selected file is empty or corrupt (0 bytes).");
+      return;
+    }
+    if (file.size > 25 * 1024 * 1024) {
+      toast.error("File exceeds the 25 MB limit.");
+      return;
+    }
+
     setFileName(file.name);
     setMimeType(file.type || "text/plain");
     if (file.type.startsWith("image/")) {
-      setOcrProgress("Running local OCR on image...");
+      setOcrProgress("Running browser-local Tesseract OCR on image...");
       try {
         const Tesseract = await import("tesseract.js");
         const ocr = await Tesseract.recognize(file, "eng");
         const extracted = ocr.data.text?.trim() || "";
-        setText(extracted || `[Image uploaded: ${file.name}]`);
-        toast.success("OCR extraction complete. Review text before analyzing.");
+        if (!extracted) {
+          toast.warning("No readable text detected in image; please enter details manually.");
+        } else {
+          toast.success("OCR extraction complete. Review text before staging.");
+        }
+        setText(extracted || `[Image attached: ${file.name}]`);
       } catch {
-        toast.error("OCR failed on image; you can paste details manually.");
+        toast.error("OCR failed on image (corrupt image or unsupported encoding); enter details manually.");
       } finally {
         setOcrProgress(null);
       }
-    } else if (file.type.startsWith("text/") || file.name.endsWith(".csv") || file.name.endsWith(".md")) {
+    } else if (file.type.startsWith("text/") || /\.(txt|csv|md)$/i.test(file.name)) {
       const content = await file.text();
+      if (content.includes("\u0000")) {
+        toast.error("File appears corrupted or binary. Please select a valid text/image file.");
+        return;
+      }
       setText(content.slice(0, 30000));
     } else {
       setText(`Uploaded document: ${file.name} (${Math.round(file.size / 1024)} KB)`);
@@ -115,54 +139,64 @@ export function SmartCaptureModal({
   }
 
   async function handleDecision(id: string, decision: "approve" | "reject" | "discard") {
-    const edited = edits[id];
-    const editedPayload: Record<string, unknown> = {};
-    if (decision === "approve" && edited) {
-      if (edited.title) editedPayload.title = edited.title;
-      if (edited.merchant) editedPayload.merchant = edited.merchant;
-      if (edited.amountMajor) {
-        try {
-          editedPayload.amount_minor = parseToMinorUnits(edited.amountMajor, "INR");
-        } catch {
-          toast.error("Please enter a valid monetary amount.");
-          return;
+    if (busyIds[id]) return;
+    setBusyIds((prev) => ({ ...prev, [id]: true }));
+    try {
+      const edited = edits[id];
+      const editedPayload: Record<string, unknown> = {
+        save_source_document: archiveDoc,
+      };
+      if (decision === "approve" && edited) {
+        if (edited.title) editedPayload.title = edited.title;
+        if (edited.merchant) editedPayload.merchant = edited.merchant;
+        if (edited.amountMajor) {
+          try {
+            editedPayload.amount_minor = parseToMinorUnits(edited.amountMajor, "INR");
+          } catch {
+            toast.error("Please enter a valid monetary amount.");
+            return;
+          }
+        }
+        if (edited.occurredAt) {
+          editedPayload.occurred_at = edited.occurredAt;
         }
       }
-      if (edited.occurredAt) {
-        editedPayload.occurred_at = new Date(edited.occurredAt).toISOString();
+
+      const res = await fetch("/api/approvals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, decision, editedPayload }),
+      });
+      const json = await res.json();
+      if (!json.ok) {
+        toast.error(json.error?.message || "Action failed");
+        return;
       }
-    }
 
-    const res = await fetch("/api/approvals", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, decision, editedPayload }),
-    });
-    const json = await res.json();
-    if (!json.ok) {
-      toast.error(json.error?.message || "Action failed");
-      return;
+      if (decision === "discard") {
+        setResult((prev) =>
+          prev ? { ...prev, approvals: prev.approvals.filter((a) => a.id !== id) } : null
+        );
+        toast.success("Staged capture discarded — nothing saved.");
+      } else if (json.data.alreadyProcessed) {
+        toast.info("Already processed.");
+      } else {
+        setResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                approvals: prev.approvals.map((a) =>
+                  a.id === id ? { ...a, status: json.data.approval.status } : a
+                ),
+              }
+            : null
+        );
+        toast.success(decision === "approve" ? "Approved & saved!" : "Suggestion declined.");
+      }
+      onCompleted?.();
+    } finally {
+      setBusyIds((prev) => ({ ...prev, [id]: false }));
     }
-
-    if (decision === "discard") {
-      setResult((prev) =>
-        prev ? { ...prev, approvals: prev.approvals.filter((a) => a.id !== id) } : null
-      );
-      toast.success("Staged capture discarded — nothing saved.");
-    } else {
-      setResult((prev) =>
-        prev
-          ? {
-              ...prev,
-              approvals: prev.approvals.map((a) =>
-                a.id === id ? { ...a, status: json.data.approval.status } : a
-              ),
-            }
-          : null
-      );
-      toast.success(decision === "approve" ? "Approved & saved!" : "Suggestion declined.");
-    }
-    onCompleted?.();
   }
 
   return (
@@ -281,15 +315,43 @@ export function SmartCaptureModal({
             )}
 
             <div className="space-y-2">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Editable Action Preview ({result.approvals.length})
-              </h4>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Editable Action Preview ({result.approvals.length} linked action(s))
+                </h4>
+                <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={archiveDoc}
+                    onChange={(e) => setArchiveDoc(e.target.checked)}
+                  />
+                  Archive original in VaultOS on approval
+                </label>
+              </div>
+              {result.analysis.detectedType === "travel_ticket" && (
+                <p className="text-[11px] text-muted-foreground rounded-md bg-muted/40 px-2.5 py-1.5">
+                  One uploaded ticket creates up to 3 linked actions (TimeOS flight event, FinanceOS travel expense, TimeOS checklist) and an optional archived VaultOS document.
+                </p>
+              )}
               {result.approvals.map((app) => {
                 const edit = edits[app.id] || {};
+                const moduleLabel =
+                  app.action_type === "create_transaction" || app.action_type === "create_subscription"
+                    ? "FinanceOS"
+                    : app.action_type === "create_calendar_event" || app.action_type === "create_task"
+                      ? "TimeOS"
+                      : app.action_type === "create_job_application"
+                        ? "CareerOS"
+                        : "VaultOS";
                 return (
                   <div key={app.id} className="space-y-2 rounded-lg border border-border p-3">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-medium">{app.title}</span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="outline" className="text-[10px]">
+                          {moduleLabel}
+                        </Badge>
+                        <span className="text-sm font-medium">{app.title}</span>
+                      </div>
                       <Badge
                         variant={
                           app.status === "executed"
@@ -364,6 +426,7 @@ export function SmartCaptureModal({
                           <Button
                             size="sm"
                             variant="ghost"
+                            disabled={Boolean(busyIds[app.id])}
                             onClick={() => void handleDecision(app.id, "discard")}
                           >
                             <Trash2 className="h-3.5 w-3.5" /> Discard
@@ -371,12 +434,14 @@ export function SmartCaptureModal({
                           <Button
                             size="sm"
                             variant="outline"
+                            disabled={Boolean(busyIds[app.id])}
                             onClick={() => void handleDecision(app.id, "reject")}
                           >
                             <XCircle className="h-3.5 w-3.5" /> Reject
                           </Button>
                           <Button
                             size="sm"
+                            disabled={Boolean(busyIds[app.id])}
                             onClick={() => void handleDecision(app.id, "approve")}
                           >
                             <CheckCircle2 className="h-3.5 w-3.5" /> Approve &amp; Save

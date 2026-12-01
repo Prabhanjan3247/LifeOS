@@ -44,6 +44,7 @@ import {
   formatDateTimeInTz,
   getCurrentMonthKey,
   parseToMinorUnits,
+  parseUserDateTimeToUtcIso,
   toDateTimeLocalInput,
 } from "@/lib/utils";
 import type {
@@ -134,6 +135,7 @@ function FinanceContent() {
 
   // Modals
   const [txModalOpen, setTxModalOpen] = React.useState(false);
+  const [savingTx, setSavingTx] = React.useState(false);
   const [editingTx, setEditingTx] = React.useState<Transaction | null>(null);
   const [csvModalOpen, setCsvModalOpen] = React.useState(false);
   const [accountModalOpen, setAccountModalOpen] = React.useState(false);
@@ -241,10 +243,15 @@ function FinanceContent() {
 
   async function handleSaveTransaction(e: React.FormEvent) {
     e.preventDefault();
-    if (!data) return;
+    if (!data || savingTx) return;
+    setSavingTx(true);
     try {
       const amountMinor = parseToMinorUnits(txAmount, data.currency);
-      const occurredIso = txDateTime ? new Date(txDateTime).toISOString() : new Date().toISOString();
+      if (amountMinor <= 0) {
+        toast.error("Amount must be greater than zero.");
+        return;
+      }
+      const occurredIso = parseUserDateTimeToUtcIso(txDateTime, data.timezone || "Asia/Kolkata");
 
       if (editingTx) {
         const res = await fetch(`/api/finance/transactions/${editingTx.id}`, {
@@ -306,6 +313,8 @@ function FinanceContent() {
       void loadFinance();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Invalid amount");
+    } finally {
+      setSavingTx(false);
     }
   }
 
@@ -559,13 +568,17 @@ function FinanceContent() {
   const catMap = new Map(data.categories.map((c) => [c.id, c]));
   const accMap = new Map(data.accounts.map((a) => [a.id, a]));
 
-  const filteredTx = filterTransactions(data.transactions, {
-    monthKey: ledgerScope === "month" ? monthKey : null,
-    startDate: ledgerScope === "range" ? rangeStart || null : null,
-    endDate: ledgerScope === "range" ? rangeEnd || null : null,
-    type: typeFilter,
-    search,
-  });
+  const filteredTx = filterTransactions(
+    data.transactions,
+    {
+      monthKey: ledgerScope === "month" ? monthKey : null,
+      startDate: ledgerScope === "range" ? rangeStart || null : null,
+      endDate: ledgerScope === "range" ? rangeEnd || null : null,
+      type: typeFilter,
+      search,
+    },
+    timezone
+  );
 
   const overBudgetItems = data.categoryBreakdown.filter((c) => c.isOverBudget || c.isNearLimit);
   const dailyChartData = data.dailySeries.map((d) => ({
@@ -1396,7 +1409,9 @@ function FinanceContent() {
               <Button type="button" variant="outline" onClick={() => setTxModalOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit">{editingTx ? "Update Transaction" : "Save Transaction"}</Button>
+              <Button type="submit" disabled={savingTx}>
+                {savingTx ? "Saving..." : editingTx ? "Update Transaction" : "Save Transaction"}
+              </Button>
             </div>
           </form>
         </DialogContent>

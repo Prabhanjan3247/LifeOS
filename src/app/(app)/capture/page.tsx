@@ -18,6 +18,7 @@ export default function CapturePage() {
   const [modalOpen, setModalOpen] = React.useState(false);
   const [merchantEdits, setMerchantEdits] = React.useState<Record<string, string>>({});
   const [amountEdits, setAmountEdits] = React.useState<Record<string, string>>({});
+  const [busyIds, setBusyIds] = React.useState<Record<string, boolean>>({});
 
   const loadApprovals = React.useCallback(async () => {
     try {
@@ -47,36 +48,44 @@ export default function CapturePage() {
   }, [loadApprovals]);
 
   async function handleDecision(id: string, decision: "approve" | "reject" | "discard") {
-    const editedPayload: Record<string, unknown> = {};
-    if (decision === "approve") {
-      if (merchantEdits[id]) editedPayload.merchant = merchantEdits[id];
-      if (amountEdits[id]) {
-        try {
-          editedPayload.amount_minor = parseToMinorUnits(amountEdits[id], "INR");
-        } catch {
-          toast.error("Invalid amount.");
-          return;
+    if (busyIds[id]) return;
+    setBusyIds((prev) => ({ ...prev, [id]: true }));
+    try {
+      const editedPayload: Record<string, unknown> = {};
+      if (decision === "approve") {
+        if (merchantEdits[id]) editedPayload.merchant = merchantEdits[id];
+        if (amountEdits[id]) {
+          try {
+            editedPayload.amount_minor = parseToMinorUnits(amountEdits[id], "INR");
+          } catch {
+            toast.error("Invalid amount.");
+            return;
+          }
         }
       }
+      const res = await fetch("/api/approvals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, decision, editedPayload }),
+      });
+      const json = await res.json();
+      if (!json.ok) {
+        toast.error(json.error?.message || "Failed to process approval");
+        return;
+      }
+      toast.success(
+        json.data.alreadyProcessed
+          ? "Already processed."
+          : decision === "approve"
+            ? "Approved & committed with cross-module link!"
+            : decision === "discard"
+              ? "Discarded staged capture."
+              : "Declined."
+      );
+      void loadApprovals();
+    } finally {
+      setBusyIds((prev) => ({ ...prev, [id]: false }));
     }
-    const res = await fetch("/api/approvals", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, decision, editedPayload }),
-    });
-    const json = await res.json();
-    if (!json.ok) {
-      toast.error(json.error?.message || "Failed to process approval");
-      return;
-    }
-    toast.success(
-      decision === "approve"
-        ? "Approved & committed with cross-module link!"
-        : decision === "discard"
-          ? "Discarded staged capture."
-          : "Declined."
-    );
-    void loadApprovals();
   }
 
   if (loading) return <Skeleton className="h-72" />;
@@ -143,6 +152,7 @@ export default function CapturePage() {
                       <Button
                         size="sm"
                         variant="ghost"
+                        disabled={Boolean(busyIds[app.id])}
                         onClick={() => void handleDecision(app.id, "discard")}
                       >
                         <Trash2 className="h-3.5 w-3.5" /> Discard
@@ -150,11 +160,16 @@ export default function CapturePage() {
                       <Button
                         size="sm"
                         variant="outline"
+                        disabled={Boolean(busyIds[app.id])}
                         onClick={() => void handleDecision(app.id, "reject")}
                       >
                         <XCircle className="h-3.5 w-3.5" /> Reject
                       </Button>
-                      <Button size="sm" onClick={() => void handleDecision(app.id, "approve")}>
+                      <Button
+                        size="sm"
+                        disabled={Boolean(busyIds[app.id])}
+                        onClick={() => void handleDecision(app.id, "approve")}
+                      >
                         <CheckCircle2 className="h-3.5 w-3.5" /> Approve &amp; Execute
                       </Button>
                     </div>

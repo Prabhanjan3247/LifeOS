@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { handleApiError, ok } from "@/lib/api/http";
+import { ApiError, handleApiError, ok } from "@/lib/api/http";
 import { requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore } from "@/lib/data/demo-store";
-import { listTable, recordAuditLog } from "@/lib/data/repository";
+import { getProfile, listTable, recordAuditLog } from "@/lib/data/repository";
 import { detectDuplicateTransaction, parseCsvTransactions } from "@/lib/domain/finance";
 import type { Transaction } from "@/types/lifeos";
 
@@ -17,8 +17,23 @@ export async function POST(req: Request) {
   try {
     const ctx = await requireAuthContext("finance:import");
     const body = CsvImportSchema.parse(await req.json());
-    const parsed = parseCsvTransactions(body.csvText, body.currency);
-    const existing = await listTable<Transaction>(ctx, "transactions", (s) => s.transactions);
+    const [profile, existing] = await Promise.all([
+      getProfile(ctx),
+      listTable<Transaction>(ctx, "transactions", (s) => s.transactions),
+    ]);
+    let parsed;
+    try {
+      parsed = parseCsvTransactions(body.csvText, body.currency, profile.timezone || "Asia/Kolkata");
+    } catch (err) {
+      throw new ApiError(400, "MALFORMED_CSV", err instanceof Error ? err.message : "Invalid CSV format.");
+    }
+    if (parsed.length === 0) {
+      throw new ApiError(
+        400,
+        "MALFORMED_CSV",
+        "No valid transactions found in CSV. Ensure Date and Amount (or Debit/Credit) headers are present."
+      );
+    }
 
     const rowsWithStatus = parsed.map((row) => {
       const dup = detectDuplicateTransaction(row, existing);

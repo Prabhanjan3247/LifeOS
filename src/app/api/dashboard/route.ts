@@ -56,8 +56,8 @@ export async function GET() {
     const tz = bundle.profile.timezone || "Asia/Kolkata";
     const monthKey = getCurrentMonthKey(new Date(), tz);
 
-    const financeSummary = computeMonthlySummary(bundle.transactions, bundle.budgets, monthKey);
-    const dailySeries = computeDailySpendingSeries(bundle.transactions, monthKey);
+    const financeSummary = computeMonthlySummary(bundle.transactions, bundle.budgets, monthKey, new Date(), tz);
+    const dailySeries = computeDailySpendingSeries(bundle.transactions, monthKey, new Date(), tz);
     const sgpa = computeSemesterSgpa(bundle.courses, bundle.assessments, bundle.gradingScheme);
     const cgpaSummary = computeActualAndProjectedCgpa(
       bundle.semesters,

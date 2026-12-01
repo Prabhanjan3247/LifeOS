@@ -686,7 +686,9 @@ function AcademicsContent() {
                           ) : (
                             <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
                               <CheckCircle2 className="h-3.5 w-3.5" />
-                              Safe to skip up to {att.safeToSkipClasses} class(es).
+                              {att.safeToSkipClasses > 0
+                                ? `Safe to skip up to ${att.safeToSkipClasses} class(es).`
+                                : `No additional classes required (at ${att.minRequiredPct}% threshold).`}
                             </div>
                           )
                         )}
@@ -748,7 +750,7 @@ function AcademicsContent() {
                             <div className="flex items-center gap-1.5">
                               <span className="font-medium">{a.title}</span>
                               <span className="text-muted-foreground">
-                                ({a.scaling_group ? "Grouped ESA+Lab 50%" : `${a.weight_pct}%`})
+                                ({a.scaling_group ? "Grouped (ESA + Lab) 50%" : `${a.weight_pct}%`})
                               </span>
                               <button
                                 type="button"
@@ -818,11 +820,11 @@ function AcademicsContent() {
                           <div key={t.targetGrade} className="rounded border border-border bg-card px-2 py-1">
                             <span className="font-semibold">{t.targetGrade} ({t.targetMinPct}%):</span>{" "}
                             {t.alreadyAchieved ? (
-                              <span className="text-emerald-600 dark:text-emerald-400">Already achieved</span>
+                              <span className="text-emerald-600 dark:text-emerald-400">Target secured</span>
                             ) : t.achievable ? (
                               <span>{t.requiredEsaMarks}/{t.maxEsaMarks}</span>
                             ) : (
-                              <span className="text-rose-600 dark:text-rose-400">Unreachable</span>
+                              <span className="text-rose-600 dark:text-rose-400">Not achievable</span>
                             )}
                           </div>
                         ))}

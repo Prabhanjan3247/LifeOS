@@ -69,6 +69,19 @@ function VaultContent() {
   }, [loadDocs]);
 
   async function handleFileUpload(file: File) {
+    const allowedExt = /\.(pdf|png|jpg|jpeg|webp|txt|csv|md)$/i;
+    if (!allowedExt.test(file.name)) {
+      toast.error("Unsupported file format. Supported: PDF, PNG, JPEG, WebP, TXT, CSV, MD.");
+      return;
+    }
+    if (file.size === 0) {
+      toast.error("Cannot upload empty or corrupt file (0 bytes).");
+      return;
+    }
+    if (file.size > 25 * 1024 * 1024) {
+      toast.error("File exceeds the 25 MB upload limit.");
+      return;
+    }
     setUploading(true);
     try {
       let extractedText = "";

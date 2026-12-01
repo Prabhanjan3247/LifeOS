@@ -2,7 +2,8 @@ import { z } from "zod";
 import { ApiError, handleApiError, ok } from "@/lib/api/http";
 import { requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore } from "@/lib/data/demo-store";
-import { recordAuditLog } from "@/lib/data/repository";
+import { getProfile, recordAuditLog } from "@/lib/data/repository";
+import { parseUserDateTimeToUtcIso } from "@/lib/utils";
 
 const PatchTransactionSchema = z.object({
   status: z.enum(["cleared", "pending", "flagged_duplicate"]).optional(),
@@ -27,8 +28,9 @@ export async function PATCH(
     const { id } = await context.params;
     const body = PatchTransactionSchema.parse(await req.json());
 
+    const profile = body.occurred_at ? await getProfile(ctx) : null;
     const normalizedOccurred = body.occurred_at
-      ? new Date(body.occurred_at).toISOString()
+      ? parseUserDateTimeToUtcIso(body.occurred_at, profile?.timezone || "Asia/Kolkata")
       : undefined;
 
     if (ctx.isDemo || !ctx.supabase) {

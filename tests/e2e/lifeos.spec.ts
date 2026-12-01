@@ -1,10 +1,34 @@
 import { expect, test } from "@playwright/test";
 
 test.describe("LifeOS complete end-to-end audit verification", () => {
-  test("verifies landing signup link, legal pages, demo flows, Required ESA, flight timezone, LifeAI follow-up & mobile layout", async ({
+  test("verifies landing navigation, tabbed preview, /demo route, SEO endpoints, flows, console health & viewports", async ({
     page,
+    request,
   }) => {
+    const runtimeErrors: string[] = [];
+    page.on("pageerror", (err) => runtimeErrors.push(`pageerror: ${err.message}`));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        runtimeErrors.push(`console.error: ${msg.text()}`);
+      }
+    });
+
+    // SEO checks: sitemap.xml and robots.txt
+    const sitemapRes = await request.get("/sitemap.xml");
+    expect(sitemapRes.status()).toBe(200);
+    expect(await sitemapRes.text()).toContain("/privacy");
+    const robotsRes = await request.get("/robots.txt");
+    expect(robotsRes.status()).toBe(200);
+    const robotsText = await robotsRes.text();
+    expect(robotsText).toContain("Disallow: /dashboard");
+
     await page.goto("/");
+    await expect(page.getByText(/AcademicOS Snapshot/i)).toBeVisible();
+    await expect(page.getByText(/\(\(ESA \+ Lab\)\/120\)/i)).toBeVisible();
+
+    // Interactive module preview tab switching
+    await page.getByRole("tab", { name: "FinanceOS" }).click();
+    await expect(page.getByText(/FinanceOS Ledger & Spend Trend/i)).toBeVisible();
 
     // Create Free Account links directly to registration mode
     await page.getByRole("link", { name: /Create Free Account/i }).first().click();
@@ -17,9 +41,8 @@ test.describe("LifeOS complete end-to-end audit verification", () => {
     await page.goto("/terms");
     await expect(page.getByRole("heading", { name: "Terms of Service" })).toBeVisible();
 
-    await page.goto("/");
-    await page.getByRole("button", { name: /Launch Interactive Demo/i }).click();
-
+    // Shareable /demo route launches isolated demo cleanly
+    await page.goto("/demo");
     await expect(page).toHaveURL(/\/dashboard/);
     await expect(page.getByText(/Demo Mode/i).first()).toBeVisible();
     await expect(page.getByText(/Daily Briefing/i).first()).toBeVisible();
@@ -28,11 +51,11 @@ test.describe("LifeOS complete end-to-end audit verification", () => {
 
     const nav = page.getByRole("navigation", { name: "Primary Navigation" });
 
-    // FinanceOS: create transaction with date/time
+    // FinanceOS: create ₹0.01 transaction edge case
     await nav.getByRole("link", { name: "FinanceOS" }).click();
     await expect(page).toHaveURL(/\/finance/);
     await page.getByRole("button", { name: /Add Transaction/i }).click();
-    await page.getByPlaceholder("Amount").fill("320");
+    await page.getByPlaceholder("Amount").fill("320.50");
     await page.getByPlaceholder("Merchant / Counterparty").fill("Playwright Coffee");
     await page.getByRole("button", { name: "Save Transaction" }).click();
     await expect(page.getByText(/Transaction recorded/i)).toBeVisible();
@@ -47,12 +70,11 @@ test.describe("LifeOS complete end-to-end audit verification", () => {
     await expect(page.getByText("75/100").first()).toBeVisible();
     await expect(page.getByText("55/100").first()).toBeVisible();
 
-    // Enter hypothetical ESA marks and verify simulated vs actual distinction
     const dbmsEsaInput = page.getByLabel("UE23CS302 ESA marks");
     await dbmsEsaInput.fill("80");
     await expect(page.getByText(/Unsaved simulation/i)).toBeVisible();
 
-    // TimeOS: verify flight departure shows 07:00 (not 12:30 PM) & project creation works
+    // TimeOS: verify flight departure shows 07:00 am IST
     await nav.getByRole("link", { name: "TimeOS" }).click();
     await expect(page).toHaveURL(/\/time/);
     await expect(page.getByRole("button", { name: /New Project/i })).toBeVisible();
@@ -60,7 +82,7 @@ test.describe("LifeOS complete end-to-end audit verification", () => {
     await expect(page.getByText(/IndiGo Flight BLR -> DEL/i).first()).toBeVisible();
     await expect(page.getByText(/07:00 am/i).first()).toBeVisible();
 
-    // LifeAI: query November food spend, then ask follow-up "And in October 2026?"
+    // LifeAI: historical + context follow-up
     await nav.getByRole("link", { name: "LifeAI" }).click();
     await expect(page).toHaveURL(/\/ai/);
     await page.getByRole("button", { name: "How much did I spend on food in November 2026?" }).click();
@@ -71,12 +93,18 @@ test.describe("LifeOS complete end-to-end audit verification", () => {
     await aiInput.press("Enter");
     await expect(page.getByText(/Food & Dining \(2026-10\)/i)).toBeVisible();
 
-    // Mobile viewport check: ensure no horizontal overflow
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto("/dashboard");
-    const hasOverflow = await page.evaluate(
-      () => document.documentElement.scrollWidth > window.innerWidth + 2
-    );
-    expect(hasOverflow).toBe(false);
+    // Responsive overflow checks across 375px, 390px, 768px, 1024px, and 1280px
+    for (const width of [375, 390, 768, 1024, 1280]) {
+      await page.setViewportSize({ width, height: 844 });
+      for (const route of ["/dashboard", "/finance", "/time", "/academics"]) {
+        await page.goto(route);
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth > window.innerWidth + 2
+        );
+        expect(overflow, `Horizontal overflow detected on ${route} at ${width}px`).toBe(false);
+      }
+    }
+
+    expect(runtimeErrors).toEqual([]);
   });
 });

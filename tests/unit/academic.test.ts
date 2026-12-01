@@ -205,5 +205,30 @@ describe("AcademicOS PES University Standard & 5-Credit Lab Grading", () => {
     expect(stats.isShortage).toBe(true);
     expect(stats.percentage).toBe(68.42);
     expect(stats.classesNeededToRecover).toBe(5);
+
+    // Exact 75% threshold (15/20 = 75.00%) -> No additional classes required
+    const exactRecords: AttendanceRecord[] = [
+      ...Array.from({ length: 15 }, (_, i) => ({
+        id: `ep${i}`,
+        user_id: "u1",
+        course_id: "c-std",
+        session_date: "2026-11-01",
+        status: "present" as const,
+        topic: "",
+      })),
+      ...Array.from({ length: 5 }, (_, i) => ({
+        id: `ea${i}`,
+        user_id: "u1",
+        course_id: "c-std",
+        session_date: "2026-11-02",
+        status: "absent" as const,
+        topic: "",
+      })),
+    ];
+    const exactStats = computeAttendanceStats(exactRecords, 75);
+    expect(exactStats.percentage).toBe(75);
+    expect(exactStats.isShortage).toBe(false);
+    expect(exactStats.classesNeededToRecover).toBe(0);
+    expect(exactStats.safeToSkipClasses).toBe(0);
   });
 });

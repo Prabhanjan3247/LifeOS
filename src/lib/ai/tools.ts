@@ -353,12 +353,12 @@ export function runDeterministicLifeAiQuery(
   if (useFinance) {
     if (isComparison && activeMonths.length >= 2) {
       const [mA, mB] = activeMonths;
-      const sumA = computeMonthlySummary(snapshot.transactions, snapshot.budgets, mA);
-      const sumB = computeMonthlySummary(snapshot.transactions, snapshot.budgets, mB);
+      const sumA = computeMonthlySummary(snapshot.transactions, snapshot.budgets, mA, new Date(), tz);
+      const sumB = computeMonthlySummary(snapshot.transactions, snapshot.budgets, mB, new Date(), tz);
 
       if (activeCategory) {
-        const catsA = computeCategoryBreakdown(snapshot.transactions, snapshot.categories, snapshot.budgets, mA);
-        const catsB = computeCategoryBreakdown(snapshot.transactions, snapshot.categories, snapshot.budgets, mB);
+        const catsA = computeCategoryBreakdown(snapshot.transactions, snapshot.categories, snapshot.budgets, mA, new Date(), tz);
+        const catsB = computeCategoryBreakdown(snapshot.transactions, snapshot.categories, snapshot.budgets, mB, new Date(), tz);
         const valA = catsA.find((c) => c.name.toLowerCase().includes(activeCategory.matchWord))?.spentMinor ?? 0;
         const valB = catsB.find((c) => c.name.toLowerCase().includes(activeCategory.matchWord))?.spentMinor ?? 0;
         const delta = valA - valB;
@@ -388,12 +388,14 @@ export function runDeterministicLifeAiQuery(
         `Compared cleared, non-duplicate minor-unit totals between ${mA} and ${mB}.`
       );
     } else {
-      const summary = computeMonthlySummary(snapshot.transactions, snapshot.budgets, primaryMonthKey);
+      const summary = computeMonthlySummary(snapshot.transactions, snapshot.budgets, primaryMonthKey, new Date(), tz);
       const categories = computeCategoryBreakdown(
         snapshot.transactions,
         snapshot.categories,
         snapshot.budgets,
-        primaryMonthKey
+        primaryMonthKey,
+        new Date(),
+        tz
       );
 
       toolsUsed.push({
@@ -422,11 +424,15 @@ export function runDeterministicLifeAiQuery(
         );
         const spent = matchedCat?.spentMinor ?? 0;
         const txCount = catDef
-          ? filterTransactions(snapshot.transactions, {
-              monthKey: primaryMonthKey,
-              categoryId: catDef.id,
-              type: "expense",
-            }).length
+          ? filterTransactions(
+              snapshot.transactions,
+              {
+                monthKey: primaryMonthKey,
+                categoryId: catDef.id,
+                type: "expense",
+              },
+              tz
+            ).length
           : 0;
         const budgetNote = matchedCat?.budgetLimitMinor
           ? ` out of your ${formatCurrencyMinor(matchedCat.budgetLimitMinor, currency, locale)} budget (${matchedCat.utilizationPct}% used)`

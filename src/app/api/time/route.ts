@@ -119,6 +119,8 @@ export async function GET() {
     );
 
     return ok({
+      userId: ctx.userId,
+      isDemo: ctx.isDemo,
       timezone: profile.timezone,
       locale: profile.locale,
       projects,

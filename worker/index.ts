@@ -43,6 +43,14 @@ async function processJob(
   supabase: ReturnType<typeof getAdminClient>,
   job: BackgroundJobRow
 ) {
+  // Verify user account still exists before executing any job (guards against deleted-account recreation)
+  const { data: profileRow } = await supabase
+    .from("profiles")
+    .select("id")
+    .eq("id", job.user_id)
+    .maybeSingle();
+  if (!profileRow) return;
+
   if (job.job_type === "ocr_document") {
     const docId = String(job.payload.document_id || "");
     const { data: doc } = await supabase

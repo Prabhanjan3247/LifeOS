@@ -35,14 +35,13 @@ import {
 } from "@/lib/utils";
 import type { CalendarEvent, FocusSession, Project, TaskItem } from "@/types/lifeos";
 
-const TIMER_STORAGE_KEY = "lifeos_pomodoro_state_v1";
-
 function TimeContent() {
   const searchParams = useSearchParams();
   const initialTab = (searchParams.get("tab") as "kanban" | "calendar" | "focus") || "kanban";
   const highlightedTaskId = searchParams.get("taskId");
   const highlightedEventId = searchParams.get("eventId");
 
+  const [timerStorageKey, setTimerStorageKey] = React.useState("lifeos_pomodoro_state_default");
   const [timezone, setTimezone] = React.useState("Asia/Kolkata");
   const [locale, setLocale] = React.useState("en-IN");
   const [projects, setProjects] = React.useState<Project[]>([]);
@@ -98,6 +97,9 @@ function TimeContent() {
       const res = await fetch("/api/time");
       const json = await res.json();
       if (json.ok) {
+        if (json.data.userId) {
+          setTimerStorageKey(`lifeos_pomodoro_state_${json.data.isDemo ? "demo" : json.data.userId}`);
+        }
         setTimezone(json.data.timezone || "Asia/Kolkata");
         setLocale(json.data.locale || "en-IN");
         setProjects(json.data.projects || []);
@@ -114,10 +116,10 @@ function TimeContent() {
     void loadTime();
   }, [loadTime]);
 
-  // Restore timer state across navigation
+  // Restore timer state scoped per user / demo session
   React.useEffect(() => {
     try {
-      const saved = localStorage.getItem(TIMER_STORAGE_KEY);
+      const saved = localStorage.getItem(timerStorageKey);
       if (!saved) return;
       const parsed = JSON.parse(saved) as {
         running: boolean;
@@ -143,12 +145,12 @@ function TimeContent() {
     } catch {
       // ignore invalid storage
     }
-  }, []);
+  }, [timerStorageKey]);
 
   React.useEffect(() => {
     try {
       localStorage.setItem(
-        TIMER_STORAGE_KEY,
+        timerStorageKey,
         JSON.stringify({
           running,
           targetEndMs,
@@ -162,7 +164,7 @@ function TimeContent() {
     } catch {
       // ignore quota errors
     }
-  }, [running, targetEndMs, secondsLeft, workMinutes, breakMinutes, isBreakMode, focusTaskId]);
+  }, [timerStorageKey, running, targetEndMs, secondsLeft, workMinutes, breakMinutes, isBreakMode, focusTaskId]);
 
   const logFocusSession = React.useCallback(
     async (durationMinutes: number) => {

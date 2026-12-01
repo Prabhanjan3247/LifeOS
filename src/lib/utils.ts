@@ -224,6 +224,29 @@ export function zonedDateTimeToUtcIso(
   }
 }
 
+/**
+ * Parses a user-entered date or datetime string into an exact UTC ISO string.
+ * - Explicit timezone offsets (Z or +/-HH:MM) are preserved faithfully.
+ * - Naive "YYYY-MM-DD" defaults to 12:00 PM in `timezone` so UTC day boundaries never shift dates.
+ * - Naive "YYYY-MM-DDTHH:MM" converts wall-clock time in `timezone` to UTC.
+ */
+export function parseUserDateTimeToUtcIso(
+  rawInput?: string | null,
+  timezone: string = "Asia/Kolkata"
+): string {
+  if (!rawInput || !rawInput.trim()) return new Date().toISOString();
+  const trimmed = rawInput.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return zonedDateTimeToUtcIso(trimmed, "12:00", timezone);
+  }
+  const naiveLocalMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2})?$/);
+  if (naiveLocalMatch) {
+    return zonedDateTimeToUtcIso(naiveLocalMatch[1], naiveLocalMatch[2], timezone);
+  }
+  const d = new Date(trimmed);
+  return Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString();
+}
+
 const AUDIT_ACTION_LABELS: Record<string, string> = {
   "finance.transaction_created": "Recorded a transaction",
   "finance.transaction_updated": "Updated a transaction",

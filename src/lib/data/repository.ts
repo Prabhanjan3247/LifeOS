@@ -6,6 +6,8 @@ import {
 } from "@/lib/domain/academic";
 import type { UserDataSnapshot } from "@/lib/ai/tools";
 import type {
+  AiConversation,
+  AiMessage,
   ApprovalRequest,
   Assessment,
   AttendanceRecord,
@@ -251,6 +253,8 @@ export async function loadDashboardBundle(ctx: AuthContext) {
     approvalRequests,
     notifications,
     auditLogs,
+    aiConversations,
+    aiMessages,
   ] = await Promise.all([
     loadFullSnapshot(ctx),
     listTable<FinancialAccount>(ctx, "financial_accounts", (s) => s.accounts),
@@ -267,6 +271,8 @@ export async function loadDashboardBundle(ctx: AuthContext) {
     listTable<ApprovalRequest>(ctx, "approval_requests", (s) => s.approvalRequests, { column: "created_at" }),
     listTable<NotificationItem>(ctx, "notifications", (s) => s.notifications, { column: "created_at" }),
     listTable<AuditLogItem>(ctx, "audit_logs", (s) => s.auditLogs, { column: "created_at" }),
+    listTable<AiConversation>(ctx, "ai_conversations", (s) => s.aiConversations, { column: "updated_at" }),
+    listTable<AiMessage>(ctx, "ai_messages", (s) => s.aiMessages, { column: "created_at", ascending: true }),
   ]);
 
   return {
@@ -285,5 +291,7 @@ export async function loadDashboardBundle(ctx: AuthContext) {
     approvalRequests,
     notifications,
     auditLogs,
+    aiConversations,
+    aiMessages,
   };
 }

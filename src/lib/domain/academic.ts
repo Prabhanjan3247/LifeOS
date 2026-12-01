@@ -486,10 +486,10 @@ export function computeRequiredEsaMarks(
       internalMarksObtained: Math.round(internalObtained * 100) / 100,
       internalMarksMax: Math.round(internalMax * 100) / 100,
       note: alreadyAchieved
-        ? `Already achieved grade ${targetBoundary.grade} threshold with current Internal + Lab marks.`
+        ? `Target secured with current Internal + Lab marks (0/${esa.max_marks} ESA needed).`
         : achievable
           ? `Need ${requiredEsa}/${esa.max_marks} in ESA (with ${labMarks}/${labMember?.max_marks ?? 20} Lab) for grade ${targetBoundary.grade}.`
-          : `Unreachable (would require ${requiredEsa}/${esa.max_marks} in ESA).`,
+          : `Not achievable (would require ${requiredEsa}/${esa.max_marks} in ESA).`,
     };
   }
 
@@ -511,10 +511,10 @@ export function computeRequiredEsaMarks(
     internalMarksObtained: Math.round(internalObtained * 100) / 100,
     internalMarksMax: Math.round(internalMax * 100) / 100,
     note: alreadyAchieved
-      ? `Already achieved grade ${targetBoundary.grade} threshold with current internal marks.`
+      ? `Target secured with current internal marks (0/${esa.max_marks} ESA needed).`
       : achievable
         ? `Need ${requiredEsa}/${esa.max_marks} in ESA for grade ${targetBoundary.grade}.`
-        : `Unreachable (would require ${requiredEsa}/${esa.max_marks} in ESA).`,
+        : `Not achievable (would require ${requiredEsa}/${esa.max_marks} in ESA).`,
   };
 }
 

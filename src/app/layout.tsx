@@ -19,6 +19,9 @@ export const metadata: Metadata = {
   title: "LifeOS — AI-Powered Personal Life Operating System",
   description:
     "Unify your finances, academic grades & attendance, schedule, career applications, documents, habits, and personal knowledge in one intelligent workspace.",
+  alternates: {
+    canonical: "/",
+  },
   manifest: "/manifest.webmanifest",
   icons: {
     icon: "/icon.svg",
@@ -31,14 +34,12 @@ export const metadata: Metadata = {
     type: "website",
     url: "/",
     siteName: "LifeOS",
-    images: [{ url: "/icon.svg", width: 512, height: 512, alt: "LifeOS Emblem" }],
   },
   twitter: {
     card: "summary_large_image",
     title: "LifeOS — Personal Life Operating System",
     description:
       "Unified personal finance, academics, productivity, career, documents, habits & AI assistant.",
-    images: ["/icon.svg"],
   },
 };
 
