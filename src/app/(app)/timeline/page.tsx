@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { Activity, Link2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -8,11 +9,18 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { formatDateTimeInTz, formatRelativeDate } from "@/lib/utils";
 import type { AuditLogItem, EntityLink } from "@/types/lifeos";
 
+interface EnrichedLink extends EntityLink {
+  sourceLabel?: string;
+  sourceHref?: string;
+  targetLabel?: string;
+  targetHref?: string;
+}
+
 export default function TimelinePage() {
   const [timezone, setTimezone] = React.useState("Asia/Kolkata");
   const [locale, setLocale] = React.useState("en-IN");
-  const [links, setLinks] = React.useState<EntityLink[]>([]);
-  const [logs, setLogs] = React.useState<Array<AuditLogItem & { humanDescription?: string }>>([]);
+  const [links, setLinks] = React.useState<EnrichedLink[]>([]);
+  const [logs, setLogs] = React.useState<Array<AuditLogItem & { humanDescription?: string; href?: string }>>([]);
   const [loading, setLoading] = React.useState(true);
 
   React.useEffect(() => {
@@ -58,23 +66,35 @@ export default function TimelinePage() {
               links.map((link) => (
                 <div
                   key={link.id}
-                  className="flex items-center justify-between rounded-lg border border-border p-3 text-xs"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-border p-3 text-xs"
                 >
-                  <div className="space-y-0.5">
-                    <div className="font-medium">
-                      <Badge variant="outline" className="mr-1.5">
-                        {link.source_type}
-                      </Badge>
-                      →
-                      <Badge variant="secondary" className="ml-1.5">
-                        {link.target_type}
-                      </Badge>
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 font-medium">
+                      <Link
+                        href={link.sourceHref || "/timeline"}
+                        className="inline-flex items-center hover:underline text-indigo-600 dark:text-indigo-400"
+                      >
+                        <Badge variant="outline" className="mr-1">
+                          {link.source_type}
+                        </Badge>
+                        {link.sourceLabel || link.source_id.slice(0, 8)}
+                      </Link>
+                      <span>→</span>
+                      <Link
+                        href={link.targetHref || "/timeline"}
+                        className="inline-flex items-center hover:underline text-indigo-600 dark:text-indigo-400"
+                      >
+                        <Badge variant="secondary" className="mr-1">
+                          {link.target_type}
+                        </Badge>
+                        {link.targetLabel || link.target_id.slice(0, 8)}
+                      </Link>
                     </div>
                     <div className="text-muted-foreground text-[11px] capitalize">
                       {link.relationship.replace(/_/g, " ")}
                     </div>
                   </div>
-                  <span className="text-[11px] text-muted-foreground">
+                  <span className="text-[11px] text-muted-foreground shrink-0">
                     {formatRelativeDate(link.created_at, timezone, locale)}
                   </span>
                 </div>
@@ -93,9 +113,10 @@ export default function TimelinePage() {
           </CardHeader>
           <CardContent className="space-y-2 max-h-[60vh] overflow-y-auto">
             {logs.map((log) => (
-              <div
+              <Link
                 key={log.id}
-                className="flex items-center justify-between rounded-lg border border-border p-3 text-xs"
+                href={log.href || "/timeline"}
+                className="flex items-center justify-between gap-2 rounded-lg border border-border p-3 text-xs hover:bg-muted/50 transition-colors"
               >
                 <div>
                   <div className="font-medium">{log.humanDescription || log.action}</div>
@@ -106,7 +127,7 @@ export default function TimelinePage() {
                 <Badge variant={log.actor === "ai_approved" ? "default" : "secondary"}>
                   {log.actor}
                 </Badge>
-              </div>
+              </Link>
             ))}
           </CardContent>
         </Card>

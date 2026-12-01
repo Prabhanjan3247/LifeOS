@@ -3,6 +3,7 @@ import { analyzeJobRequirements } from "@/lib/domain/career";
 import { computeKeywordRelevance, MIN_RAG_RELEVANCE_THRESHOLD } from "@/lib/domain/rag";
 import { classifyAndExtractCapture } from "@/lib/domain/smart-capture";
 import { sanitizeUntrustedText, wrapUntrustedDocumentForPrompt } from "@/lib/security/sanitize";
+import { formatDateKeyInTz, formatTimeInTz, zonedDateTimeToUtcIso } from "@/lib/utils";
 
 describe("Security sanitization, CareerOS JD analysis, RAG & Smart Capture", () => {
   it("neutralizes prompt-injection directives inside untrusted documents", () => {
@@ -27,13 +28,26 @@ describe("Security sanitization, CareerOS JD analysis, RAG & Smart Capture", () 
     expect(capture.fieldConfidences.merchant).toBeGreaterThan(0.8);
   });
 
-  it("extracts flight ticket proposals across Calendar, Finance and Tasks", () => {
+  it("extracts flight ticket proposals across Calendar, Finance and Tasks preserving source timezone", () => {
     const capture = classifyAndExtractCapture(
-      "IndiGo Flight Booking Confirmed PNR: A9K2LM Route: BLR -> DEL Date: 2026-12-20 Paid INR 5200.00",
+      "IndiGo Flight Booking Confirmed PNR: A9K2LM Route: BLR -> DEL Date: 2026-12-20 Departure 07:00 AM Paid INR 5200.00",
       "indigo_ticket.pdf",
-      "INR"
+      "INR",
+      "Asia/Kolkata"
     );
     expect(capture.detectedType).toBe("travel_ticket");
+    expect(capture.extractedFields.departure_time).toBe("07:00");
+    const calAction = capture.proposedActions.find((a) => a.action_type === "create_calendar_event");
+    expect(calAction).toBeDefined();
+    const startIso = String(calAction?.payload.start_at);
+    // 07:00 AM IST MUST store 01:30 UTC so rendering in Asia/Kolkata always shows 07:00 am
+    expect(startIso).toBe("2026-12-20T01:30:00.000Z");
+    expect(formatTimeInTz(startIso, "Asia/Kolkata", "en-US").toLowerCase()).toContain("7:00 am");
+    expect(formatDateKeyInTz(startIso, "Asia/Kolkata")).toBe("2026-12-20");
+
+    // Explicit UTC suffix is honored as UTC
+    expect(zonedDateTimeToUtcIso("2026-12-20", "07:00", "UTC")).toBe("2026-12-20T07:00:00.000Z");
+
     const actionTypes = capture.proposedActions.map((a) => a.action_type);
     expect(actionTypes).toContain("create_calendar_event");
     expect(actionTypes).toContain("create_transaction");

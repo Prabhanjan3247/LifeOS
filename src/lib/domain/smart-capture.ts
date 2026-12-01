@@ -1,5 +1,5 @@
 import { sanitizeUntrustedText } from "@/lib/security/sanitize";
-import { parseToMinorUnits } from "@/lib/utils";
+import { parseToMinorUnits, zonedDateTimeToUtcIso } from "@/lib/utils";
 
 export type CaptureDocType =
   | "upi_receipt"
@@ -45,10 +45,72 @@ function cleanMerchantCandidate(raw: string): string {
   return normalized.slice(0, 80);
 }
 
+function normalizeDateToYmd(rawDate: string | null): string | null {
+  if (!rawDate) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) return rawDate;
+  const parts = rawDate.split(/[\/-]/);
+  if (parts.length === 3 && parts[2]?.length === 4) {
+    const day = parts[0].padStart(2, "0");
+    const month = parts[1].padStart(2, "0");
+    return `${parts[2]}-${month}-${day}`;
+  }
+  return null;
+}
+
+const TZ_ABBREV_MAP: Record<string, string> = {
+  IST: "Asia/Kolkata",
+  UTC: "UTC",
+  GMT: "UTC",
+  EST: "America/New_York",
+  EDT: "America/New_York",
+  PST: "America/Los_Angeles",
+  PDT: "America/Los_Angeles",
+  BST: "Europe/London",
+};
+
+function extractTimeAndTz(text: string, defaultTimezone: string): {
+  time24: string | null;
+  timezone: string;
+  explicitTimezoneFound: boolean;
+} {
+  const timeMatch = text.match(
+    /(?:departure|dep|time|at|boarding|starts?|from)?\s*[:\-]?\s*\b([01]?\d|2[0-3]):([0-5]\d)\s*(am|pm)?\s*(ist|utc|gmt|est|edt|pst|pdt|bst)?\b/i
+  );
+  if (!timeMatch) {
+    const amPmOnly = text.match(/\b(1[0-2]|0?[1-9])\s*(am|pm)\s*(ist|utc|gmt|est|edt|pst|pdt|bst)?\b/i);
+    if (!amPmOnly) {
+      return { time24: null, timezone: defaultTimezone, explicitTimezoneFound: false };
+    }
+    let h = Number(amPmOnly[1]);
+    const meridiem = amPmOnly[2].toLowerCase();
+    if (meridiem === "pm" && h < 12) h += 12;
+    if (meridiem === "am" && h === 12) h = 0;
+    const tzKey = amPmOnly[3]?.toUpperCase();
+    return {
+      time24: `${String(h).padStart(2, "0")}:00`,
+      timezone: (tzKey && TZ_ABBREV_MAP[tzKey]) || defaultTimezone,
+      explicitTimezoneFound: Boolean(tzKey && TZ_ABBREV_MAP[tzKey]),
+    };
+  }
+
+  let hour = Number(timeMatch[1]);
+  const minute = Number(timeMatch[2]);
+  const meridiem = timeMatch[3]?.toLowerCase();
+  if (meridiem === "pm" && hour < 12) hour += 12;
+  if (meridiem === "am" && hour === 12) hour = 0;
+  const tzKey = timeMatch[4]?.toUpperCase();
+  return {
+    time24: `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`,
+    timezone: (tzKey && TZ_ABBREV_MAP[tzKey]) || defaultTimezone,
+    explicitTimezoneFound: Boolean(tzKey && TZ_ABBREV_MAP[tzKey]),
+  };
+}
+
 export function classifyAndExtractCapture(
   rawText: string,
   fileName: string = "capture.txt",
-  currency: string = "INR"
+  currency: string = "INR",
+  userTimezone: string = "Asia/Kolkata"
 ): SmartCaptureResult {
   const sanitized = sanitizeUntrustedText(rawText, 12000);
   const lower = `${fileName} ${sanitized}`.toLowerCase();
@@ -70,18 +132,23 @@ export function classifyAndExtractCapture(
     }
   }
 
-  // Extract date (YYYY-MM-DD or DD/MM/YYYY)
+  // Extract date (YYYY-MM-DD or DD/MM/YYYY) and wall-clock time in source/user timezone
   const isoDateMatch = sanitized.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
   const slashDateMatch = sanitized.match(/\b(\d{1,2}[\/-]\d{1,2}[\/-]20\d{2})\b/);
-  const extractedDate = isoDateMatch?.[1] ?? slashDateMatch?.[1] ?? null;
+  const extractedDate = normalizeDateToYmd(isoDateMatch?.[1] ?? slashDateMatch?.[1] ?? null);
+  const { time24, timezone: sourceTz } = extractTimeAndTz(sanitized, userTimezone);
   if (extractedDate) {
     fieldConfidences.date = isoDateMatch ? 0.96 : 0.85;
+  }
+  if (time24) {
+    fieldConfidences.time = 0.94;
   }
 
   let detectedType: CaptureDocType = "general_note";
   let confidence = 0.65;
   const extractedFields: Record<string, unknown> = {
     source_file: fileName,
+    source_timezone: sourceTz,
   };
 
   if (/flight|pnr|boarding|indigo|air india|vistara|irctc|train|ticket/.test(lower)) {
@@ -92,6 +159,7 @@ export function classifyAndExtractCapture(
     extractedFields.route = routeMatch ? `${routeMatch[1]} -> ${routeMatch[2]}` : "Travel Journey";
     extractedFields.amount_minor = amountMinor;
     extractedFields.travel_date = extractedDate;
+    extractedFields.departure_time = time24;
     fieldConfidences.route = routeMatch ? 0.94 : 0.55;
     fieldConfidences.pnr = pnrMatch ? 0.95 : 0.4;
 
@@ -101,7 +169,7 @@ export function classifyAndExtractCapture(
     confidence = routeMatch && extractedDate ? 0.92 : 0.74;
 
     const startIso = extractedDate
-      ? new Date(extractedDate).toISOString()
+      ? zonedDateTimeToUtcIso(extractedDate, time24 ?? "09:00", sourceTz)
       : new Date(Date.now() + 3 * 86400_000).toISOString();
     const endIso = new Date(new Date(startIso).getTime() + 2 * 3600_000).toISOString();
 
@@ -179,7 +247,9 @@ export function classifyAndExtractCapture(
           amount_minor: amountMinor,
           merchant,
           payment_method: "upi",
-          occurred_at: extractedDate ? new Date(extractedDate).toISOString() : new Date().toISOString(),
+          occurred_at: extractedDate
+            ? zonedDateTimeToUtcIso(extractedDate, time24 ?? "12:00", sourceTz)
+            : new Date().toISOString(),
         },
       });
     }
@@ -187,7 +257,7 @@ export function classifyAndExtractCapture(
     detectedType = "university_notice";
     confidence = extractedDate ? 0.88 : 0.72;
     const dueIso = extractedDate
-      ? new Date(extractedDate).toISOString()
+      ? zonedDateTimeToUtcIso(extractedDate, time24 ?? "09:00", sourceTz)
       : new Date(Date.now() + 5 * 86400_000).toISOString();
     extractedFields.deadline = extractedDate;
     fieldConfidences.deadline = extractedDate ? 0.92 : 0.4;
@@ -262,7 +332,9 @@ export function classifyAndExtractCapture(
           amount_minor: amountMinor,
           merchant: firstLineMerchant || "Receipt Merchant",
           payment_method: "card",
-          occurred_at: extractedDate ? new Date(extractedDate).toISOString() : new Date().toISOString(),
+          occurred_at: extractedDate
+            ? zonedDateTimeToUtcIso(extractedDate, time24 ?? "12:00", sourceTz)
+            : new Date().toISOString(),
         },
       });
     } else {

@@ -37,8 +37,8 @@ interface ChatTurn {
 }
 
 const SAMPLE_PROMPTS = [
-  "How much did I spend on food this month?",
   "How much did I spend on food in November 2026?",
+  "Compare November 2026 and October 2026 spending",
   "Show my upcoming deadlines and events",
   "Predict my semester SGPA and check attendance",
   "Which subscriptions are renewing soon?",

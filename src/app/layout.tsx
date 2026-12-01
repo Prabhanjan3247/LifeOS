@@ -15,6 +15,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL || "https://lifeosly.vercel.app"),
   title: "LifeOS — AI-Powered Personal Life Operating System",
   description:
     "Unify your finances, academic grades & attendance, schedule, career applications, documents, habits, and personal knowledge in one intelligent workspace.",
@@ -28,17 +29,22 @@ export const metadata: Metadata = {
     description:
       "Track spending, plan semesters & attendance, organize documents, and connect every aspect of your daily life with approval-gated AI.",
     type: "website",
-    url: process.env.NEXT_PUBLIC_APP_URL || "https://lifeosly.vercel.app",
+    url: "/",
+    siteName: "LifeOS",
+    images: [{ url: "/icon.svg", width: 512, height: 512, alt: "LifeOS Emblem" }],
   },
   twitter: {
     card: "summary_large_image",
     title: "LifeOS — Personal Life Operating System",
     description:
       "Unified personal finance, academics, productivity, career, documents, habits & AI assistant.",
+    images: ["/icon.svg"],
   },
 };
 
 export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
   themeColor: [
     { media: "(prefers-color-scheme: light)", color: "#f8fafc" },
     { media: "(prefers-color-scheme: dark)", color: "#09090b" },

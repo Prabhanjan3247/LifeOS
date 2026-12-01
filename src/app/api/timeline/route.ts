@@ -2,9 +2,9 @@ import { z } from "zod";
 import { handleApiError, ok } from "@/lib/api/http";
 import { requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore } from "@/lib/data/demo-store";
-import { getProfile, listTable, recordAuditLog } from "@/lib/data/repository";
+import { loadFullSnapshot, recordAuditLog } from "@/lib/data/repository";
 import { humanizeAuditAction } from "@/lib/utils";
-import type { AuditLogItem, EntityLink } from "@/types/lifeos";
+import type { EntityLink } from "@/types/lifeos";
 
 const CreateLinkSchema = z.object({
   source_type: z.string().min(1).max(40),
@@ -14,22 +14,85 @@ const CreateLinkSchema = z.object({
   relationship: z.string().min(1).max(80),
 });
 
+function resolveRecordRef(
+  entityType: string,
+  entityId: string | null,
+  snap: Awaited<ReturnType<typeof loadFullSnapshot>>
+): { label: string; href: string } {
+  if (!entityId) return { label: entityType, href: "/timeline" };
+  switch (entityType) {
+    case "document": {
+      const d = snap.documents.find((x) => x.id === entityId);
+      return { label: d?.title || "Document", href: `/vault?docId=${encodeURIComponent(entityId)}` };
+    }
+    case "transaction": {
+      const t = snap.transactions.find((x) => x.id === entityId);
+      return { label: t?.merchant || "Transaction", href: `/finance?tab=transactions&txId=${encodeURIComponent(entityId)}` };
+    }
+    case "calendar_event": {
+      const e = snap.calendarEvents.find((x) => x.id === entityId);
+      return { label: e?.title || "Calendar Event", href: `/time?tab=calendar&eventId=${encodeURIComponent(entityId)}` };
+    }
+    case "task": {
+      const t = snap.tasks.find((x) => x.id === entityId);
+      return { label: t?.title || "Task", href: `/time?tab=kanban&taskId=${encodeURIComponent(entityId)}` };
+    }
+    case "skill":
+      return { label: "Verified Skill", href: "/career?tab=skills" };
+    case "job_application":
+      return { label: "Job Application", href: `/career?jobId=${encodeURIComponent(entityId)}` };
+    case "note":
+      return { label: "BrainOS Note", href: `/brain?noteId=${encodeURIComponent(entityId)}` };
+    default:
+      return { label: entityType, href: "/timeline" };
+  }
+}
+
 export async function GET() {
   try {
     const ctx = await requireAuthContext("timeline:get");
-    const [profile, entityLinks, auditLogs] = await Promise.all([
-      getProfile(ctx),
-      listTable<EntityLink>(ctx, "entity_links", (s) => s.entityLinks, { column: "created_at" }),
-      listTable<AuditLogItem>(ctx, "audit_logs", (s) => s.auditLogs, { column: "created_at" }),
-    ]);
+    const snap = await loadFullSnapshot(ctx);
+    const rawLinks = ctx.isDemo || !ctx.supabase
+      ? getDemoStore().entityLinks
+      : (
+          await ctx.supabase
+            .from("entity_links")
+            .select("*")
+            .eq("user_id", ctx.userId)
+            .order("created_at", { ascending: false })
+        ).data ?? [];
+    const rawLogs = ctx.isDemo || !ctx.supabase
+      ? getDemoStore().auditLogs
+      : (
+          await ctx.supabase
+            .from("audit_logs")
+            .select("*")
+            .eq("user_id", ctx.userId)
+            .order("created_at", { ascending: false })
+        ).data ?? [];
+
     return ok({
-      timezone: profile.timezone,
-      locale: profile.locale,
-      entityLinks,
-      auditLogs: auditLogs.map((log) => ({
-        ...log,
-        humanDescription: humanizeAuditAction(log.action),
-      })),
+      timezone: snap.profile.timezone,
+      locale: snap.profile.locale,
+      entityLinks: (rawLinks as EntityLink[]).map((link) => {
+        const src = resolveRecordRef(link.source_type, link.source_id, snap);
+        const tgt = resolveRecordRef(link.target_type, link.target_id, snap);
+        return {
+          ...link,
+          sourceLabel: src.label,
+          sourceHref: src.href,
+          targetLabel: tgt.label,
+          targetHref: tgt.href,
+        };
+      }),
+      auditLogs: rawLogs.map((log) => {
+        const target = resolveRecordRef(log.entity_type, log.entity_id, snap);
+        return {
+          ...log,
+          humanDescription: humanizeAuditAction(log.action),
+          href: target.href,
+        };
+      }),
     });
   } catch (err) {
     return handleApiError(err);

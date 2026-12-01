@@ -59,8 +59,11 @@ interface DashboardData {
   accountsTotalMinor: number;
   projectedBalanceMinor: number;
   todayTasks: TaskItem[];
+  overdueTasks: TaskItem[];
+  dueTodayTasks: TaskItem[];
+  upcomingTasks: TaskItem[];
   upcomingEvents: CalendarEvent[];
-  upcomingAssessments: Assessment[];
+  upcomingAssessments: Array<Assessment & { courseCode?: string; courseTitle?: string }>;
   habitProgress: Array<{
     id: string;
     name: string;
@@ -79,7 +82,17 @@ interface DashboardData {
     selected: number;
   };
   dailyBriefing: string[];
-  activityFeed: Array<AuditLogItem & { humanDescription?: string }>;
+  activityFeed: Array<AuditLogItem & { humanDescription?: string; href?: string }>;
+  connectedRecords?: Array<{
+    id: string;
+    source_type: string;
+    sourceLabel: string;
+    sourceHref: string;
+    target_type: string;
+    targetLabel: string;
+    targetHref: string;
+    relationship: string;
+  }>;
   pendingApprovalsCount: number;
   entityLinksCount: number;
 }
@@ -88,14 +101,14 @@ const WIDGET_LABELS: Record<string, string> = {
   ai_briefing: "Daily Briefing",
   spending_trend: "Spending Trend Chart",
   finance_summary: "Finance Snapshot",
-  today_tasks: "Today's Tasks",
+  today_tasks: "Pending Tasks (Overdue / Today / Upcoming)",
   upcoming_events: "Upcoming Events",
   academic_deadlines: "Academic Deadlines",
   habits_progress: "Habit Progress",
   subscriptions: "Upcoming Subscriptions",
   recent_documents: "Recent Documents",
   career_pipeline: "Job Application Progress",
-  activity_feed: "Recent Activity",
+  activity_feed: "Recent Activity & Connected Records",
 };
 
 export default function DashboardPage() {
@@ -201,7 +214,10 @@ export default function DashboardPage() {
             Welcome back, {data.profile.full_name || "Explorer"}
           </h1>
           <p className="text-xs text-muted-foreground">
-            {todayFormatted} ({timezone}) • {data.entityLinksCount} connected records across your LifeOS
+            {todayFormatted} ({timezone}) •{" "}
+            <Link href="/timeline" className="text-indigo-600 hover:underline dark:text-indigo-400">
+              {data.entityLinksCount} connected records across your LifeOS
+            </Link>
           </p>
         </div>
 
@@ -337,13 +353,22 @@ export default function DashboardPage() {
 
         <Card>
           <CardHeader className="flex-row items-center justify-between pb-1">
-            <CardTitle className="text-xs text-muted-foreground">Today&apos;s Focus</CardTitle>
+            <CardTitle className="text-xs text-muted-foreground">Pending Tasks</CardTitle>
             <CheckCircle2 className="h-4 w-4 text-indigo-500" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{data.todayTasks.length} Tasks</div>
-            <p className="text-xs text-muted-foreground mt-1">
-              {data.upcomingEvents.length} upcoming event(s)
+            <div className="text-2xl font-bold">
+              {(data.overdueTasks?.length ?? 0) + (data.dueTodayTasks?.length ?? 0) + (data.upcomingTasks?.length ?? 0)} Active
+            </div>
+            <p className="text-xs mt-1 text-muted-foreground">
+              {(data.overdueTasks?.length ?? 0) > 0 ? (
+                <span className="font-medium text-rose-600 dark:text-rose-400">
+                  {data.overdueTasks.length} overdue
+                </span>
+              ) : (
+                "0 overdue"
+              )}{" "}
+              • {data.dueTodayTasks?.length ?? 0} today • {data.upcomingEvents.length} events
             </p>
           </CardContent>
         </Card>
@@ -428,42 +453,85 @@ export default function DashboardPage() {
             }
 
             if (widgetId === "today_tasks") {
+              const overdue = data.overdueTasks || [];
+              const dueToday = data.dueTodayTasks || [];
+              const upcoming = data.upcomingTasks || [];
+              const renderTaskRow = (t: TaskItem, isOverdue = false) => (
+                <div
+                  key={t.id}
+                  className={`flex items-center justify-between gap-2 rounded-md px-2 py-1 text-xs ${
+                    isOverdue
+                      ? "border border-rose-500/30 bg-rose-500/10"
+                      : "hover:bg-muted/50"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <input
+                      type="checkbox"
+                      aria-label={`Complete task ${t.title}`}
+                      checked={t.status === "done"}
+                      onChange={() => void handleCompleteTask(t.id)}
+                    />
+                    <Link
+                      href={`/time?tab=kanban&taskId=${encodeURIComponent(t.id)}`}
+                      className="truncate font-medium hover:underline"
+                    >
+                      {t.title}
+                    </Link>
+                  </div>
+                  <span
+                    className={`shrink-0 text-[11px] ${
+                      isOverdue
+                        ? "font-semibold text-rose-600 dark:text-rose-400"
+                        : "text-muted-foreground"
+                    }`}
+                  >
+                    {t.due_at ? formatRelativeDate(t.due_at, timezone, locale) : t.priority}
+                  </span>
+                </div>
+              );
+
               return (
                 <Card key={widgetId}>
                   <CardHeader className="flex-row items-center justify-between">
                     <div className="flex items-center gap-2">
                       <CheckCircle2 className="h-4 w-4 text-indigo-500" />
-                      <CardTitle>Today&apos;s Tasks</CardTitle>
+                      <CardTitle>Pending Tasks</CardTitle>
                     </div>
                     <Link href="/time" className="text-xs text-indigo-600 hover:underline dark:text-indigo-400">
                       TimeOS
                     </Link>
                   </CardHeader>
-                  <CardContent className="space-y-2">
-                    {data.todayTasks.length === 0 ? (
-                      <p className="text-xs text-muted-foreground">No pending tasks.</p>
+                  <CardContent className="space-y-3">
+                    {overdue.length === 0 && dueToday.length === 0 && upcoming.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">All caught up! No pending tasks.</p>
                     ) : (
-                      data.todayTasks.map((t) => (
-                        <div key={t.id} className="flex items-center justify-between gap-2 text-xs">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <input
-                              type="checkbox"
-                              aria-label={`Complete task ${t.title}`}
-                              checked={t.status === "done"}
-                              onChange={() => void handleCompleteTask(t.id)}
-                            />
-                            <Link
-                              href={`/time?tab=kanban&taskId=${encodeURIComponent(t.id)}`}
-                              className="truncate font-medium hover:underline"
-                            >
-                              {t.title}
-                            </Link>
+                      <>
+                        {overdue.length > 0 && (
+                          <div className="space-y-1">
+                            <div className="text-[10px] font-semibold uppercase tracking-wide text-rose-600 dark:text-rose-400">
+                              Overdue ({overdue.length})
+                            </div>
+                            {overdue.map((t) => renderTaskRow(t, true))}
                           </div>
-                          <span className="shrink-0 text-[11px] text-muted-foreground">
-                            {t.due_at ? formatRelativeDate(t.due_at, timezone, locale) : t.priority}
-                          </span>
-                        </div>
-                      ))
+                        )}
+                        {dueToday.length > 0 && (
+                          <div className="space-y-1">
+                            <div className="text-[10px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">
+                              Due Today ({dueToday.length})
+                            </div>
+                            {dueToday.map((t) => renderTaskRow(t, false))}
+                          </div>
+                        )}
+                        {upcoming.length > 0 && (
+                          <div className="space-y-1">
+                            <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                              Upcoming ({upcoming.length})
+                            </div>
+                            {upcoming.slice(0, 4).map((t) => renderTaskRow(t, false))}
+                          </div>
+                        )}
+                      </>
                     )}
                   </CardContent>
                 </Card>
@@ -524,15 +592,19 @@ export default function DashboardPage() {
                         <Link
                           key={a.id}
                           href={`/academics?courseId=${encodeURIComponent(a.course_id)}`}
-                          className="flex items-center justify-between rounded px-1 py-0.5 text-xs hover:bg-muted/60"
+                          className="flex items-center justify-between gap-2 rounded px-1 py-1 text-xs hover:bg-muted/60"
                         >
-                          <div>
-                            <div className="font-medium">{a.title}</div>
+                          <div className="min-w-0">
+                            <div className="truncate font-medium">
+                              {a.courseCode || a.courseTitle
+                                ? `${a.courseCode ? `${a.courseCode} ` : ""}${a.courseTitle || ""} — ${a.title}`
+                                : a.title}
+                            </div>
                             <div className="text-muted-foreground uppercase text-[10px]">
-                              {a.kind} • {a.weight_pct}% weight
+                              {a.kind} • {a.scaling_group ? "Grouped 50%" : `${a.weight_pct}% weight`}
                             </div>
                           </div>
-                          <Badge variant="outline">
+                          <Badge variant="outline" className="shrink-0">
                             {a.due_at ? formatRelativeDate(a.due_at, timezone, locale) : "Scheduled"}
                           </Badge>
                         </Link>
@@ -694,19 +766,47 @@ export default function DashboardPage() {
                       Timeline
                     </Link>
                   </CardHeader>
-                  <CardContent className="space-y-2">
+                  <CardContent className="space-y-2.5">
+                    {data.connectedRecords && data.connectedRecords.length > 0 && (
+                      <div className="space-y-1 border-b border-border pb-2">
+                        <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                          Connected Records
+                        </div>
+                        {data.connectedRecords.slice(0, 3).map((link) => (
+                          <div key={link.id} className="flex flex-wrap items-center gap-1 text-[11px]">
+                            <Link
+                              href={link.sourceHref}
+                              className="truncate max-w-[44%] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                            >
+                              {link.sourceLabel}
+                            </Link>
+                            <span className="text-muted-foreground">→</span>
+                            <Link
+                              href={link.targetHref}
+                              className="truncate max-w-[44%] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                            >
+                              {link.targetLabel}
+                            </Link>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {data.activityFeed.length === 0 ? (
                       <p className="text-xs text-muted-foreground">No activity recorded yet.</p>
                     ) : (
-                      data.activityFeed.slice(0, 5).map((log) => (
-                        <div key={log.id} className="flex items-center justify-between gap-2 text-xs">
+                      data.activityFeed.slice(0, 4).map((log) => (
+                        <Link
+                          key={log.id}
+                          href={log.href || "/timeline"}
+                          className="flex items-center justify-between gap-2 rounded px-1 py-0.5 text-xs hover:bg-muted/60"
+                        >
                           <span className="truncate font-medium">
                             {log.humanDescription || log.action}
                           </span>
                           <Badge variant="outline" className="text-[10px] shrink-0">
                             {log.actor}
                           </Badge>
-                        </div>
+                        </Link>
                       ))
                     )}
                   </CardContent>

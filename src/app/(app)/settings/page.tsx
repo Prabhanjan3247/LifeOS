@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Download, Loader2, Save, Trash2 } from "lucide-react";
+import { Download, Loader2, RotateCcw, Save, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Select } from "@/components/ui/input";
@@ -66,6 +66,18 @@ export default function SettingsPage() {
     router.push("/login");
   }
 
+  async function handleResetDemo() {
+    const res = await fetch("/api/auth/demo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reset: true }),
+    });
+    if (res.ok) {
+      toast.success("Demo workspace reset to initial sample state.");
+      window.location.reload();
+    }
+  }
+
   if (!profile) return <Skeleton className="h-72" />;
 
   return (
@@ -85,15 +97,17 @@ export default function SettingsPage() {
           <form onSubmit={handleSave} className="space-y-4">
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
-                <label className="text-xs font-medium">Full Name</label>
+                <label htmlFor="settings-fullname" className="text-xs font-medium">Full Name</label>
                 <Input
+                  id="settings-fullname"
                   value={profile.full_name}
                   onChange={(e) => setProfile({ ...profile, full_name: e.target.value })}
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium">Mode</label>
+                <label htmlFor="settings-mode" className="text-xs font-medium">Mode</label>
                 <Select
+                  id="settings-mode"
                   value={profile.mode}
                   onChange={(e) =>
                     setProfile({ ...profile, mode: e.target.value as UserProfile["mode"] })
@@ -104,8 +118,9 @@ export default function SettingsPage() {
                 </Select>
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium">Currency</label>
+                <label htmlFor="settings-currency" className="text-xs font-medium">Currency</label>
                 <Select
+                  id="settings-currency"
                   value={profile.currency}
                   onChange={(e) => setProfile({ ...profile, currency: e.target.value })}
                 >
@@ -116,8 +131,9 @@ export default function SettingsPage() {
                 </Select>
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium">Timezone</label>
+                <label htmlFor="settings-timezone" className="text-xs font-medium">Timezone</label>
                 <Select
+                  id="settings-timezone"
                   value={profile.timezone}
                   onChange={(e) => setProfile({ ...profile, timezone: e.target.value })}
                 >
@@ -130,8 +146,9 @@ export default function SettingsPage() {
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-medium">LifeAI Provider</label>
+              <label htmlFor="settings-ai" className="text-xs font-medium">LifeAI Provider</label>
               <Select
+                id="settings-ai"
                 value={profile.ai_provider}
                 onChange={(e) =>
                   setProfile({
@@ -157,9 +174,9 @@ export default function SettingsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Data Export &amp; Account Deletion</CardTitle>
+          <CardTitle>Data Export, Demo Reset &amp; Account Deletion</CardTitle>
           <CardDescription>
-            Download a full JSON archive of your LifeOS data or permanently remove your account.
+            Download a full JSON archive of your LifeOS data, reset demo data, or permanently remove your account.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap gap-3">
@@ -168,7 +185,11 @@ export default function SettingsPage() {
               <Download className="h-4 w-4" /> Export All Data (JSON)
             </a>
           </Button>
-          {!isDemo && (
+          {isDemo ? (
+            <Button variant="outline" onClick={() => void handleResetDemo()}>
+              <RotateCcw className="h-4 w-4" /> Reset Demo Data
+            </Button>
+          ) : (
             <Button variant="destructive" onClick={() => void handleDeleteAccount()}>
               <Trash2 className="h-4 w-4" /> Delete Account Permanently
             </Button>

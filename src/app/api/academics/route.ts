@@ -29,6 +29,16 @@ const CreateSemesterSchema = z.object({
   recorded_credits: z.number().min(0).max(60).nullable().optional(),
 });
 
+const UpdateSemesterSchema = z.object({
+  kind: z.literal("update_semester"),
+  id: z.string().min(1),
+  name: z.string().min(1).max(80).optional(),
+  term_number: z.number().int().positive().optional(),
+  is_current: z.boolean().optional(),
+  recorded_sgpa: z.number().min(0).max(10).nullable().optional(),
+  recorded_credits: z.number().min(0).max(60).nullable().optional(),
+});
+
 const CreateCourseSchema = z.object({
   kind: z.literal("course"),
   semester_id: z.string().min(1),
@@ -39,6 +49,18 @@ const CreateCourseSchema = z.object({
   instructor: z.string().max(100).default(""),
   min_attendance_pct: z.number().min(0).max(100).default(75),
   apply_pes_template: z.boolean().default(true),
+});
+
+const UpdateCourseSchema = z.object({
+  kind: z.literal("update_course"),
+  id: z.string().min(1),
+  code: z.string().min(1).max(30).optional(),
+  title: z.string().min(1).max(150).optional(),
+  credits: z.number().positive().max(20).optional(),
+  has_lab: z.boolean().optional(),
+  instructor: z.string().max(100).optional(),
+  min_attendance_pct: z.number().min(0).max(100).optional(),
+  target_grade: z.string().max(4).optional(),
 });
 
 const CreateAssessmentSchema = z.object({
@@ -85,6 +107,8 @@ const UpdateAttendanceSchema = z.object({
   kind: z.literal("update_attendance"),
   id: z.string().min(1),
   status: z.enum(["present", "absent", "excused", "cancelled"]).optional(),
+  session_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  topic: z.string().max(120).optional(),
   delete: z.boolean().optional(),
 });
 
@@ -107,7 +131,9 @@ const ToggleUnitSchema = z.object({
 
 const AcademicsPostSchema = z.discriminatedUnion("kind", [
   CreateSemesterSchema,
+  UpdateSemesterSchema,
   CreateCourseSchema,
+  UpdateCourseSchema,
   CreateAssessmentSchema,
   UpdateAssessmentSchema,
   LogAttendanceSchema,
@@ -222,6 +248,66 @@ export async function POST(req: Request) {
         if (error) throw error;
       }
       return ok({ semester: sem }, 201);
+    }
+
+    if (body.kind === "update_semester") {
+      if (ctx.isDemo || !ctx.supabase) {
+        const sem = getDemoStore().semesters.find((s) => s.id === body.id);
+        if (!sem) throw new ApiError(404, "NOT_FOUND", "Semester not found.");
+        if (body.name !== undefined) sem.name = body.name;
+        if (body.term_number !== undefined) sem.term_number = body.term_number;
+        if (body.is_current !== undefined) sem.is_current = body.is_current;
+        if (body.recorded_sgpa !== undefined) sem.recorded_sgpa = body.recorded_sgpa;
+        if (body.recorded_credits !== undefined) sem.recorded_credits = body.recorded_credits;
+        return ok({ semester: sem });
+      }
+      const updates: Record<string, unknown> = {};
+      if (body.name !== undefined) updates.name = body.name;
+      if (body.term_number !== undefined) updates.term_number = body.term_number;
+      if (body.is_current !== undefined) updates.is_current = body.is_current;
+      if (body.recorded_sgpa !== undefined) updates.recorded_sgpa = body.recorded_sgpa;
+      if (body.recorded_credits !== undefined) updates.recorded_credits = body.recorded_credits;
+      const { data, error } = await ctx.supabase
+        .from("semesters")
+        .update(updates)
+        .eq("id", body.id)
+        .eq("user_id", ctx.userId)
+        .select("*")
+        .single();
+      if (error || !data) throw new ApiError(404, "NOT_FOUND", "Semester not found.");
+      return ok({ semester: data });
+    }
+
+    if (body.kind === "update_course") {
+      if (ctx.isDemo || !ctx.supabase) {
+        const c = getDemoStore().courses.find((x) => x.id === body.id);
+        if (!c) throw new ApiError(404, "NOT_FOUND", "Course not found.");
+        if (body.code !== undefined) c.code = body.code;
+        if (body.title !== undefined) c.title = body.title;
+        if (body.credits !== undefined) c.credits = body.credits;
+        if (body.has_lab !== undefined) c.has_lab = body.has_lab;
+        if (body.instructor !== undefined) c.instructor = body.instructor;
+        if (body.min_attendance_pct !== undefined) c.min_attendance_pct = body.min_attendance_pct;
+        if (body.target_grade !== undefined) c.target_grade = body.target_grade;
+        return ok({ course: c });
+      }
+      const updates: Record<string, unknown> = {};
+      if (body.code !== undefined) updates.code = body.code;
+      if (body.title !== undefined) updates.title = body.title;
+      if (body.credits !== undefined) updates.credits = body.credits;
+      if (body.has_lab !== undefined) updates.has_lab = body.has_lab;
+      if (body.instructor !== undefined) updates.instructor = body.instructor;
+      if (body.min_attendance_pct !== undefined) updates.min_attendance_pct = body.min_attendance_pct;
+      if (body.target_grade !== undefined) updates.target_grade = body.target_grade;
+      const { data, error } = await ctx.supabase
+        .from("courses")
+        .update(updates)
+        .eq("id", body.id)
+        .eq("user_id", ctx.userId)
+        .select("*")
+        .single();
+      if (error || !data) throw new ApiError(404, "NOT_FOUND", "Course not found.");
+      return ok({ course: data });
     }
 
     if (body.kind === "course") {
@@ -398,6 +484,8 @@ export async function POST(req: Request) {
         const rec = store.attendanceRecords.find((r) => r.id === body.id);
         if (!rec) throw new ApiError(404, "NOT_FOUND", "Attendance record not found.");
         if (body.status) rec.status = body.status;
+        if (body.session_date) rec.session_date = body.session_date;
+        if (body.topic !== undefined) rec.topic = body.topic;
         return ok({ attendanceRecord: rec });
       }
       if (body.delete) {
@@ -408,9 +496,13 @@ export async function POST(req: Request) {
           .eq("user_id", ctx.userId);
         return ok({ deleted: true });
       }
+      const attUpdates: Record<string, unknown> = {};
+      if (body.status) attUpdates.status = body.status;
+      if (body.session_date) attUpdates.session_date = body.session_date;
+      if (body.topic !== undefined) attUpdates.topic = body.topic;
       const { data, error } = await ctx.supabase
         .from("attendance_records")
-        .update({ status: body.status })
+        .update(attUpdates)
         .eq("id", body.id)
         .eq("user_id", ctx.userId)
         .select("*")

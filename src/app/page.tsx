@@ -74,7 +74,7 @@ export default async function LandingPage() {
               <Link href="/login">Sign in</Link>
             </Button>
             <Button asChild>
-              <Link href="/login">
+              <Link href="/login?mode=signup">
                 Get Started <ArrowRight className="h-4 w-4" />
               </Link>
             </Button>
@@ -99,46 +99,112 @@ export default async function LandingPage() {
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <LaunchDemoButton label="Launch Interactive Demo" />
             <Button size="lg" variant="outline" asChild>
-              <Link href="/login">
+              <Link href="/login?mode=signup">
                 Create Free Account <ArrowRight className="h-4 w-4" />
               </Link>
             </Button>
           </div>
         </section>
 
-        {/* Product Dashboard Preview */}
-        <section aria-label="Product Preview" className="rounded-2xl border border-border bg-card p-6 shadow-sm">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+        {/* Authentic Product Workspace Preview */}
+        <section aria-label="Product Preview" className="rounded-2xl border border-border bg-card p-5 sm:p-6 shadow-sm space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
             <div className="flex items-center gap-2">
               <LifeOsLogo className="h-6 w-6" />
-              <span className="text-sm font-semibold">Live Workspace Preview</span>
+              <span className="text-sm font-semibold">Live LifeOS Dashboard &amp; Workflow Preview</span>
             </div>
-            <Badge variant="secondary">Connected Cross-Module Intelligence</Badge>
+            <div className="flex items-center gap-2">
+              <Badge variant="outline">Asia/Kolkata (IST)</Badge>
+              <Badge variant="secondary">3 Connected Cross-Module Records</Badge>
+            </div>
           </div>
+
+          {/* KPI Preview Strip */}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-xl border border-border bg-background p-3.5">
+              <div className="text-[11px] text-muted-foreground">Received Income</div>
+              <div className="mt-1 text-xl font-bold text-emerald-600 dark:text-emerald-400">₹35,000</div>
+              <div className="text-[11px] text-muted-foreground">+ ₹8,000 scheduled separately</div>
+            </div>
+            <div className="rounded-xl border border-border bg-background p-3.5">
+              <div className="text-[11px] text-muted-foreground">Actual Cumulative CGPA</div>
+              <div className="mt-1 text-xl font-bold text-indigo-600 dark:text-indigo-400">8.85</div>
+              <div className="text-[11px] text-muted-foreground">Standard + 5-Cr Lab scaling</div>
+            </div>
+            <div className="rounded-xl border border-border bg-background p-3.5">
+              <div className="text-[11px] text-muted-foreground">Pending Tasks</div>
+              <div className="mt-1 text-xl font-bold">3 Active</div>
+              <div className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">1 overdue • 1 today • 1 upcoming</div>
+            </div>
+            <div className="rounded-xl border border-border bg-background p-3.5">
+              <div className="text-[11px] text-muted-foreground">CareerOS Eligibility</div>
+              <div className="mt-1 text-xl font-bold">Eligible (8.85 ≥ 8.0)</div>
+              <div className="text-[11px] text-muted-foreground">Mandatory vs optional skills split</div>
+            </div>
+          </div>
+
           <div className="grid gap-4 md:grid-cols-3">
-            <div className="rounded-xl border border-border bg-muted/30 p-4 space-y-2">
-              <div className="text-xs font-medium text-muted-foreground">FinanceOS Snapshot</div>
-              <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">₹35,000</div>
-              <div className="text-xs text-muted-foreground">
-                Received income • Budget utilization tracked automatically in INR
+            {/* Mini Spend Trend Bar Visual */}
+            <div className="rounded-xl border border-border bg-muted/30 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold">FinanceOS Spending Trend</span>
+                <span className="text-[11px] text-muted-foreground">INR Minor-Unit Precision</span>
+              </div>
+              <div className="flex h-20 items-end gap-2 pt-2" aria-hidden="true">
+                {[38, 65, 24, 82, 46, 92, 54].map((h, idx) => (
+                  <div key={idx} className="flex-1 flex flex-col items-center gap-1">
+                    <div
+                      className="w-full rounded-t bg-indigo-500/80 dark:bg-indigo-400/80"
+                      style={{ height: `${h}%` }}
+                    />
+                  </div>
+                ))}
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Track bank, UPI, and cash accounts with month filters, CSV import/export, and split settlements.
+              </p>
+            </div>
+
+            {/* Academic Calculator Preview */}
+            <div className="rounded-xl border border-border bg-muted/30 p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold">AcademicOS Required ESA</span>
+                <Badge variant="outline" className="text-[10px]">PES Scheme</Badge>
+              </div>
+              <div className="space-y-1.5 text-xs">
+                <div className="flex justify-between rounded border border-border bg-card px-2.5 py-1.5">
+                  <span>DBMS (Internal: 42.5/50)</span>
+                  <span className="font-mono font-medium">A: 75/100 • S: 95/100</span>
+                </div>
+                <div className="flex justify-between rounded border border-border bg-card px-2.5 py-1.5">
+                  <span>ML &amp; Lab (5 Cr: ESA+Lab/120×50)</span>
+                  <span className="font-mono font-medium">76.58%</span>
+                </div>
+                <div className="flex justify-between rounded border border-border bg-card px-2.5 py-1.5 text-amber-600 dark:text-amber-400">
+                  <span>Computer Networks (13/19)</span>
+                  <span className="font-mono font-medium">Attend next 5 classes</span>
+                </div>
               </div>
             </div>
-            <div className="rounded-xl border border-border bg-muted/30 p-4 space-y-2">
-              <div className="text-xs font-medium text-muted-foreground">AcademicOS &amp; CareerOS</div>
-              <div className="text-2xl font-bold text-indigo-600 dark:text-indigo-400">8.85 CGPA</div>
-              <div className="text-xs text-muted-foreground">
-                Standard &amp; 5-credit lab scaling • Placement eligibility checked automatically
-              </div>
-            </div>
-            <div className="rounded-xl border border-border bg-muted/30 p-4 space-y-2">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+
+            {/* Smart Capture Approval Staging Preview */}
+            <div className="rounded-xl border border-border bg-muted/30 p-4 space-y-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
                 <Link2 className="h-3.5 w-3.5 text-indigo-500" />
-                Smart Capture Example
+                Smart Capture Review Queue
               </div>
-              <div className="text-sm font-semibold">Upload 1 Flight Ticket →</div>
-              <div className="text-xs text-muted-foreground">
-                Proposes a Calendar trip, Travel expense, and Check-in checklist for your approval.
+              <div className="rounded-lg border border-border bg-card p-2.5 text-xs space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium">IndiGo_BLR_DEL_Ticket.pdf</span>
+                  <Badge variant="warning" className="text-[10px]">Staged</Badge>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Proposes ₹5,450 travel expense, 07:00 AM IST calendar flight, and check-in checklist — edit &amp; approve before saving.
+                </p>
               </div>
+              <p className="text-[11px] text-muted-foreground">
+                Nothing is written to FinanceOS, TimeOS, or VaultOS until you explicitly approve it.
+              </p>
             </div>
           </div>
         </section>
@@ -211,9 +277,19 @@ export default async function LandingPage() {
               </Button>
             </div>
           </div>
-          <div className="border-t border-border pt-3 flex flex-wrap justify-between gap-2 text-[11px] text-muted-foreground">
+          <div className="border-t border-border pt-3 flex flex-wrap justify-between gap-3 text-[11px] text-muted-foreground">
             <span>LifeOS — Built by Prabhanjan</span>
-            <span>Terms: Personal productivity tool; no banking credentials or automated job submissions.</span>
+            <div className="flex flex-wrap items-center gap-4">
+              <Link href="/privacy" className="hover:text-foreground underline">
+                Privacy Policy
+              </Link>
+              <Link href="/terms" className="hover:text-foreground underline">
+                Terms of Service
+              </Link>
+              <Link href="/login?mode=signup" className="hover:text-foreground underline">
+                Create Free Account
+              </Link>
+            </div>
           </div>
         </footer>
       </main>

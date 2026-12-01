@@ -4,7 +4,11 @@ import {
   DEFAULT_PES_GRADE_BOUNDARIES,
   DEFAULT_PES_STANDARD_TEMPLATE,
 } from "@/lib/domain/academic";
-import { getCurrentMonthKey } from "@/lib/utils";
+import {
+  formatDateKeyInTz,
+  getCurrentMonthKey,
+  zonedDateTimeToUtcIso,
+} from "@/lib/utils";
 import type {
   AiConversation,
   AiMessage,
@@ -75,15 +79,17 @@ export interface DemoStoreState {
   auditLogs: AuditLogItem[];
 }
 
-function daysFromNowIso(days: number, hour = 10): string {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  d.setHours(hour, 0, 0, 0);
-  return d.toISOString();
+function dateOnlyDaysFromNow(days: number, timezone: string = "Asia/Kolkata"): string {
+  const todayYmd = formatDateKeyInTz(new Date(), timezone);
+  const [y, m, d] = todayYmd.split("-").map(Number);
+  const shifted = new Date(Date.UTC(y, m - 1, d + days, 12, 0, 0));
+  return shifted.toISOString().slice(0, 10);
 }
 
-function dateOnlyDaysFromNow(days: number): string {
-  return daysFromNowIso(days).slice(0, 10);
+function daysFromNowIso(days: number, hour = 10, timezone: string = "Asia/Kolkata"): string {
+  const ymd = dateOnlyDaysFromNow(days, timezone);
+  const hh = `${String(hour).padStart(2, "0")}:00`;
+  return zonedDateTimeToUtcIso(ymd, hh, timezone);
 }
 
 function createInitialDemoState(): DemoStoreState {
@@ -257,6 +263,7 @@ function createInitialDemoState(): DemoStoreState {
       dashboard_layout: {
         widgets: [
           "ai_briefing",
+          "spending_trend",
           "finance_summary",
           "today_tasks",
           "upcoming_events",
@@ -532,7 +539,7 @@ function createInitialDemoState(): DemoStoreState {
         description: "Solve past ISA-2 numerical problems",
         status: "in_progress",
         priority: "urgent",
-        due_at: daysFromNowIso(1, 18),
+        due_at: daysFromNowIso(0, 18),
         estimated_minutes: 90,
         tags: ["OS", "ISA-2"],
         subtasks: [
@@ -820,9 +827,15 @@ function createInitialDemoState(): DemoStoreState {
         mime_type: "application/pdf",
         size_bytes: 184220,
         ocr_status: "completed",
-        extracted_text: "IndiGo E-Ticket PNR K8M4QX BLR -> DEL Fare INR 5450.00 Departure 07:00 Terminal 1",
-        summary: "IndiGo flight ticket BLR to DEL (PNR K8M4QX), total fare ₹5,450.",
-        structured_metadata: { pnr: "K8M4QX", amount_minor: 545000, route: "BLR -> DEL" },
+        extracted_text: `IndiGo E-Ticket PNR K8M4QX BLR -> DEL Date ${dateOnlyDaysFromNow(8)} Fare INR 5450.00 Departure 07:00 AM IST Terminal 1`,
+        summary: "IndiGo flight ticket BLR to DEL (PNR K8M4QX), 07:00 AM IST departure, total fare ₹5,450.",
+        structured_metadata: {
+          pnr: "K8M4QX",
+          amount_minor: 545000,
+          route: "BLR -> DEL",
+          departure_date: dateOnlyDaysFromNow(8),
+          departure_time: "07:00 AM IST",
+        },
         tags: ["travel", "indigo", "hackathon"],
         is_archived: false,
         created_at: daysFromNowIso(-6),

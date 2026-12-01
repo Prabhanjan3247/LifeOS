@@ -26,10 +26,12 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Input, Select } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
+  formatDateKeyInTz,
   formatDateTimeInTz,
   formatRelativeDate,
   formatTimeInTz,
   toDateTimeLocalInput,
+  zonedDateTimeToUtcIso,
 } from "@/lib/utils";
 import type { CalendarEvent, FocusSession, Project, TaskItem } from "@/types/lifeos";
 
@@ -58,6 +60,13 @@ function TimeContent() {
   const [editingTask, setEditingTask] = React.useState<TaskItem | null>(null);
   const [eventModal, setEventModal] = React.useState(false);
   const [editingEvent, setEditingEvent] = React.useState<CalendarEvent | null>(null);
+  const [projectModal, setProjectModal] = React.useState(false);
+
+  // Project Form
+  const [projName, setProjName] = React.useState("");
+  const [projDesc, setProjDesc] = React.useState("");
+  const [projDomain, setProjDomain] = React.useState<Project["domain"]>("general");
+  const [projMilestonesText, setProjMilestonesText] = React.useState("");
 
   // Task Form
   const [title, setTitle] = React.useState("");
@@ -255,7 +264,7 @@ function TimeContent() {
               id: editingTask.id,
               title,
               priority,
-              due_at: dueAt ? new Date(dueAt).toISOString() : null,
+              due_at: dueAt ? zonedDateTimeToUtcIso(dueAt, "18:00", timezone) : null,
               subtasks: parsedSubtasks,
             }
           : {
@@ -263,7 +272,7 @@ function TimeContent() {
               title,
               priority,
               project_id: projectId || null,
-              due_at: dueAt ? new Date(dueAt).toISOString() : null,
+              due_at: dueAt ? zonedDateTimeToUtcIso(dueAt, "18:00", timezone) : null,
               recurrence_rule: recurrence || null,
               subtasks: parsedSubtasks,
             }
@@ -338,8 +347,42 @@ function TimeContent() {
     setEventModal(true);
   }
 
+  async function handleCreateProject(e: React.FormEvent) {
+    e.preventDefault();
+    const milestones = projMilestonesText
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((mTitle) => ({ id: crypto.randomUUID(), title: mTitle, done: false }));
+    const res = await fetch("/api/time", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: "project",
+        name: projName,
+        description: projDesc,
+        domain: projDomain,
+        milestones,
+      }),
+    });
+    if (res.ok) {
+      toast.success("Project & milestones created");
+      setProjectModal(false);
+      setProjName("");
+      setProjDesc("");
+      setProjMilestonesText("");
+      void loadTime();
+    }
+  }
+
   async function handleSaveEvent(e: React.FormEvent) {
     e.preventDefault();
+    const toTzIso = (val: string) => {
+      const [d, t] = val.split("T");
+      return d ? zonedDateTimeToUtcIso(d, t || "09:00", timezone) : new Date().toISOString();
+    };
+    const startIso = toTzIso(evStart);
+    const endIso = toTzIso(evEnd);
     const res = await fetch("/api/time", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -349,16 +392,16 @@ function TimeContent() {
               kind: "update_event",
               id: editingEvent.id,
               title: evTitle,
-              start_at: evStart,
-              end_at: evEnd,
+              start_at: startIso,
+              end_at: endIso,
               category: evCat,
               location: evLocation,
             }
           : {
               kind: "event",
               title: evTitle,
-              start_at: evStart,
-              end_at: evEnd,
+              start_at: startIso,
+              end_at: endIso,
               category: evCat,
               location: evLocation,
             }
@@ -445,11 +488,11 @@ function TimeContent() {
     d.setDate(startOfWeek.getDate() + i);
     return {
       label: d.toLocaleDateString(locale, { weekday: "short", day: "numeric", month: "short" }),
-      dateKey: d.toISOString().slice(0, 10),
+      dateKey: formatDateKeyInTz(d, timezone),
     };
   });
 
-  const dailyKey = anchorDate.toISOString().slice(0, 10);
+  const dailyKey = formatDateKeyInTz(anchorDate, timezone);
 
   return (
     <div className="space-y-6">
@@ -619,8 +662,11 @@ function TimeContent() {
           </div>
 
           <Card>
-            <CardHeader>
+            <CardHeader className="flex-row items-center justify-between">
               <CardTitle>Projects &amp; Milestones</CardTitle>
+              <Button size="sm" variant="outline" onClick={() => setProjectModal(true)}>
+                <Plus className="h-3.5 w-3.5" /> New Project
+              </Button>
             </CardHeader>
             <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {projects.map((p) => (
@@ -693,42 +739,44 @@ function TimeContent() {
 
             <CardContent>
               {calendarScope === "monthly" && (
-                <div className="grid grid-cols-7 gap-1 text-xs">
-                  {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => (
-                    <div key={d} className="p-1.5 text-center font-semibold text-muted-foreground">
-                      {d}
-                    </div>
-                  ))}
-                  {monthGridCells.map((cell, i) => {
-                    if (!cell) {
-                      return <div key={`empty-${i}`} className="min-h-[76px] rounded border border-border/40 bg-muted/20" />;
-                    }
-                    const dayEvents = sortedEvents.filter(
-                      (ev) => ev.start_at.slice(0, 10) === cell.dateKey
-                    );
-                    return (
-                      <div
-                        key={cell.dateKey}
-                        className="min-h-[76px] rounded border border-border p-1.5 space-y-1 bg-card"
-                      >
-                        <div className="font-mono text-[11px] font-semibold">{cell.dayNum}</div>
-                        {dayEvents.map((ev) => (
-                          <button
-                            key={ev.id}
-                            type="button"
-                            onClick={() => openEditEventModal(ev)}
-                            className={`block w-full truncate rounded px-1 py-0.5 text-left text-[10px] ${
-                              conflictIds.has(ev.id)
-                                ? "bg-amber-500/20 text-amber-800 dark:text-amber-300"
-                                : "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
-                            }`}
-                          >
-                            {formatTimeInTz(ev.start_at, timezone, locale)} {ev.title}
-                          </button>
-                        ))}
+                <div className="overflow-x-auto pb-1">
+                  <div className="grid min-w-[640px] grid-cols-7 gap-1 text-xs">
+                    {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => (
+                      <div key={d} className="p-1.5 text-center font-semibold text-muted-foreground">
+                        {d}
                       </div>
-                    );
-                  })}
+                    ))}
+                    {monthGridCells.map((cell, i) => {
+                      if (!cell) {
+                        return <div key={`empty-${i}`} className="min-h-[76px] rounded border border-border/40 bg-muted/20" />;
+                      }
+                      const dayEvents = sortedEvents.filter(
+                        (ev) => formatDateKeyInTz(ev.start_at, timezone) === cell.dateKey
+                      );
+                      return (
+                        <div
+                          key={cell.dateKey}
+                          className="min-h-[76px] rounded border border-border p-1.5 space-y-1 bg-card"
+                        >
+                          <div className="font-mono text-[11px] font-semibold">{cell.dayNum}</div>
+                          {dayEvents.map((ev) => (
+                            <button
+                              key={ev.id}
+                              type="button"
+                              onClick={() => openEditEventModal(ev)}
+                              className={`block w-full truncate rounded px-1 py-0.5 text-left text-[10px] ${
+                                conflictIds.has(ev.id)
+                                  ? "bg-amber-500/20 text-amber-800 dark:text-amber-300"
+                                  : "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
+                              }`}
+                            >
+                              {formatTimeInTz(ev.start_at, timezone, locale)} {ev.title}
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
@@ -736,7 +784,7 @@ function TimeContent() {
                 <div className="grid gap-2 md:grid-cols-7">
                   {weekDays.map((wd) => {
                     const dayEvents = sortedEvents.filter(
-                      (ev) => ev.start_at.slice(0, 10) === wd.dateKey
+                      (ev) => formatDateKeyInTz(ev.start_at, timezone) === wd.dateKey
                     );
                     return (
                       <div key={wd.dateKey} className="rounded-lg border border-border p-2 space-y-2 min-h-[140px]">
@@ -766,13 +814,13 @@ function TimeContent() {
 
               {calendarScope === "daily" && (
                 <div className="space-y-2">
-                  {sortedEvents.filter((ev) => ev.start_at.slice(0, 10) === dailyKey).length === 0 ? (
+                  {sortedEvents.filter((ev) => formatDateKeyInTz(ev.start_at, timezone) === dailyKey).length === 0 ? (
                     <p className="py-6 text-center text-xs text-muted-foreground">
                       No events scheduled for {dailyKey}.
                     </p>
                   ) : (
                     sortedEvents
-                      .filter((ev) => ev.start_at.slice(0, 10) === dailyKey)
+                      .filter((ev) => formatDateKeyInTz(ev.start_at, timezone) === dailyKey)
                       .map((ev) => (
                         <div key={ev.id} className="flex items-center justify-between rounded-lg border border-border p-3 text-xs">
                           <div>
@@ -1094,6 +1142,64 @@ function TimeContent() {
             </div>
             <Button type="submit" className="w-full">
               {editingEvent ? "Update Event" : "Save Event"}
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Create Project Modal */}
+      <Dialog open={projectModal} onOpenChange={setProjectModal}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Create Project &amp; Milestones</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleCreateProject} className="space-y-3">
+            <div>
+              <label htmlFor="proj-name" className="text-xs font-medium">Project Name</label>
+              <Input
+                id="proj-name"
+                placeholder="e.g. Cloud Architecture Capstone"
+                value={projName}
+                onChange={(e) => setProjName(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <label htmlFor="proj-desc" className="text-xs font-medium">Description</label>
+              <Input
+                id="proj-desc"
+                placeholder="Scope, goals, or deliverables"
+                value={projDesc}
+                onChange={(e) => setProjDesc(e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="proj-domain" className="text-xs font-medium">Domain</label>
+              <Select
+                id="proj-domain"
+                value={projDomain}
+                onChange={(e) => setProjDomain(e.target.value as Project["domain"])}
+              >
+                <option value="general">General</option>
+                <option value="academic">Academic</option>
+                <option value="career">Career</option>
+                <option value="finance">Finance</option>
+                <option value="personal">Personal</option>
+              </Select>
+            </div>
+            <div>
+              <label htmlFor="proj-milestones" className="text-xs font-medium">Milestones (one per line)</label>
+              <textarea
+                id="proj-milestones"
+                rows={3}
+                value={projMilestonesText}
+                onChange={(e) => setProjMilestonesText(e.target.value)}
+                placeholder="Design API schema&#10;Ship MVP&#10;Write E2E tests"
+                className="flex w-full rounded-lg border border-border bg-background px-3 py-2 text-xs"
+              />
+            </div>
+            <Button type="submit" className="w-full">
+              Create Project
             </Button>
           </form>
         </DialogContent>

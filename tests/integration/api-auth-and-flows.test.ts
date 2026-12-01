@@ -134,5 +134,49 @@ describe("API authorization, validation & cross-module integration", () => {
     );
     expect(json.data.proposals).toHaveLength(1);
     expect(json.data.proposals[0].status).toBe("pending");
+
+    // Follow-up in same conversation: "And in October 2026?" retains Food & Dining category
+    const followUpRes = await postAi(
+      new Request("http://localhost/api/ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          conversationId: json.data.conversationId,
+          message: "And in October 2026?",
+        }),
+      })
+    );
+    expect(followUpRes.status).toBe(200);
+    const followUpJson = await followUpRes.json();
+    expect(followUpJson.data.reply).toContain("Food & Dining (2026-10)");
+    expect(followUpJson.data.reply).toContain("₹0");
+
+    // Month comparison query
+    const compareRes = await postAi(
+      new Request("http://localhost/api/ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          conversationId: json.data.conversationId,
+          message: "Compare November 2026 and October 2026",
+        }),
+      })
+    );
+    const compareJson = await compareRes.json();
+    expect(compareJson.data.reply).toContain("2026-11 vs 2026-10");
+  });
+
+  it("returns categorized Overdue/Due Today/Upcoming tasks, course names, and consistent flight time in Dashboard", async () => {
+    mockCookies.set(DEMO_COOKIE_NAME, "1");
+    const res = await getDashboard();
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.data.overdueTasks.length).toBeGreaterThanOrEqual(1);
+    expect(json.data.dueTodayTasks.length).toBeGreaterThanOrEqual(1);
+    expect(json.data.upcomingAssessments.some((a: { courseCode?: string }) => Boolean(a.courseCode))).toBe(true);
+    const flightEv = json.data.upcomingEvents.find((e: { title: string }) => e.title.includes("IndiGo Flight"));
+    expect(flightEv).toBeDefined();
+    // 07:00 AM IST is 01:30 UTC
+    expect(flightEv.start_at).toContain("T01:30:00.000Z");
   });
 });

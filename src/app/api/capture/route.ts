@@ -27,7 +27,8 @@ export async function POST(req: Request) {
     const result = classifyAndExtractCapture(
       body.text,
       safeFileName,
-      profile.currency || "INR"
+      profile.currency || "INR",
+      profile.timezone || "Asia/Kolkata"
     );
 
     const stagedDocId = crypto.randomUUID();

@@ -117,6 +117,47 @@ describe("AcademicOS PES University Standard & 5-Credit Lab Grading", () => {
     expect(reqA.achievable).toBe(true);
     expect(reqA.requiredEsaMarks).toBe(88.2);
 
+    // Regression: Standard non-lab course DBMS (34/40 ISA1 + 33/40 ISA2 + 9/10 Assign = 42.5/50 internal)
+    const dbmsAssessments: Assessment[] = [
+      { id: "d1", user_id: "u1", course_id: "c-std", title: "ISA 1", kind: "isa", max_marks: 40, obtained_marks: 34, weight_pct: 20, status: "completed" },
+      { id: "d2", user_id: "u1", course_id: "c-std", title: "ISA 2", kind: "isa", max_marks: 40, obtained_marks: 33, weight_pct: 20, status: "completed" },
+      { id: "d3", user_id: "u1", course_id: "c-std", title: "Assignments", kind: "assignment", max_marks: 10, obtained_marks: 9, weight_pct: 10, status: "completed" },
+      { id: "d4", user_id: "u1", course_id: "c-std", title: "ESA", kind: "esa", max_marks: 100, obtained_marks: null, weight_pct: 50, status: "upcoming" },
+    ];
+    const reqDbmsS = computeRequiredEsaMarks(standardCourse, dbmsAssessments, DEFAULT_PES_GRADE_BOUNDARIES, "S");
+    const reqDbmsA = computeRequiredEsaMarks(standardCourse, dbmsAssessments, DEFAULT_PES_GRADE_BOUNDARIES, "A");
+    const reqDbmsB = computeRequiredEsaMarks(standardCourse, dbmsAssessments, DEFAULT_PES_GRADE_BOUNDARIES, "B");
+    const reqDbmsE = computeRequiredEsaMarks(standardCourse, dbmsAssessments, DEFAULT_PES_GRADE_BOUNDARIES, "E");
+    expect(reqDbmsS.achievable).toBe(true);
+    expect(reqDbmsS.requiredEsaMarks).toBe(95);
+    expect(reqDbmsA.achievable).toBe(true);
+    expect(reqDbmsA.requiredEsaMarks).toBe(75);
+    expect(reqDbmsB.achievable).toBe(true);
+    expect(reqDbmsB.requiredEsaMarks).toBe(55);
+    // Already achieved grade E (40%): 42.5 internal >= 40
+    expect(reqDbmsE.alreadyAchieved).toBe(true);
+    expect(reqDbmsE.requiredEsaMarks).toBe(0);
+
+    // Unreachable when > 100 AND missing-internal warning
+    const lowPartial: Assessment[] = [
+      { id: "lp1", user_id: "u1", course_id: "c-std", title: "ISA 1", kind: "isa", max_marks: 40, obtained_marks: 30, weight_pct: 20, status: "completed" },
+      { id: "lp2", user_id: "u1", course_id: "c-std", title: "ISA 2", kind: "isa", max_marks: 40, obtained_marks: null, weight_pct: 20, status: "upcoming" },
+      { id: "lp3", user_id: "u1", course_id: "c-std", title: "ESA", kind: "esa", max_marks: 100, obtained_marks: null, weight_pct: 50, status: "upcoming" },
+    ];
+    const unreachableS = computeRequiredEsaMarks(standardCourse, lowPartial, DEFAULT_PES_GRADE_BOUNDARIES, "S");
+    expect(unreachableS.achievable).toBe(false);
+    expect(unreachableS.hasMissingInternalOrLab).toBe(true);
+
+    // Hypothetical what-if marks preserve actual completion & actual grade separately
+    const simRes = computeCourseScore(standardCourse, dbmsAssessments, DEFAULT_PES_GRADE_BOUNDARIES, { d4: 80 });
+    expect(simRes.hasSimulation).toBe(true);
+    expect(simRes.isActualComplete).toBe(false);
+    expect(simRes.actualCompletedWeightPct).toBe(50);
+    expect(simRes.completedWeightPct).toBe(100);
+    expect(simRes.projectedPercentage).toBe(82.5);
+    expect(simRes.actualPercentage).toBe(85); // 42.5 / 50 * 100 = 85% actual so far
+    expect(simRes.actualGrade).toBe("A");
+
     const semesters: Semester[] = [
       { id: "s4", user_id: "u1", name: "Sem 4", term_number: 4, is_current: false, recorded_sgpa: 8.85, recorded_credits: 20 },
       { id: "s5", user_id: "u1", name: "Sem 5", term_number: 5, is_current: true },

@@ -18,7 +18,14 @@ function LoginForm() {
   const searchParams = useSearchParams();
   const supabaseReady = isSupabaseConfigured();
 
-  const [mode, setMode] = React.useState<"signin" | "signup" | "reset">("signin");
+  const initialModeParam = searchParams.get("mode");
+  const [mode, setMode] = React.useState<"signin" | "signup" | "reset">(
+    initialModeParam === "signup"
+      ? "signup"
+      : initialModeParam === "reset"
+        ? "reset"
+        : "signin"
+  );
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [fullName, setFullName] = React.useState("");
@@ -43,8 +50,11 @@ function LoginForm() {
   }, [router]);
 
   React.useEffect(() => {
-    if (searchParams.get("mode") === "demo") {
+    const m = searchParams.get("mode");
+    if (m === "demo") {
       void handleDemoEnter();
+    } else if (m === "signup" || m === "reset" || m === "signin") {
+      setMode(m);
     }
   }, [searchParams, handleDemoEnter]);
 

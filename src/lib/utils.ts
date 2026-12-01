@@ -165,6 +165,65 @@ export function toDateTimeLocalInput(isoDate: string, timezone: string = "Asia/K
   }
 }
 
+export function formatDateKeyInTz(isoDate: string | Date, timezone: string = "Asia/Kolkata"): string {
+  const date = typeof isoDate === "string" ? new Date(isoDate) : isoDate;
+  if (Number.isNaN(date.getTime())) {
+    return typeof isoDate === "string" ? isoDate.slice(0, 10) : new Date().toISOString().slice(0, 10);
+  }
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(date);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "01";
+    return `${get("year")}-${get("month")}-${get("day")}`;
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+
+function getTzWallClockUtcMs(utcMs: number, timezone: string): number {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date(utcMs));
+  const getNum = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? "0");
+  const hour = getNum("hour") % 24;
+  return Date.UTC(getNum("year"), getNum("month") - 1, getNum("day"), hour, getNum("minute"), getNum("second"), 0);
+}
+
+/**
+ * Converts a local wall-clock date ("YYYY-MM-DD") and optional time ("HH:MM") in an IANA
+ * timezone (or explicit offset like "+05:30") into an exact UTC ISO timestamp.
+ */
+export function zonedDateTimeToUtcIso(
+  dateYmd: string,
+  timeHm: string = "12:00",
+  timezone: string = "Asia/Kolkata"
+): string {
+  const [y, m, d] = dateYmd.split("-").map(Number);
+  const [hh, mm] = (timeHm || "12:00").split(":").map(Number);
+  if (!y || !m || !d) return new Date().toISOString();
+
+  const targetWallUtcMs = Date.UTC(y, m - 1, d, Number.isFinite(hh) ? hh : 12, Number.isFinite(mm) ? mm : 0, 0, 0);
+  try {
+    const offset1 = getTzWallClockUtcMs(targetWallUtcMs, timezone) - targetWallUtcMs;
+    const candidate1 = targetWallUtcMs - offset1;
+    const offset2 = getTzWallClockUtcMs(candidate1, timezone) - candidate1;
+    return new Date(targetWallUtcMs - offset2).toISOString();
+  } catch {
+    return new Date(targetWallUtcMs).toISOString();
+  }
+}
+
 const AUDIT_ACTION_LABELS: Record<string, string> = {
   "finance.transaction_created": "Recorded a transaction",
   "finance.transaction_updated": "Updated a transaction",
@@ -174,6 +233,10 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   "finance.csv_imported": "Imported bank CSV transactions",
   "time.task_created": "Created a task",
   "time.task_updated": "Updated a task",
+  "time.project_created": "Created a project",
+  "academics.course_updated": "Updated course details",
+  "academics.semester_updated": "Updated semester record",
+  "academics.assessment_updated": "Updated assessment details",
   "vault.document_uploaded": "Uploaded a document to Vault",
   "smart_capture.analyzed": "Analyzed an uploaded capture",
   "smart_capture.approved_flight_bundle": "Approved travel capture bundle",

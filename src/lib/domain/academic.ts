@@ -83,11 +83,16 @@ export interface CourseScoreResult {
   title: string;
   credits: number;
   hasLab: boolean;
-  /** Marks earned out of total possible weight completed so far */
+  /** Marks earned out of total possible weight completed so far (including what-if if passed) */
   weightedObtainedMarks: number;
   completedWeightPct: number;
-  /** Normalized percentage across completed assessments (or final /100 when all are graded) */
+  /** Weight & percentage strictly from saved actual assessments (unaffected by what-if) */
+  actualCompletedWeightPct: number;
+  actualPercentage: number | null;
+  actualGrade: string;
+  /** Simulated percentage including what-if overrides */
   projectedPercentage: number;
+  hasSimulation: boolean;
   /** True only when all course assessments have actual marks (no missing assessments, no what-if overrides) */
   isActualComplete: boolean;
   internalMarksObtained: number;
@@ -213,6 +218,20 @@ export function computeCourseScore(
     }
   }
 
+  let actualCompletedWeightPct = completedWeightPct;
+  let actualPercentage: number | null =
+    completedWeightPct > 0
+      ? Math.round(((weightedObtainedMarks / completedWeightPct) * 100) * 10000) / 10000
+      : null;
+  let actualGrade = completedWeightPct > 0 ? resolveGradeFromBoundaries(actualPercentage ?? 0, boundaries).grade : "N/A";
+
+  if (usedOverride) {
+    const baseline = computeCourseScore(course, assessments, boundaries, undefined, options);
+    actualCompletedWeightPct = baseline.completedWeightPct;
+    actualPercentage = baseline.completedWeightPct > 0 ? baseline.projectedPercentage : null;
+    actualGrade = baseline.grade;
+  }
+
   const projectedPercentage =
     completedWeightPct > 0
       ? Math.round(((weightedObtainedMarks / completedWeightPct) * 100) * 10000) / 10000
@@ -231,7 +250,11 @@ export function computeCourseScore(
     hasLab: Boolean(course.has_lab || grouped.has("esa_lab")),
     weightedObtainedMarks: Math.round(weightedObtainedMarks * 10000) / 10000,
     completedWeightPct: Math.round(completedWeightPct * 100) / 100,
+    actualCompletedWeightPct: Math.round(actualCompletedWeightPct * 100) / 100,
+    actualPercentage,
+    actualGrade,
     projectedPercentage,
+    hasSimulation: usedOverride,
     isActualComplete,
     internalMarksObtained: Math.round(internalMarksObtained * 10000) / 10000,
     internalMarksMax: Math.round(internalMarksMax * 100) / 100,
@@ -337,12 +360,23 @@ export interface RequiredEsaResult {
   requiredEsaMarks: number;
   maxEsaMarks: number;
   achievable: boolean;
+  alreadyAchieved: boolean;
+  hasMissingInternalOrLab: boolean;
+  assumptions: string[];
+  internalMarksObtained: number;
+  internalMarksMax: number;
   note: string;
+}
+
+function ceilTwoDecimalsSafe(val: number): number {
+  if (val <= 1e-9) return 0;
+  return Math.ceil((val - 1e-9) * 100) / 100;
 }
 
 /**
  * Calculates the exact ESA score required to hit a target grade in a course,
- * respecting combined ESA + Lab scaling for 5-credit lab courses.
+ * respecting combined ESA + Lab scaling for 5-credit lab courses as well as
+ * standard 40/40/10/100 PES grading: (Target - Internal) * 2.
  */
 export function computeRequiredEsaMarks(
   course: Course,
@@ -361,30 +395,57 @@ export function computeRequiredEsaMarks(
       requiredEsaMarks: 0,
       maxEsaMarks: 100,
       achievable: false,
+      alreadyAchieved: false,
+      hasMissingInternalOrLab: false,
+      assumptions: [],
+      internalMarksObtained: 0,
+      internalMarksMax: 50,
       note: `Unknown grade '${targetGrade}'.`,
     };
   }
 
   const courseAssessments = assessments.filter((a) => a.course_id === course.id);
   const esa = courseAssessments.find((a) => a.kind === "esa");
-  if (!esa) {
+  if (!esa || esa.max_marks <= 0) {
     return {
       targetGrade,
       targetMinPct: targetBoundary.min_percentage,
       requiredEsaMarks: 0,
       maxEsaMarks: 100,
       achievable: false,
+      alreadyAchieved: false,
+      hasMissingInternalOrLab: true,
+      assumptions: ["No ESA assessment configured for this course."],
+      internalMarksObtained: 0,
+      internalMarksMax: 50,
       note: "No ESA assessment configured for this course.",
     };
   }
 
   let internalObtained = 0;
+  let internalMax = 0;
+  const missingInternalTitles: string[] = [];
+
   for (const a of courseAssessments) {
-    if (a.id === esa.id || a.scaling_group === esa.scaling_group) continue;
+    if (a.id === esa.id) continue;
+    // Only skip assessments in the SAME non-null scaling group (e.g. Lab paired with ESA)
+    if (esa.scaling_group && a.scaling_group === esa.scaling_group) continue;
+    if (a.max_marks <= 0) continue;
+
+    internalMax += a.weight_pct;
     const raw = whatIfOverrides?.[a.id] ?? a.obtained_marks;
-    if (raw !== null && raw !== undefined && a.max_marks > 0) {
-      internalObtained += (Math.max(0, Math.min(raw, a.max_marks)) / a.max_marks) * a.weight_pct;
+    if (raw === null || raw === undefined) {
+      missingInternalTitles.push(a.title);
+      continue;
     }
+    internalObtained += (Math.max(0, Math.min(raw, a.max_marks)) / a.max_marks) * a.weight_pct;
+  }
+
+  const assumptions: string[] = [];
+  if (missingInternalTitles.length > 0) {
+    assumptions.push(
+      `Missing ${missingInternalTitles.join(", ")} mark(s); assumes 0 until entered or simulated.`
+    );
   }
 
   const neededFromFinalBlock = Math.max(0, targetBoundary.min_percentage - internalObtained);
@@ -396,41 +457,64 @@ export function computeRequiredEsaMarks(
       50;
     const totalGroupMax = groupMembers.reduce((acc, m) => acc + m.max_marks, 0);
     const labMember = groupMembers.find((m) => m.id !== esa.id);
-    const labMarks = labMember
-      ? (whatIfOverrides?.[labMember.id] ?? labMember.obtained_marks ?? 0)
+    const rawLabMarks = labMember ? (whatIfOverrides?.[labMember.id] ?? labMember.obtained_marks) : null;
+    const labMissing = Boolean(labMember && (rawLabMarks === null || rawLabMarks === undefined));
+    const labMarks = rawLabMarks !== null && rawLabMarks !== undefined
+      ? Math.max(0, Math.min(rawLabMarks, labMember?.max_marks ?? 20))
       : 0;
+
+    if (labMissing && labMember) {
+      assumptions.push(`Missing ${labMember.title} mark; assumes 0/${labMember.max_marks}.`);
+    }
 
     // ((ESA + Lab) / totalGroupMax) * groupWeight >= neededFromFinalBlock
     const neededCombined = (neededFromFinalBlock / groupWeight) * totalGroupMax;
-    const requiredEsa = Math.ceil((neededCombined - labMarks) * 100) / 100;
+    const rawRequiredEsa = neededCombined - labMarks;
+    const alreadyAchieved = rawRequiredEsa <= 1e-9;
+    const requiredEsa = ceilTwoDecimalsSafe(rawRequiredEsa);
     const achievable = requiredEsa <= esa.max_marks;
-    const clamped = Math.max(0, requiredEsa);
 
     return {
       targetGrade: targetBoundary.grade,
       targetMinPct: targetBoundary.min_percentage,
-      requiredEsaMarks: clamped,
+      requiredEsaMarks: requiredEsa,
       maxEsaMarks: esa.max_marks,
       achievable,
-      note: achievable
-        ? `Need ${clamped}/${esa.max_marks} in ESA (with ${labMarks}/${labMember?.max_marks ?? 20} Lab) for grade ${targetBoundary.grade}.`
-        : `Not mathematically reachable (would require ${clamped}/${esa.max_marks} in ESA).`,
+      alreadyAchieved,
+      hasMissingInternalOrLab: missingInternalTitles.length > 0 || labMissing,
+      assumptions,
+      internalMarksObtained: Math.round(internalObtained * 100) / 100,
+      internalMarksMax: Math.round(internalMax * 100) / 100,
+      note: alreadyAchieved
+        ? `Already achieved grade ${targetBoundary.grade} threshold with current Internal + Lab marks.`
+        : achievable
+          ? `Need ${requiredEsa}/${esa.max_marks} in ESA (with ${labMarks}/${labMember?.max_marks ?? 20} Lab) for grade ${targetBoundary.grade}.`
+          : `Unreachable (would require ${requiredEsa}/${esa.max_marks} in ESA).`,
     };
   }
 
-  const requiredEsa = Math.ceil(((neededFromFinalBlock / esa.weight_pct) * esa.max_marks) * 100) / 100;
-  const clamped = Math.max(0, requiredEsa);
-  const achievable = clamped <= esa.max_marks;
+  const effectiveEsaWeight = esa.weight_pct > 0 ? esa.weight_pct : 50;
+  const rawRequiredEsa = (neededFromFinalBlock / effectiveEsaWeight) * esa.max_marks;
+  const alreadyAchieved = rawRequiredEsa <= 1e-9;
+  const requiredEsa = ceilTwoDecimalsSafe(rawRequiredEsa);
+  const achievable = requiredEsa <= esa.max_marks;
 
   return {
     targetGrade: targetBoundary.grade,
     targetMinPct: targetBoundary.min_percentage,
-    requiredEsaMarks: clamped,
+    requiredEsaMarks: requiredEsa,
     maxEsaMarks: esa.max_marks,
     achievable,
-    note: achievable
-      ? `Need ${clamped}/${esa.max_marks} in ESA for grade ${targetBoundary.grade}.`
-      : `Not mathematically reachable (would require ${clamped}/${esa.max_marks} in ESA).`,
+    alreadyAchieved,
+    hasMissingInternalOrLab: missingInternalTitles.length > 0,
+    assumptions,
+    internalMarksObtained: Math.round(internalObtained * 100) / 100,
+    internalMarksMax: Math.round(internalMax * 100) / 100,
+    note: alreadyAchieved
+      ? `Already achieved grade ${targetBoundary.grade} threshold with current internal marks.`
+      : achievable
+        ? `Need ${requiredEsa}/${esa.max_marks} in ESA for grade ${targetBoundary.grade}.`
+        : `Unreachable (would require ${requiredEsa}/${esa.max_marks} in ESA).`,
   };
 }
 

@@ -4,7 +4,50 @@ import { loadDashboardBundle } from "@/lib/data/repository";
 import { computeActualAndProjectedCgpa, computeSemesterSgpa } from "@/lib/domain/academic";
 import { computeDailySpendingSeries, computeMonthlySummary } from "@/lib/domain/finance";
 import { computeHabitStreak } from "@/lib/domain/habits";
-import { formatCurrencyMinor, getCurrentMonthKey, humanizeAuditAction } from "@/lib/utils";
+import { formatCurrencyMinor, formatDateKeyInTz, getCurrentMonthKey, humanizeAuditAction } from "@/lib/utils";
+
+function resolveEntityTarget(
+  entityType: string,
+  entityId: string | null | undefined,
+  bundle: Awaited<ReturnType<typeof loadDashboardBundle>>
+): { label: string; href: string } {
+  if (!entityId) return { label: entityType, href: "/timeline" };
+  if (entityType === "document") {
+    const doc = bundle.documents.find((d) => d.id === entityId);
+    return {
+      label: doc?.title || "Document",
+      href: `/vault?docId=${encodeURIComponent(entityId)}`,
+    };
+  }
+  if (entityType === "transaction") {
+    const tx = bundle.transactions.find((t) => t.id === entityId);
+    return {
+      label: tx?.merchant || "Transaction",
+      href: `/finance?tab=transactions&txId=${encodeURIComponent(entityId)}`,
+    };
+  }
+  if (entityType === "calendar_event") {
+    const ev = bundle.calendarEvents.find((e) => e.id === entityId);
+    return {
+      label: ev?.title || "Calendar Event",
+      href: `/time?tab=calendar&eventId=${encodeURIComponent(entityId)}`,
+    };
+  }
+  if (entityType === "task") {
+    const t = bundle.tasks.find((x) => x.id === entityId);
+    return {
+      label: t?.title || "Task",
+      href: `/time?tab=kanban&taskId=${encodeURIComponent(entityId)}`,
+    };
+  }
+  if (entityType === "skill") {
+    return { label: "Career Skill", href: "/career?tab=skills" };
+  }
+  if (entityType === "job_application") {
+    return { label: "Job Application", href: `/career?jobId=${encodeURIComponent(entityId)}` };
+  }
+  return { label: entityType, href: "/timeline" };
+}
 
 export async function GET() {
   try {
@@ -23,11 +66,21 @@ export async function GET() {
       bundle.gradingScheme
     );
 
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const todayTasks = bundle.tasks
+    const todayStr = formatDateKeyInTz(new Date(), tz);
+    const activeTasks = bundle.tasks
       .filter((t) => t.status !== "done")
-      .sort((a, b) => (a.due_at || "9999").localeCompare(b.due_at || "9999"))
-      .slice(0, 6);
+      .sort((a, b) => (a.due_at || "9999").localeCompare(b.due_at || "9999"));
+
+    const overdueTasks = activeTasks.filter(
+      (t) => t.due_at && formatDateKeyInTz(t.due_at, tz) < todayStr
+    );
+    const dueTodayTasks = activeTasks.filter(
+      (t) => t.due_at && formatDateKeyInTz(t.due_at, tz) === todayStr
+    );
+    const upcomingTasks = activeTasks.filter(
+      (t) => !t.due_at || formatDateKeyInTz(t.due_at, tz) > todayStr
+    );
+    const todayTasks = activeTasks.slice(0, 6);
 
     const upcomingEvents = [...bundle.calendarEvents]
       .filter((e) => new Date(e.end_at).getTime() >= Date.now())
@@ -37,11 +90,21 @@ export async function GET() {
     const upcomingAssessments = bundle.assessments
       .filter((a) => a.status === "upcoming")
       .sort((a, b) => (a.due_at || "9999").localeCompare(b.due_at || "9999"))
-      .slice(0, 5);
+      .slice(0, 5)
+      .map((a) => {
+        const course = bundle.courses.find((c) => c.id === a.course_id);
+        return {
+          ...a,
+          courseCode: course?.code ?? "",
+          courseTitle: course?.title ?? "",
+        };
+      });
 
     const habitProgress = bundle.habits.map((h) => {
       const logs = bundle.habitLogs.filter((l) => l.habit_id === h.id);
-      const completedToday = logs.some((l) => l.log_date.slice(0, 10) === todayStr && l.completed);
+      const completedToday = logs.some(
+        (l) => formatDateKeyInTz(l.log_date, tz) === todayStr && l.completed
+      );
       const streak = computeHabitStreak(logs);
       return {
         id: h.id,
@@ -74,13 +137,25 @@ export async function GET() {
         (financeSummary.remainingBudgetMinor !== null
           ? ` (${formatCurrencyMinor(financeSummary.remainingBudgetMinor, currency, locale)} remaining in budget).`
           : "."),
-      `${todayTasks.length} active task(s) and ${upcomingEvents.length} upcoming event(s) on your schedule.`,
+      `${overdueTasks.length > 0 ? `${overdueTasks.length} overdue, ` : ""}${dueTodayTasks.length} due today, and ${upcomingEvents.length} upcoming event(s).`,
       bundle.courses.length > 0
         ? `Actual Cumulative CGPA: ${cgpaSummary.actualCgpa !== null ? cgpaSummary.actualCgpa.toFixed(2) : "N/A"} • Projected Semester SGPA: ${sgpa.sgpa.toFixed(2)}.`
         : `${habitProgress.filter((h) => h.completedToday).length}/${habitProgress.length} habits checked off today.`,
     ];
 
     const availableBalanceMinor = bundle.accounts.reduce((acc, a) => acc + a.balance_minor, 0);
+
+    const connectedRecords = bundle.entityLinks.slice(0, 6).map((link) => {
+      const src = resolveEntityTarget(link.source_type, link.source_id, bundle);
+      const tgt = resolveEntityTarget(link.target_type, link.target_id, bundle);
+      return {
+        ...link,
+        sourceLabel: src.label,
+        sourceHref: src.href,
+        targetLabel: tgt.label,
+        targetHref: tgt.href,
+      };
+    });
 
     return ok({
       isDemo: ctx.isDemo,
@@ -93,6 +168,9 @@ export async function GET() {
         financeSummary.scheduledIncomeMinor -
         financeSummary.scheduledExpenseMinor,
       todayTasks,
+      overdueTasks,
+      dueTodayTasks,
+      upcomingTasks: upcomingTasks.slice(0, 6),
       upcomingEvents,
       upcomingAssessments,
       habitProgress,
@@ -103,10 +181,15 @@ export async function GET() {
       unreadNotificationsCount: bundle.notifications.filter((n) => !n.is_read).length,
       notifications: bundle.notifications.slice(0, 8),
       pendingApprovalsCount: bundle.approvalRequests.filter((a) => a.status === "pending").length,
-      activityFeed: bundle.auditLogs.slice(0, 8).map((log) => ({
-        ...log,
-        humanDescription: humanizeAuditAction(log.action),
-      })),
+      activityFeed: bundle.auditLogs.slice(0, 8).map((log) => {
+        const target = resolveEntityTarget(log.entity_type, log.entity_id, bundle);
+        return {
+          ...log,
+          humanDescription: humanizeAuditAction(log.action),
+          href: target.href,
+        };
+      }),
+      connectedRecords,
       entityLinksCount: bundle.entityLinks.length,
     });
   } catch (err) {

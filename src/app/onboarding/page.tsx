@@ -60,8 +60,9 @@ export default function OnboardingPage() {
         <CardContent>
           <form onSubmit={handleSave} className="space-y-5">
             <div className="space-y-1.5">
-              <label className="text-xs font-medium">Your Name</label>
+              <label htmlFor="onboard-name" className="text-xs font-medium">Your Name</label>
               <Input
+                id="onboard-name"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="e.g. Aarav Sharma"
@@ -70,7 +71,7 @@ export default function OnboardingPage() {
             </div>
 
             <div className="space-y-2">
-              <label className="text-xs font-medium">Primary Mode</label>
+              <span className="text-xs font-medium">Primary Mode</span>
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
@@ -107,8 +108,8 @@ export default function OnboardingPage() {
 
             <div className="grid gap-3 sm:grid-cols-3">
               <div className="space-y-1">
-                <label className="text-xs font-medium">Currency</label>
-                <Select value={currency} onChange={(e) => setCurrency(e.target.value)}>
+                <label htmlFor="onboard-currency" className="text-xs font-medium">Currency</label>
+                <Select id="onboard-currency" value={currency} onChange={(e) => setCurrency(e.target.value)}>
                   <option value="INR">INR (₹ Indian Format)</option>
                   <option value="USD">USD ($)</option>
                   <option value="EUR">EUR (€)</option>
@@ -116,8 +117,8 @@ export default function OnboardingPage() {
                 </Select>
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium">Timezone</label>
-                <Select value={timezone} onChange={(e) => setTimezone(e.target.value)}>
+                <label htmlFor="onboard-timezone" className="text-xs font-medium">Timezone</label>
+                <Select id="onboard-timezone" value={timezone} onChange={(e) => setTimezone(e.target.value)}>
                   <option value="Asia/Kolkata">Asia/Kolkata (IST)</option>
                   <option value="UTC">UTC</option>
                   <option value="America/New_York">America/New_York</option>
@@ -125,8 +126,9 @@ export default function OnboardingPage() {
                 </Select>
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium">LifeAI Provider</label>
+                <label htmlFor="onboard-ai" className="text-xs font-medium">LifeAI Provider</label>
                 <Select
+                  id="onboard-ai"
                   value={aiProvider}
                   onChange={(e) =>
                     setAiProvider(e.target.value as "none" | "openai" | "gemini" | "anthropic")

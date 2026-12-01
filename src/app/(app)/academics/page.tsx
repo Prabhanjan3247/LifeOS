@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   GraduationCap,
   History,
+  Pencil,
   Plus,
   Settings2,
   Trash2,
@@ -74,24 +75,29 @@ function AcademicsContent() {
 
   // Modals
   const [courseModal, setCourseModal] = React.useState(false);
+  const [editingCourse, setEditingCourse] = React.useState<Course | null>(null);
   const [semModal, setSemModal] = React.useState(false);
+  const [editingSem, setEditingSem] = React.useState<Semester | null>(null);
   const [assessmentModalCourseId, setAssessmentModalCourseId] = React.useState<string | null>(null);
+  const [editingAssessment, setEditingAssessment] = React.useState<Assessment | null>(null);
   const [bulkAttCourseId, setBulkAttCourseId] = React.useState<string | null>(null);
 
-  // Add Course form
+  // Course form
   const [code, setCode] = React.useState("");
   const [title, setTitle] = React.useState("");
   const [credits, setCredits] = React.useState("4");
   const [hasLab, setHasLab] = React.useState(false);
+  const [instructor, setInstructor] = React.useState("");
+  const [minAttPct, setMinAttPct] = React.useState("75");
   const [applyPes, setApplyPes] = React.useState(true);
 
-  // Add Semester form
+  // Add/Edit Semester form
   const [semName, setSemName] = React.useState("");
   const [semTerm, setSemTerm] = React.useState("3");
   const [semRecordedSgpa, setSemRecordedSgpa] = React.useState("");
   const [semRecordedCredits, setSemRecordedCredits] = React.useState("20");
 
-  // Add Assessment form
+  // Add/Edit Assessment form
   const [assTitle, setAssTitle] = React.useState("");
   const [assKind, setAssKind] = React.useState<Assessment["kind"]>("quiz");
   const [assMax, setAssMax] = React.useState("20");
@@ -180,6 +186,18 @@ function AcademicsContent() {
     }
   }
 
+  async function handleUpdateAttendanceStatus(id: string, status: AttendanceRecord["status"]) {
+    const res = await fetch("/api/academics", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "update_attendance", id, status }),
+    });
+    if (res.ok) {
+      toast.success(`Updated attendance to ${status}`);
+      void loadAcademics();
+    }
+  }
+
   async function handleToggleUnit(courseId: string, unit: number) {
     const res = await fetch("/api/academics", {
       method: "POST",
@@ -209,74 +227,165 @@ function AcademicsContent() {
     void loadAcademics();
   }
 
-  async function handleCreateCourse(e: React.FormEvent) {
+  function openCreateCourseModal() {
+    setEditingCourse(null);
+    setCode("");
+    setTitle("");
+    setCredits("4");
+    setHasLab(false);
+    setInstructor("");
+    setMinAttPct("75");
+    setApplyPes(true);
+    setCourseModal(true);
+  }
+
+  function openEditCourseModal(c: Course) {
+    setEditingCourse(c);
+    setCode(c.code);
+    setTitle(c.title);
+    setCredits(String(c.credits));
+    setHasLab(Boolean(c.has_lab));
+    setInstructor(c.instructor || "");
+    setMinAttPct(String(c.min_attendance_pct ?? 75));
+    setCourseModal(true);
+  }
+
+  async function handleSaveCourse(e: React.FormEvent) {
     e.preventDefault();
     const semId = selectedSemesterId || data?.semesters[0]?.id;
-    if (!semId) return;
+    if (!editingCourse && !semId) return;
     const res = await fetch("/api/academics", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        kind: "course",
-        semester_id: semId,
-        code,
-        title,
-        credits: Number(credits),
-        has_lab: hasLab,
-        apply_pes_template: applyPes,
-      }),
+      body: JSON.stringify(
+        editingCourse
+          ? {
+              kind: "update_course",
+              id: editingCourse.id,
+              code,
+              title,
+              credits: Number(credits),
+              has_lab: hasLab,
+              instructor,
+              min_attendance_pct: Number(minAttPct),
+            }
+          : {
+              kind: "course",
+              semester_id: semId,
+              code,
+              title,
+              credits: Number(credits),
+              has_lab: hasLab,
+              instructor,
+              min_attendance_pct: Number(minAttPct),
+              apply_pes_template: applyPes,
+            }
+      ),
     });
     if (res.ok) {
-      toast.success("Course added");
+      toast.success(editingCourse ? "Course updated" : "Course added");
       setCourseModal(false);
+      setEditingCourse(null);
       setCode("");
       setTitle("");
       void loadAcademics();
     }
   }
 
-  async function handleCreateSemester(e: React.FormEvent) {
+  function openCreateSemModal() {
+    setEditingSem(null);
+    setSemName("");
+    setSemTerm("3");
+    setSemRecordedSgpa("");
+    setSemRecordedCredits("20");
+    setSemModal(true);
+  }
+
+  function openEditSemModal(sem: Semester) {
+    setEditingSem(sem);
+    setSemName(sem.name);
+    setSemTerm(String(sem.term_number));
+    setSemRecordedSgpa(sem.recorded_sgpa !== null && sem.recorded_sgpa !== undefined ? String(sem.recorded_sgpa) : "");
+    setSemRecordedCredits(sem.recorded_credits !== null && sem.recorded_credits !== undefined ? String(sem.recorded_credits) : "20");
+    setSemModal(true);
+  }
+
+  async function handleSaveSemester(e: React.FormEvent) {
     e.preventDefault();
     const res = await fetch("/api/academics", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        kind: "semester",
-        name: semName,
-        term_number: Number(semTerm),
-        is_current: !semRecordedSgpa,
-        recorded_sgpa: semRecordedSgpa ? Number(semRecordedSgpa) : null,
-        recorded_credits: semRecordedSgpa ? Number(semRecordedCredits) : null,
-      }),
+      body: JSON.stringify(
+        editingSem
+          ? {
+              kind: "update_semester",
+              id: editingSem.id,
+              name: semName,
+              term_number: Number(semTerm),
+              recorded_sgpa: semRecordedSgpa ? Number(semRecordedSgpa) : null,
+              recorded_credits: semRecordedSgpa ? Number(semRecordedCredits) : null,
+            }
+          : {
+              kind: "semester",
+              name: semName,
+              term_number: Number(semTerm),
+              is_current: !semRecordedSgpa,
+              recorded_sgpa: semRecordedSgpa ? Number(semRecordedSgpa) : null,
+              recorded_credits: semRecordedSgpa ? Number(semRecordedCredits) : null,
+            }
+      ),
     });
     if (res.ok) {
-      toast.success("Semester added");
+      toast.success(editingSem ? "Semester updated" : "Semester added");
       setSemModal(false);
+      setEditingSem(null);
       setSemName("");
       setSemRecordedSgpa("");
       void loadAcademics();
     }
   }
 
-  async function handleAddAssessment(e: React.FormEvent) {
+  function openEditAssessmentModal(a: Assessment) {
+    setEditingAssessment(a);
+    setAssessmentModalCourseId(a.course_id);
+    setAssTitle(a.title);
+    setAssKind(a.kind);
+    setAssMax(String(a.max_marks));
+    setAssWeight(String(a.weight_pct));
+    setAssDue(a.due_at ? a.due_at.slice(0, 10) : "");
+  }
+
+  async function handleSaveAssessmentModal(e: React.FormEvent) {
     e.preventDefault();
     if (!assessmentModalCourseId) return;
     const res = await fetch("/api/academics", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        kind: "assessment",
-        course_id: assessmentModalCourseId,
-        title: assTitle,
-        assessment_kind: assKind,
-        max_marks: Number(assMax),
-        weight_pct: Number(assWeight),
-        due_at: assDue ? new Date(assDue).toISOString() : null,
-      }),
+      body: JSON.stringify(
+        editingAssessment
+          ? {
+              kind: "update_assessment",
+              id: editingAssessment.id,
+              title: assTitle,
+              max_marks: Number(assMax),
+              weight_pct: Number(assWeight),
+              due_at: assDue ? new Date(`${assDue}T09:00:00+05:30`).toISOString() : null,
+            }
+          : {
+              kind: "assessment",
+              course_id: assessmentModalCourseId,
+              title: assTitle,
+              assessment_kind: assKind,
+              max_marks: Number(assMax),
+              weight_pct: Number(assWeight),
+              due_at: assDue ? new Date(`${assDue}T09:00:00+05:30`).toISOString() : null,
+            }
+      ),
     });
     if (res.ok) {
-      toast.success("Assessment added");
+      toast.success(editingAssessment ? "Assessment updated" : "Assessment added");
       setAssessmentModalCourseId(null);
+      setEditingAssessment(null);
       setAssTitle("");
       void loadAcademics();
     }
@@ -340,10 +449,10 @@ function AcademicsContent() {
               </option>
             ))}
           </Select>
-          <Button size="sm" variant="outline" onClick={() => setSemModal(true)}>
+          <Button size="sm" variant="outline" onClick={openCreateSemModal}>
             <Plus className="h-3.5 w-3.5" /> Add Semester
           </Button>
-          <Button size="sm" onClick={() => setCourseModal(true)}>
+          <Button size="sm" onClick={openCreateCourseModal}>
             <Plus className="h-3.5 w-3.5" /> Add Course
           </Button>
         </div>
@@ -485,21 +594,48 @@ function AcademicsContent() {
                             {course.code} — {course.title}
                           </CardTitle>
                           {course.has_lab && <Badge variant="outline">5-Cr Lab Scaling</Badge>}
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            aria-label={`Edit ${course.code}`}
+                            onClick={() => openEditCourseModal(course)}
+                            className="h-6 w-6"
+                          >
+                            <Pencil className="h-3 w-3 text-muted-foreground" />
+                          </Button>
                         </div>
                         <CardDescription>
                           {course.credits} credits {course.instructor ? `• ${course.instructor}` : ""}
                         </CardDescription>
                       </div>
                       <div className="flex flex-col items-end gap-1">
-                        <Badge className="text-sm px-3">
-                          {simResult && simResult.completedWeightPct > 0
-                            ? `${simResult.grade} (${simResult.projectedPercentage.toFixed(2)}%)`
-                            : "No marks"}
-                        </Badge>
-                        {simResult && !simResult.isActualComplete && simResult.completedWeightPct > 0 && (
-                          <span className="text-[10px] text-muted-foreground">
-                            Projected ({simResult.completedWeightPct}% graded)
-                          </span>
+                        {simResult && simResult.hasSimulation ? (
+                          <>
+                            <Badge className="text-xs px-2.5 bg-indigo-600 text-white">
+                              Simulated: {simResult.grade} ({simResult.projectedPercentage.toFixed(2)}%)
+                            </Badge>
+                            <span className="text-[10px] text-amber-600 dark:text-amber-400">
+                              Unsaved simulation ({simResult.completedWeightPct}% total) • Actual:{" "}
+                              {simResult.actualPercentage !== null
+                                ? `${simResult.actualGrade} (${simResult.actualCompletedWeightPct}% graded)`
+                                : `${simResult.actualCompletedWeightPct}% graded`}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Badge className="text-sm px-3">
+                              {simResult && simResult.completedWeightPct > 0
+                                ? `${simResult.grade} (${simResult.projectedPercentage.toFixed(2)}%)`
+                                : "No marks"}
+                            </Badge>
+                            {simResult && simResult.completedWeightPct > 0 && (
+                              <span className="text-[10px] text-muted-foreground">
+                                {simResult.isActualComplete
+                                  ? "Actual: 100% graded"
+                                  : `Actual: ${simResult.actualCompletedWeightPct}% graded`}
+                              </span>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>
@@ -584,7 +720,15 @@ function AcademicsContent() {
                         <Button
                           size="sm"
                           variant="ghost"
-                          onClick={() => setAssessmentModalCourseId(course.id)}
+                          onClick={() => {
+                            setEditingAssessment(null);
+                            setAssTitle("");
+                            setAssKind("quiz");
+                            setAssMax("20");
+                            setAssWeight("10");
+                            setAssDue("");
+                            setAssessmentModalCourseId(course.id);
+                          }}
                           className="h-6 px-2 text-xs"
                         >
                           + Assessment
@@ -601,11 +745,19 @@ function AcademicsContent() {
                             key={a.id}
                             className="flex flex-wrap items-center justify-between gap-2 rounded border border-border px-2.5 py-1.5 text-xs"
                           >
-                            <div>
+                            <div className="flex items-center gap-1.5">
                               <span className="font-medium">{a.title}</span>
-                              <span className="ml-2 text-muted-foreground">
+                              <span className="text-muted-foreground">
                                 ({a.scaling_group ? "Grouped ESA+Lab 50%" : `${a.weight_pct}%`})
                               </span>
+                              <button
+                                type="button"
+                                aria-label={`Edit assessment ${a.title}`}
+                                onClick={() => openEditAssessmentModal(a)}
+                                className="text-muted-foreground hover:text-foreground"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
                             </div>
                             <div className="flex items-center gap-1.5">
                               <Input
@@ -652,16 +804,34 @@ function AcademicsContent() {
                     </div>
 
                     {/* Required ESA Marks Calculator */}
-                    <div className="rounded-lg bg-muted/40 p-2.5 text-[11px] space-y-1">
-                      <div className="font-semibold text-foreground">Required ESA Calculator</div>
+                    <div className="rounded-lg bg-muted/40 p-2.5 text-[11px] space-y-1.5">
+                      <div className="flex items-center justify-between font-semibold text-foreground">
+                        <span>Required ESA Calculator</span>
+                        {reqTargets[0] && (
+                          <span className="text-[10px] font-normal text-muted-foreground">
+                            Internal: {reqTargets[0].internalMarksObtained}/{reqTargets[0].internalMarksMax}
+                          </span>
+                        )}
+                      </div>
                       <div className="grid gap-1 sm:grid-cols-3">
                         {reqTargets.map((t) => (
                           <div key={t.targetGrade} className="rounded border border-border bg-card px-2 py-1">
-                            <span className="font-semibold">{t.targetGrade}:</span>{" "}
-                            {t.achievable ? `${t.requiredEsaMarks}/${t.maxEsaMarks}` : "Unreachable"}
+                            <span className="font-semibold">{t.targetGrade} ({t.targetMinPct}%):</span>{" "}
+                            {t.alreadyAchieved ? (
+                              <span className="text-emerald-600 dark:text-emerald-400">Already achieved</span>
+                            ) : t.achievable ? (
+                              <span>{t.requiredEsaMarks}/{t.maxEsaMarks}</span>
+                            ) : (
+                              <span className="text-rose-600 dark:text-rose-400">Unreachable</span>
+                            )}
                           </div>
                         ))}
                       </div>
+                      {reqTargets[0]?.assumptions?.length > 0 && (
+                        <div className="text-[10px] text-amber-600 dark:text-amber-400">
+                          {reqTargets[0].assumptions.join(" ")}
+                        </div>
+                      )}
                     </div>
 
                     {/* Syllabus Units */}
@@ -718,9 +888,22 @@ function AcademicsContent() {
                       {rec.topic ? `• ${rec.topic}` : ""}
                     </div>
                     <div className="flex items-center gap-2">
-                      <Badge variant={rec.status === "present" ? "success" : "warning"}>
-                        {rec.status}
-                      </Badge>
+                      <Select
+                        aria-label={`Attendance status for ${rec.session_date}`}
+                        value={rec.status}
+                        onChange={(e) =>
+                          void handleUpdateAttendanceStatus(
+                            rec.id,
+                            e.target.value as AttendanceRecord["status"]
+                          )
+                        }
+                        className="h-7 w-28 text-xs"
+                      >
+                        <option value="present">present</option>
+                        <option value="absent">absent</option>
+                        <option value="excused">excused</option>
+                        <option value="cancelled">cancelled</option>
+                      </Select>
                       <Button
                         size="icon"
                         variant="ghost"
@@ -758,15 +941,25 @@ function AcademicsContent() {
                   >
                     <div>
                       <div className="font-medium">
-                        {course?.code} — {ex.title}
+                        {course ? `${course.code} ${course.title}` : "Course"} — {ex.title}
                       </div>
                       <div className="text-muted-foreground">
                         {ex.due_at ? formatRelativeDate(ex.due_at) : "TBD"} • Max {ex.max_marks} marks
                       </div>
                     </div>
-                    <Badge variant="outline" className="uppercase">
-                      {ex.kind}
-                    </Badge>
+                    <div className="flex items-center gap-2">
+                      <Badge variant="outline" className="uppercase">
+                        {ex.kind}
+                      </Badge>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label={`Edit timetable for ${ex.title}`}
+                        onClick={() => openEditAssessmentModal(ex)}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
                   </div>
                 );
               })
@@ -833,32 +1026,48 @@ function AcademicsContent() {
               <CardDescription>Credit-weighted SGPA across recorded &amp; active semesters</CardDescription>
             </CardHeader>
             <CardContent className="space-y-2 text-xs">
-              {data.semesterSgpas.map((s) => (
-                <div
-                  key={s.semesterId}
-                  className="flex items-center justify-between rounded-lg border border-border p-3"
-                >
-                  <div>
-                    <div className="font-semibold">{s.name}</div>
-                    <div className="text-muted-foreground">{s.totalCredits} credits</div>
+              {data.semesterSgpas.map((s) => {
+                const rawSem = data.semesters.find((sem) => sem.id === s.semesterId);
+                return (
+                  <div
+                    key={s.semesterId}
+                    className="flex items-center justify-between rounded-lg border border-border p-3"
+                  >
+                    <div>
+                      <div className="font-semibold">{s.name}</div>
+                      <div className="text-muted-foreground">{s.totalCredits} credits</div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge variant={s.isHistorical ? "success" : "secondary"}>
+                        {s.isHistorical ? `Actual SGPA ${s.sgpa.toFixed(2)}` : `Projected ${s.sgpa.toFixed(2)}`}
+                      </Badge>
+                      {rawSem && (
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          aria-label={`Edit ${s.name}`}
+                          onClick={() => openEditSemModal(rawSem)}
+                          className="h-7 w-7"
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </Button>
+                      )}
+                    </div>
                   </div>
-                  <Badge variant={s.isHistorical ? "success" : "secondary"}>
-                    {s.isHistorical ? `Actual SGPA ${s.sgpa.toFixed(2)}` : `Projected ${s.sgpa.toFixed(2)}`}
-                  </Badge>
-                </div>
-              ))}
+                );
+              })}
             </CardContent>
           </Card>
         </div>
       )}
 
-      {/* Add Course Modal */}
+      {/* Add / Edit Course Modal */}
       <Dialog open={courseModal} onOpenChange={setCourseModal}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>Add Course</DialogTitle>
+            <DialogTitle>{editingCourse ? "Edit Course" : "Add Course"}</DialogTitle>
           </DialogHeader>
-          <form onSubmit={handleCreateCourse} className="space-y-3">
+          <form onSubmit={handleSaveCourse} className="space-y-3">
             <div>
               <label htmlFor="course-code" className="text-xs font-medium">Course Code</label>
               <Input
@@ -879,22 +1088,44 @@ function AcademicsContent() {
                 required
               />
             </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label htmlFor="course-credits" className="text-xs font-medium">Credits</label>
+                <Select
+                  id="course-credits"
+                  value={credits}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setCredits(v);
+                    if (!editingCourse) setHasLab(Number(v) >= 5);
+                  }}
+                >
+                  <option value="2">2 Credits</option>
+                  <option value="3">3 Credits</option>
+                  <option value="4">4 Credits</option>
+                  <option value="5">5 Credits (Lab Scheme)</option>
+                </Select>
+              </div>
+              <div>
+                <label htmlFor="course-min-att" className="text-xs font-medium">Min Attendance %</label>
+                <Input
+                  id="course-min-att"
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={minAttPct}
+                  onChange={(e) => setMinAttPct(e.target.value)}
+                />
+              </div>
+            </div>
             <div>
-              <label htmlFor="course-credits" className="text-xs font-medium">Credits</label>
-              <Select
-                id="course-credits"
-                value={credits}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setCredits(v);
-                  setHasLab(Number(v) >= 5);
-                }}
-              >
-                <option value="2">2 Credits</option>
-                <option value="3">3 Credits</option>
-                <option value="4">4 Credits</option>
-                <option value="5">5 Credits (Auto-suggests Lab Scheme)</option>
-              </Select>
+              <label htmlFor="course-instructor" className="text-xs font-medium">Instructor (optional)</label>
+              <Input
+                id="course-instructor"
+                placeholder="e.g. Dr. Kavitha R"
+                value={instructor}
+                onChange={(e) => setInstructor(e.target.value)}
+              />
             </div>
             <label className="flex items-center gap-2 text-xs">
               <input
@@ -904,28 +1135,32 @@ function AcademicsContent() {
               />
               Lab-inclusive scaling ((ESA + Lab) / 120 × 50)
             </label>
-            <label className="flex items-center gap-2 text-xs">
-              <input
-                type="checkbox"
-                checked={applyPes}
-                onChange={(e) => setApplyPes(e.target.checked)}
-              />
-              Apply PES-style ISA-1 (40), ISA-2 (40), Assignments (10) &amp; ESA (100)
-            </label>
+            {!editingCourse && (
+              <label className="flex items-center gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={applyPes}
+                  onChange={(e) => setApplyPes(e.target.checked)}
+                />
+                Apply PES-style ISA-1 (40), ISA-2 (40), Assignments (10) &amp; ESA (100)
+              </label>
+            )}
             <Button type="submit" className="w-full">
-              Add Course
+              {editingCourse ? "Update Course" : "Add Course"}
             </Button>
           </form>
         </DialogContent>
       </Dialog>
 
-      {/* Add Semester Modal */}
+      {/* Add / Edit Semester Modal */}
       <Dialog open={semModal} onOpenChange={setSemModal}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>Add Semester / Historical SGPA</DialogTitle>
+            <DialogTitle>
+              {editingSem ? "Edit Semester" : "Add Semester / Historical SGPA"}
+            </DialogTitle>
           </DialogHeader>
-          <form onSubmit={handleCreateSemester} className="space-y-3">
+          <form onSubmit={handleSaveSemester} className="space-y-3">
             <div>
               <label htmlFor="sem-name" className="text-xs font-medium">Semester Name</label>
               <Input
@@ -972,22 +1207,29 @@ function AcademicsContent() {
               </div>
             </div>
             <Button type="submit" className="w-full">
-              Save Semester
+              {editingSem ? "Update Semester" : "Save Semester"}
             </Button>
           </form>
         </DialogContent>
       </Dialog>
 
-      {/* Add Assessment Modal */}
+      {/* Add / Edit Assessment Modal */}
       <Dialog
         open={Boolean(assessmentModalCourseId)}
-        onOpenChange={(o) => !o && setAssessmentModalCourseId(null)}
+        onOpenChange={(o) => {
+          if (!o) {
+            setAssessmentModalCourseId(null);
+            setEditingAssessment(null);
+          }
+        }}
       >
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>Add Custom Assessment</DialogTitle>
+            <DialogTitle>
+              {editingAssessment ? "Edit Assessment / Timetable" : "Add Custom Assessment"}
+            </DialogTitle>
           </DialogHeader>
-          <form onSubmit={handleAddAssessment} className="space-y-3">
+          <form onSubmit={handleSaveAssessmentModal} className="space-y-3">
             <div>
               <label htmlFor="ass-title" className="text-xs font-medium">Title</label>
               <Input
@@ -1004,6 +1246,7 @@ function AcademicsContent() {
                 <Select
                   id="ass-kind"
                   value={assKind}
+                  disabled={Boolean(editingAssessment)}
                   onChange={(e) => setAssKind(e.target.value as Assessment["kind"])}
                 >
                   <option value="quiz">Quiz</option>

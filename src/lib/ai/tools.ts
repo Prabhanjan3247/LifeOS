@@ -8,6 +8,7 @@ import { analyzeJobRequirements } from "@/lib/domain/career";
 import {
   computeCategoryBreakdown,
   computeMonthlySummary,
+  filterTransactions,
   getPreviousMonthKey,
 } from "@/lib/domain/finance";
 import { computeHabitStreak } from "@/lib/domain/habits";
@@ -140,6 +141,48 @@ const MONTH_NAMES: Record<string, number> = {
 };
 
 /**
+ * Extracts all YYYY-MM month keys referenced in a text string (in appearance order).
+ */
+export function extractAllMonthKeysFromQuery(
+  query: string,
+  referenceDate: Date = new Date(),
+  timezone: string = "Asia/Kolkata"
+): string[] {
+  const currentMonthKey = getCurrentMonthKey(referenceDate, timezone);
+  const currentYear = Number(currentMonthKey.split("-")[0]);
+  const currentMonth = Number(currentMonthKey.split("-")[1]);
+  const lower = query.toLowerCase();
+  const found: string[] = [];
+  const pushUnique = (k: string) => {
+    if (!found.includes(k)) found.push(k);
+  };
+
+  if (/\b(last|previous)\s+month\b/.test(lower)) {
+    pushUnique(getPreviousMonthKey(currentMonthKey));
+  }
+  if (/\b(this|current)\s+month\b/.test(lower)) {
+    pushUnique(currentMonthKey);
+  }
+
+  for (const m of lower.matchAll(/\b(20\d{2})-(0[1-9]|1[0-2])\b/g)) {
+    pushUnique(`${m[1]}-${m[2]}`);
+  }
+
+  const monthRegex =
+    /\b(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)\b(?:\s*(?:,|\s)?\s*(20\d{2}))?/gi;
+  for (const mMatch of lower.matchAll(monthRegex)) {
+    const monthNum = MONTH_NAMES[mMatch[1].toLowerCase()];
+    let yearNum = mMatch[2] ? Number(mMatch[2]) : currentYear;
+    if (!mMatch[2] && monthNum > currentMonth) {
+      yearNum = currentYear - 1;
+    }
+    pushUnique(`${yearNum}-${String(monthNum).padStart(2, "0")}`);
+  }
+
+  return found;
+}
+
+/**
  * Extracts a YYYY-MM month key from natural language queries such as
  * "November 2026", "Nov 26", "2026-11", "last month", or "this month".
  */
@@ -148,37 +191,28 @@ export function extractMonthKeyFromQuery(
   referenceDate: Date = new Date(),
   timezone: string = "Asia/Kolkata"
 ): string {
-  const currentMonthKey = getCurrentMonthKey(referenceDate, timezone);
-  const currentYear = Number(currentMonthKey.split("-")[0]);
-  const currentMonth = Number(currentMonthKey.split("-")[1]);
-  const lower = query.toLowerCase();
+  const keys = extractAllMonthKeysFromQuery(query, referenceDate, timezone);
+  return keys[0] ?? getCurrentMonthKey(referenceDate, timezone);
+}
 
-  if (/\b(last|previous)\s+month\b/.test(lower)) {
-    return getPreviousMonthKey(currentMonthKey);
+function detectCategoryFilter(text: string): { key: "food" | "grocer" | "travel" | "education" | "subscription"; label: string; matchWord: string } | null {
+  const l = text.toLowerCase();
+  if (/\b(food|dining|restaurant|swiggy|zomato|cafe|mess|meal|lunch|dinner)\b/.test(l)) {
+    return { key: "food", label: "Food & Dining", matchWord: "food" };
   }
-  if (/\b(this|current)\s+month\b/.test(lower)) {
-    return currentMonthKey;
+  if (/\b(grocer|groceries|blinkit|zepto|instamart|supermarket)\b/.test(l)) {
+    return { key: "grocer", label: "Groceries", matchWord: "grocer" };
   }
-
-  const isoMatch = lower.match(/\b(20\d{2})-(0[1-9]|1[0-2])\b/);
-  if (isoMatch) {
-    return `${isoMatch[1]}-${isoMatch[2]}`;
+  if (/\b(travel|transport|flight|train|ticket|uber|ola|metro|cab)\b/.test(l)) {
+    return { key: "travel", label: "Transport & Travel", matchWord: "travel" };
   }
-
-  const monthRegex =
-    /\b(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)\b(?:\s*(?:,|\s)?\s*(20\d{2}))?/i;
-  const mMatch = lower.match(monthRegex);
-  if (mMatch) {
-    const monthNum = MONTH_NAMES[mMatch[1].toLowerCase()];
-    let yearNum = mMatch[2] ? Number(mMatch[2]) : currentYear;
-    // If user asks e.g. "November" in January without year, pick previous year
-    if (!mMatch[2] && monthNum > currentMonth) {
-      yearNum = currentYear - 1;
-    }
-    return `${yearNum}-${String(monthNum).padStart(2, "0")}`;
+  if (/\b(book|books|education|tuition|course|exam fee)\b/.test(l)) {
+    return { key: "education", label: "Education & Books", matchWord: "education" };
   }
-
-  return currentMonthKey;
+  if (/\b(subscription|subscriptions|spotify|netflix|copilot)\b/.test(l)) {
+    return { key: "subscription", label: "Subscriptions", matchWord: "subscription" };
+  }
+  return null;
 }
 
 /**
@@ -188,7 +222,7 @@ export function extractMonthKeyFromQuery(
 export function runDeterministicLifeAiQuery(
   prompt: string,
   snapshot: UserDataSnapshot,
-  historyContext?: string
+  historyContext?: string | string[]
 ): {
   answer: string;
   toolsUsed: ToolInvocationRecord[];
@@ -197,10 +231,17 @@ export function runDeterministicLifeAiQuery(
   calculationsExplanation: string[];
   untrustedContextForLlm: string;
 } {
-  const combinedQuery = historyContext ? `${historyContext} ${prompt}` : prompt;
-  const lower = prompt.toLowerCase();
+  const promptLower = prompt.toLowerCase().trim();
+  const prevTurns = Array.isArray(historyContext)
+    ? historyContext.filter(Boolean)
+    : historyContext
+      ? [historyContext]
+      : [];
+  const latestPrevTurn = prevTurns[prevTurns.length - 1] ?? "";
+  const prevLower = latestPrevTurn.toLowerCase();
+
   const tz = snapshot.profile.timezone || "Asia/Kolkata";
-  const monthKey = extractMonthKeyFromQuery(combinedQuery, new Date(), tz);
+  const currentMonthKey = getCurrentMonthKey(new Date(), tz);
   const currency = snapshot.profile.currency || "INR";
   const locale = snapshot.profile.locale || "en-IN";
   const toolsUsed: ToolInvocationRecord[] = [];
@@ -210,67 +251,210 @@ export function runDeterministicLifeAiQuery(
   const calculationsExplanation: string[] = [];
   const contextBlocks: string[] = [];
 
-  // 1. Finance & Subscriptions
-  if (/spend|spent|expense|food|grocer|travel|budget|income|savings|money|subscription|renew|how much/.test(lower)) {
-    const summary = computeMonthlySummary(snapshot.transactions, snapshot.budgets, monthKey);
-    const categories = computeCategoryBreakdown(
-      snapshot.transactions,
-      snapshot.categories,
-      snapshot.budgets,
-      monthKey
-    );
+  // Unsupported external action check (never pretend to execute external actions)
+  if (
+    /\b(transfer\s+money|send\s+(?:₹|\$|rs|inr|money)|wire\s+funds|auto[-\s]?apply|submit\s+my\s+application|weather|stock\s+price|bitcoin|btc\s+price|send\s+email)\b/.test(
+      promptLower
+    )
+  ) {
+    return {
+      answer:
+        "I cannot execute live external actions (such as banking transfers, external email/job submissions, or live market/weather feeds). LifeAI operates strictly on your LifeOS workspace via read-only tools and staged approval proposals.",
+      toolsUsed,
+      citations,
+      proposals,
+      calculationsExplanation: ["Blocked unsupported external capability request."],
+      untrustedContextForLlm: "",
+    };
+  }
 
-    toolsUsed.push({
-      tool: "get_expense_summary",
-      mode: "read_only",
-      input: { monthKey },
-      outputSummary: `Net spend ${formatCurrencyMinor(summary.netExpenseMinor, currency, locale)}, Received income ${formatCurrencyMinor(summary.incomeMinor, currency, locale)}`,
-    });
-    toolsUsed.push({
-      tool: "get_budget_status",
-      mode: "read_only",
-      input: { monthKey },
-      outputSummary: `Remaining budget: ${summary.remainingBudgetMinor !== null ? formatCurrencyMinor(summary.remainingBudgetMinor, currency, locale) : "No budget set"}`,
-    });
+  // Month resolution: prioritize explicit months in the current prompt first!
+  const promptMonths = extractAllMonthKeysFromQuery(prompt, new Date(), tz);
+  const prevMonths = latestPrevTurn ? extractAllMonthKeysFromQuery(latestPrevTurn, new Date(), tz) : [];
 
-    calculationsExplanation.push(
-      `Filtered cleared transactions with occurred_at in ${monthKey} (excluding future-dated scheduled items and flagged duplicates), summing integer minor units.`
-    );
+  const isComparison = /\b(compare|versus|vs\.?|difference\s+between|trend)\b/.test(promptLower);
+  const isFollowUpPhrase =
+    /^(and|what about|how about|same for|also|instead|now for|versus|vs\b|or\s+in)\b/i.test(promptLower) ||
+    (promptMonths.length > 0 && prompt.split(/\s+/).length <= 7);
 
-    const matchedCat = categories.find(
-      (c) =>
-        (lower.includes("food") && c.name.toLowerCase().includes("food")) ||
-        (lower.includes("grocer") && c.name.toLowerCase().includes("grocer")) ||
-        (lower.includes("travel") && c.name.toLowerCase().includes("travel"))
-    );
+  // Domain intent detection (prompt first, inheriting from prior turn on follow-up)
+  const financeRegex = /spend|spent|expense|food|grocer|travel|budget|income|savings|money|subscription|renew|how much/;
+  const scheduleRegex = /deadline|task|event|schedule|upcoming|study|plan|week|calendar|exam/;
+  const academicRegex = /sgpa|cgpa|grade|marks|attendance|course|isa|esa/;
+  const habitRegex = /habit|streak|weekly|progress|routine/;
+  const careerRegex = /resume|job|jd|skill|career|interview|eligibility/;
+  const docsRegex = /find|receipt|document|note|vault|brain|ticket|certificate|laptop|where is|algorithm|deadlock/;
+  const writeRegex = /\b(log|add|create|record|schedule|remind)\b/;
 
-    if (lower.includes("food") || lower.includes("grocer") || lower.includes("travel")) {
-      const catLabel = lower.includes("food")
-        ? "Food & Dining"
-        : lower.includes("grocer")
-          ? "Groceries"
-          : "Transport & Travel";
-      const spent = matchedCat?.spentMinor ?? 0;
-      const budgetNote = matchedCat?.budgetLimitMinor
-        ? ` out of your ${formatCurrencyMinor(matchedCat.budgetLimitMinor, currency, locale)} budget (${matchedCat.utilizationPct}% used)`
-        : "";
+  const promptHasExplicitDomain =
+    financeRegex.test(promptLower) ||
+    scheduleRegex.test(promptLower) ||
+    academicRegex.test(promptLower) ||
+    habitRegex.test(promptLower) ||
+    careerRegex.test(promptLower) ||
+    docsRegex.test(promptLower) ||
+    writeRegex.test(promptLower);
+
+  // Clarification guard for genuinely ambiguous short queries without prior topic
+  const categoryInPrompt = detectCategoryFilter(promptLower);
+  const categoryInPrev = prevLower ? detectCategoryFilter(prevLower) : null;
+
+  if (
+    (/\b(compare\s+(those|them|it)|check\s+it|how\s+much\??$)\b/.test(promptLower) && !latestPrevTurn) ||
+    (isFollowUpPhrase && !promptHasExplicitDomain && !latestPrevTurn)
+  ) {
+    return {
+      answer:
+        'Could you clarify what you would like me to check? For example, ask about an expense category and month (e.g., *"How much did I spend on food in November 2026?"*), **SGPA & attendance**, **upcoming deadlines**, or **VaultOS documents**.',
+      toolsUsed,
+      citations,
+      proposals,
+      calculationsExplanation: ["Requested user clarification for ambiguous query without prior context."],
+      untrustedContextForLlm: "",
+    };
+  }
+
+  const effectiveIsFollowUp = isFollowUpPhrase || (!promptHasExplicitDomain && Boolean(latestPrevTurn));
+  const useFinance =
+    financeRegex.test(promptLower) ||
+    Boolean(categoryInPrompt) ||
+    isComparison ||
+    (effectiveIsFollowUp && financeRegex.test(prevLower));
+  const useSchedule =
+    scheduleRegex.test(promptLower) ||
+    (effectiveIsFollowUp && !useFinance && scheduleRegex.test(prevLower));
+  const useAcademic =
+    academicRegex.test(promptLower) ||
+    (effectiveIsFollowUp && !useFinance && academicRegex.test(prevLower));
+  const useHabit =
+    habitRegex.test(promptLower) ||
+    (effectiveIsFollowUp && !useFinance && habitRegex.test(prevLower));
+  const useCareer =
+    careerRegex.test(promptLower) ||
+    (effectiveIsFollowUp && !useFinance && careerRegex.test(prevLower));
+
+  // Active month(s): prompt months first; else inherit prior turn month (not silent current month!)
+  let activeMonths: string[] =
+    promptMonths.length > 0
+      ? promptMonths
+      : effectiveIsFollowUp && prevMonths.length > 0
+        ? prevMonths
+        : [currentMonthKey];
+
+  if (isComparison && activeMonths.length === 1) {
+    activeMonths = [activeMonths[0], getPreviousMonthKey(activeMonths[0])];
+  }
+  const primaryMonthKey = activeMonths[0] ?? currentMonthKey;
+
+  // Active category: prompt category first; else inherit from previous turn if following up on finance
+  const activeCategory = categoryInPrompt ?? (effectiveIsFollowUp ? categoryInPrev : null);
+
+  // 1. Finance & Subscriptions (single month + multi-month comparisons + zero-record clarity)
+  if (useFinance) {
+    if (isComparison && activeMonths.length >= 2) {
+      const [mA, mB] = activeMonths;
+      const sumA = computeMonthlySummary(snapshot.transactions, snapshot.budgets, mA);
+      const sumB = computeMonthlySummary(snapshot.transactions, snapshot.budgets, mB);
+
+      if (activeCategory) {
+        const catsA = computeCategoryBreakdown(snapshot.transactions, snapshot.categories, snapshot.budgets, mA);
+        const catsB = computeCategoryBreakdown(snapshot.transactions, snapshot.categories, snapshot.budgets, mB);
+        const valA = catsA.find((c) => c.name.toLowerCase().includes(activeCategory.matchWord))?.spentMinor ?? 0;
+        const valB = catsB.find((c) => c.name.toLowerCase().includes(activeCategory.matchWord))?.spentMinor ?? 0;
+        const delta = valA - valB;
+        sections.push(
+          `**${activeCategory.label} Comparison (${mA} vs ${mB}):**\n` +
+            `- **${mA}:** **${formatCurrencyMinor(valA, currency, locale)}**\n` +
+            `- **${mB}:** **${formatCurrencyMinor(valB, currency, locale)}**\n` +
+            `- **Difference:** ${delta >= 0 ? "+" : "-"}${formatCurrencyMinor(Math.abs(delta), currency, locale)}`
+        );
+      } else {
+        const delta = sumA.netExpenseMinor - sumB.netExpenseMinor;
+        sections.push(
+          `**Monthly Spend Comparison (${mA} vs ${mB}):**\n` +
+            `- **${mA}:** Net Expenses **${formatCurrencyMinor(sumA.netExpenseMinor, currency, locale)}**, Income **${formatCurrencyMinor(sumA.incomeMinor, currency, locale)}**\n` +
+            `- **${mB}:** Net Expenses **${formatCurrencyMinor(sumB.netExpenseMinor, currency, locale)}**, Income **${formatCurrencyMinor(sumB.incomeMinor, currency, locale)}**\n` +
+            `- **Spend Delta:** ${delta >= 0 ? "+" : "-"}${formatCurrencyMinor(Math.abs(delta), currency, locale)}`
+        );
+      }
+
+      toolsUsed.push({
+        tool: "get_expense_summary",
+        mode: "read_only",
+        input: { compareMonths: [mA, mB], category: activeCategory?.label ?? "all" },
+        outputSummary: `Compared ${mA} vs ${mB}`,
+      });
+      calculationsExplanation.push(
+        `Compared cleared, non-duplicate minor-unit totals between ${mA} and ${mB}.`
+      );
+    } else {
+      const summary = computeMonthlySummary(snapshot.transactions, snapshot.budgets, primaryMonthKey);
+      const categories = computeCategoryBreakdown(
+        snapshot.transactions,
+        snapshot.categories,
+        snapshot.budgets,
+        primaryMonthKey
+      );
+
+      toolsUsed.push({
+        tool: "get_expense_summary",
+        mode: "read_only",
+        input: { monthKey: primaryMonthKey, category: activeCategory?.label ?? "all" },
+        outputSummary: `Net spend ${formatCurrencyMinor(summary.netExpenseMinor, currency, locale)}, Received income ${formatCurrencyMinor(summary.incomeMinor, currency, locale)}`,
+      });
+      toolsUsed.push({
+        tool: "get_budget_status",
+        mode: "read_only",
+        input: { monthKey: primaryMonthKey },
+        outputSummary: `Remaining budget: ${summary.remainingBudgetMinor !== null ? formatCurrencyMinor(summary.remainingBudgetMinor, currency, locale) : "No budget set"}`,
+      });
+
+      calculationsExplanation.push(
+        `Filtered cleared transactions with occurred_at in ${primaryMonthKey} (excluding future-dated scheduled items and flagged duplicates), summing integer minor units.`
+      );
+
+      if (activeCategory) {
+        const matchedCat = categories.find((c) =>
+          c.name.toLowerCase().includes(activeCategory.matchWord)
+        );
+        const catDef = snapshot.categories.find((c) =>
+          c.name.toLowerCase().includes(activeCategory.matchWord)
+        );
+        const spent = matchedCat?.spentMinor ?? 0;
+        const txCount = catDef
+          ? filterTransactions(snapshot.transactions, {
+              monthKey: primaryMonthKey,
+              categoryId: catDef.id,
+              type: "expense",
+            }).length
+          : 0;
+        const budgetNote = matchedCat?.budgetLimitMinor
+          ? ` out of your ${formatCurrencyMinor(matchedCat.budgetLimitMinor, currency, locale)} budget (${matchedCat.utilizationPct}% used)`
+          : "";
+        if (txCount === 0 && spent === 0) {
+          sections.push(
+            `**${activeCategory.label} (${primaryMonthKey}):** **${formatCurrencyMinor(0, currency, locale)}** — no matching cleared ${activeCategory.label.toLowerCase()} transactions were recorded in ${primaryMonthKey}.`
+          );
+        } else {
+          sections.push(
+            `**${activeCategory.label} (${primaryMonthKey}):** You spent **${formatCurrencyMinor(spent, currency, locale)}** across ${txCount} transaction(s)${budgetNote}.`
+          );
+        }
+      }
+
       sections.push(
-        `**${catLabel} (${monthKey}):** You spent **${formatCurrencyMinor(spent, currency, locale)}**${budgetNote}.`
+        `**Monthly Finance Summary (${primaryMonthKey}):** Received Income **${formatCurrencyMinor(summary.incomeMinor, currency, locale)}**` +
+          (summary.scheduledIncomeMinor > 0
+            ? ` (+ ${formatCurrencyMinor(summary.scheduledIncomeMinor, currency, locale)} scheduled)`
+            : "") +
+          `, Net Expenses **${formatCurrencyMinor(summary.netExpenseMinor, currency, locale)}**, Savings Rate **${summary.savingsRatePct}%**` +
+          (summary.remainingBudgetMinor !== null
+            ? `, Remaining Budget **${formatCurrencyMinor(summary.remainingBudgetMinor, currency, locale)}**.`
+            : ".")
       );
     }
 
-    sections.push(
-      `**Monthly Finance Summary (${monthKey}):** Received Income **${formatCurrencyMinor(summary.incomeMinor, currency, locale)}**` +
-        (summary.scheduledIncomeMinor > 0
-          ? ` (+ ${formatCurrencyMinor(summary.scheduledIncomeMinor, currency, locale)} scheduled)`
-          : "") +
-        `, Net Expenses **${formatCurrencyMinor(summary.netExpenseMinor, currency, locale)}**, Savings Rate **${summary.savingsRatePct}%**` +
-        (summary.remainingBudgetMinor !== null
-          ? `, Remaining Budget **${formatCurrencyMinor(summary.remainingBudgetMinor, currency, locale)}**.`
-          : ".")
-    );
-
-    if (/subscription|renew/.test(lower)) {
+    if (/subscription|renew/.test(promptLower) || (effectiveIsFollowUp && /subscription|renew/.test(prevLower))) {
       const activeSubs = snapshot.subscriptions.filter((s) => s.is_active);
       if (activeSubs.length > 0) {
         const subLines = activeSubs.map(
@@ -285,7 +469,7 @@ export function runDeterministicLifeAiQuery(
   }
 
   // 2. Tasks, Deadlines & Calendar Events
-  if (/deadline|task|event|schedule|upcoming|study|plan|week|calendar|exam/.test(lower)) {
+  if (useSchedule) {
     const now = Date.now();
     const upcomingEvents = snapshot.calendarEvents
       .filter((e) => new Date(e.end_at).getTime() >= now)
@@ -326,7 +510,7 @@ export function runDeterministicLifeAiQuery(
   }
 
   // 3. AcademicOS SGPA & Attendance
-  if (/sgpa|cgpa|grade|marks|attendance|course|isa|esa/.test(lower)) {
+  if (useAcademic) {
     const sgpa = computeSemesterSgpa(
       snapshot.courses,
       snapshot.assessments,
@@ -371,7 +555,7 @@ export function runDeterministicLifeAiQuery(
     );
 
     const shortages = attSummaries.filter((a) => a.stats.isShortage);
-    if (shortages.length > 0 || lower.includes("attendance")) {
+    if (shortages.length > 0 || promptLower.includes("attendance")) {
       sections.push(
         `**Attendance Status:**\n${attSummaries
           .map(({ course, stats }) => {
@@ -390,7 +574,7 @@ export function runDeterministicLifeAiQuery(
   }
 
   // 4. Habits & Weekly Summary
-  if (/habit|streak|weekly|progress|summary|routine/.test(lower)) {
+  if (useHabit) {
     const habitLines = snapshot.habits.map((h) => {
       const logs = snapshot.habitLogs.filter((l) => l.habit_id === h.id);
       const streak = computeHabitStreak(logs);
@@ -408,7 +592,7 @@ export function runDeterministicLifeAiQuery(
   }
 
   // 5. CareerOS JD / Resume Comparison (uses ACTUAL CGPA, never projected!)
-  if (/resume|job|jd|skill|career|interview|eligibility|compare/.test(lower)) {
+  if (useCareer) {
     const cgpaSummary = computeActualAndProjectedCgpa(
       snapshot.semesters ?? [],
       snapshot.courses,
@@ -442,7 +626,7 @@ export function runDeterministicLifeAiQuery(
   }
 
   // 6. Document & Note Search (RAG) with strict relevance threshold
-  if (/find|receipt|document|note|vault|brain|ticket|certificate|laptop|where is|algorithm|deadlock/.test(lower) || sections.length === 0) {
+  if (/find|receipt|document|note|vault|brain|ticket|certificate|laptop|where is|algorithm|deadlock/.test(promptLower) || sections.length === 0) {
     const docMatches = snapshot.documents
       .map((d) => ({
         sourceType: "document" as const,
@@ -498,16 +682,22 @@ export function runDeterministicLifeAiQuery(
     if (combined.length > 0) {
       sections.push(
         `**Referenced VaultOS & BrainOS Sources:**\n${combined
-          .map((c) => `- [${c.sourceType.toUpperCase()}] **${c.title}** (${Math.round(c.score * 100)}% relevance) — ${c.excerpt.slice(0, 140)}`)
+          .map((c) => {
+            const href =
+              c.sourceType === "document"
+                ? `/vault?docId=${encodeURIComponent(c.id)}`
+                : `/brain?noteId=${encodeURIComponent(c.id)}`;
+            return `- [${c.sourceType.toUpperCase()}] [**${c.title}**](${href}) (${Math.round(c.score * 100)}% relevance) — ${c.excerpt.slice(0, 140)}`;
+          })
           .join("\n")}`
       );
     }
   }
 
   // 7. Write Proposals (strictly require explicit user approval!)
-  if (/\b(log|add|create|record|schedule|remind)\b/.test(lower)) {
+  if (/\b(log|add|create|record|schedule|remind)\b/.test(promptLower)) {
     const amountMatch = prompt.match(/(?:₹|rs\.?|inr|\$)?\s*([0-9]+(?:\.[0-9]{1,2})?)/i);
-    if (/(expense|spent|paid|transaction|coffee|lunch|dinner|uber)/.test(lower) && amountMatch?.[1]) {
+    if (/(expense|spent|paid|transaction|coffee|lunch|dinner|uber)/.test(promptLower) && amountMatch?.[1]) {
       try {
         const amountMinor = parseToMinorUnits(amountMatch[1], currency);
         const merchant = prompt.replace(/.*?\b(?:at|to|for|on)\b\s+/i, "").slice(0, 40).trim() || "Quick Expense";
@@ -534,7 +724,7 @@ export function runDeterministicLifeAiQuery(
       } catch {
         // Ignore invalid proposal parse
       }
-    } else if (/(task|todo|remind me|assignment)/.test(lower)) {
+    } else if (/(task|todo|remind me|assignment)/.test(promptLower)) {
       const cleanedTitle = prompt.replace(/^(add|create|schedule|remind me to)\s+/i, "").slice(0, 120).trim();
       if (cleanedTitle) {
         const validated = ProposeTaskSchema.parse({
@@ -557,7 +747,7 @@ export function runDeterministicLifeAiQuery(
           outputSummary: "Created pending approval request",
         });
       }
-    } else if (/(event|meeting|calendar|exam)/.test(lower)) {
+    } else if (/(event|meeting|calendar|exam)/.test(promptLower)) {
       const cleanedTitle = prompt.replace(/^(add|create|schedule)\s+/i, "").slice(0, 120).trim();
       const start = new Date(Date.now() + 86400_000);
       const end = new Date(start.getTime() + 3600_000);
