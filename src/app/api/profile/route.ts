@@ -1,0 +1,125 @@
+import { z } from "zod";
+import { ApiError, handleApiError, ok } from "@/lib/api/http";
+import { requireAuthContext } from "@/lib/auth/session";
+import { getDemoStore } from "@/lib/data/demo-store";
+import { getProfile, loadDashboardBundle, recordAuditLog } from "@/lib/data/repository";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { isServiceRoleConfigured } from "@/lib/supabase/config";
+
+const UpdateProfileSchema = z.object({
+  full_name: z.string().min(1).max(100).optional(),
+  mode: z.enum(["student", "professional"]).optional(),
+  currency: z.string().length(3).optional(),
+  locale: z.string().min(2).max(20).optional(),
+  timezone: z.string().min(2).max(60).optional(),
+  ai_provider: z.enum(["none", "openai", "gemini", "anthropic"]).optional(),
+  onboarding_completed: z.boolean().optional(),
+  notification_preferences: z
+    .object({
+      in_app: z.boolean(),
+      email: z.boolean(),
+      push: z.boolean(),
+      subscription_reminders: z.boolean(),
+      deadline_reminders: z.boolean(),
+      daily_briefing: z.boolean(),
+    })
+    .optional(),
+  dashboard_layout: z
+    .object({
+      widgets: z.array(z.string()).min(1).max(20),
+    })
+    .optional(),
+});
+
+export async function GET(req: Request) {
+  try {
+    const ctx = await requireAuthContext("profile:get");
+    const url = new URL(req.url);
+    if (url.searchParams.get("export") === "1") {
+      const bundle = await loadDashboardBundle(ctx);
+      await recordAuditLog(ctx, {
+        action: "profile.data_exported",
+        entity_type: "profile",
+        entity_id: ctx.userId,
+      });
+      return new Response(JSON.stringify(bundle, null, 2), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Disposition": `attachment; filename="lifeos-export-${new Date().toISOString().slice(0, 10)}.json"`,
+        },
+      });
+    }
+    const profile = await getProfile(ctx);
+    return ok({ profile, isDemo: ctx.isDemo });
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
+
+export async function PATCH(req: Request) {
+  try {
+    const ctx = await requireAuthContext("profile:patch");
+    const body = UpdateProfileSchema.parse(await req.json());
+
+    if (ctx.isDemo || !ctx.supabase) {
+      const store = getDemoStore();
+      store.profile = { ...store.profile, ...body };
+      await recordAuditLog(ctx, {
+        action: "profile.updated",
+        entity_type: "profile",
+        entity_id: ctx.userId,
+      });
+      return ok({ profile: store.profile });
+    }
+
+    const { data, error } = await ctx.supabase
+      .from("profiles")
+      .upsert({ id: ctx.userId, email: ctx.email, ...body }, { onConflict: "id" })
+      .select("*")
+      .single();
+
+    if (error) throw error;
+
+    await recordAuditLog(ctx, {
+      action: "profile.updated",
+      entity_type: "profile",
+      entity_id: ctx.userId,
+    });
+
+    return ok({ profile: data });
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
+
+export async function DELETE() {
+  try {
+    const ctx = await requireAuthContext("profile:delete");
+    if (ctx.isDemo || !ctx.supabase) {
+      throw new ApiError(400, "DEMO_MODE", "Account deletion is only available for registered Supabase accounts.");
+    }
+    if (!isServiceRoleConfigured()) {
+      throw new ApiError(
+        503,
+        "SERVICE_ROLE_MISSING",
+        "Account deletion requires SUPABASE_SERVICE_ROLE_KEY on the server."
+      );
+    }
+
+    const admin = createSupabaseAdminClient();
+    // Clean up user files in private vault storage first
+    const { data: files } = await admin.storage.from("vault").list(ctx.userId);
+    if (files && files.length > 0) {
+      await admin.storage
+        .from("vault")
+        .remove(files.map((f) => `${ctx.userId}/${f.name}`));
+    }
+    const { error } = await admin.auth.admin.deleteUser(ctx.userId);
+    if (error) throw error;
+
+    return ok({ deleted: true });
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
