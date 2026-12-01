@@ -22,6 +22,9 @@ export const metadata: Metadata = {
   alternates: {
     canonical: "/",
   },
+  verification: {
+    google: "9dXhfBpMoLPZ7xjV1SjIJZFlbMNaUvetESReAa8P5tU",
+  },
   manifest: "/manifest.webmanifest",
   icons: {
     icon: "/icon.svg",
