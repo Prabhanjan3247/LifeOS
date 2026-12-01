@@ -22,6 +22,8 @@ export interface UserProfile {
     widgets: string[];
   };
   ai_provider: AIProvider;
+  theme_preference?: "light" | "dark" | "system";
+  enabled_modules?: string[];
   onboarding_completed: boolean;
   created_at?: string;
 }
@@ -424,6 +426,17 @@ export interface AiTokenUsage {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+  estimated_cost_usd?: number | null;
+}
+
+export interface AiModulePermissions {
+  finance: boolean;
+  academics: boolean;
+  time: boolean;
+  career: boolean;
+  habits: boolean;
+  notes: boolean;
+  vault: boolean;
 }
 
 export interface AiModelOption {
@@ -433,6 +446,8 @@ export interface AiModelOption {
   tier: "efficient" | "reasoning" | "advanced" | "discovered";
   available?: boolean;
   deprecated?: boolean;
+  supportsChat?: boolean;
+  supportsFunctionCalling?: boolean;
 }
 
 export interface UserAiConfigSummary {
@@ -443,15 +458,25 @@ export interface UserAiConfigSummary {
   keyLast4: string | null;
   maskedKey: string | null;
   isVerified: boolean;
+  credentialValidity: "unconfigured" | "valid" | "unverified" | "invalid";
+  providerAvailable: boolean;
+  activeReason: string;
   lastTestedAt: string | null;
   allowExternalAi: boolean;
   shareSensitiveContext: boolean;
+  modulePermissions: AiModulePermissions;
+  dailyTokenLimit: number;
   encryptionConfigured: boolean;
   sharedDevKeyAvailable: boolean;
   tokenUsage: {
+    sessionPromptTokens: number;
+    sessionCompletionTokens: number;
     sessionTotalTokens: number;
+    lifetimePromptTokens: number;
+    lifetimeCompletionTokens: number;
     lifetimeTotalTokens: number;
     requestsCount: number;
+    estimatedCostUsd: number;
   };
   models: AiModelOption[];
 }

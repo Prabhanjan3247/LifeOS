@@ -37,12 +37,31 @@ function resolveRecordRef(
       const t = snap.tasks.find((x) => x.id === entityId);
       return { label: t?.title || "Task", href: `/time?tab=kanban&taskId=${encodeURIComponent(entityId)}` };
     }
-    case "skill":
-      return { label: "Verified Skill", href: "/career?tab=skills" };
-    case "job_application":
-      return { label: "Job Application", href: `/career?jobId=${encodeURIComponent(entityId)}` };
+    case "skill": {
+      const sk = snap.skills.find((x) => x.id === entityId);
+      return { label: sk?.name || "Skill", href: `/career?tab=skills` };
+    }
+    case "job_application": {
+      const j = snap.jobApplications.find((x) => x.id === entityId);
+      return {
+        label: j ? `${j.company} — ${j.role}` : "Job Application",
+        href: `/career?jobId=${encodeURIComponent(entityId)}`,
+      };
+    }
     case "note":
-      return { label: "BrainOS Note", href: `/brain?noteId=${encodeURIComponent(entityId)}` };
+    case "knowledge_note": {
+      const n = snap.notes.find((x) => x.id === entityId);
+      return { label: n?.title || "BrainOS Note", href: `/brain?noteId=${encodeURIComponent(entityId)}` };
+    }
+    case "ai_conversation":
+      return {
+        label: "LifeAI Conversation",
+        href: `/ai?conversationId=${encodeURIComponent(entityId)}`,
+      };
+    case "course": {
+      const c = snap.courses.find((x) => x.id === entityId);
+      return { label: c ? `${c.code} — ${c.title}` : "Course", href: `/academics?courseId=${encodeURIComponent(entityId)}` };
+    }
     default:
       return { label: entityType, href: "/timeline" };
   }
@@ -71,10 +90,17 @@ export async function GET() {
             .order("created_at", { ascending: false })
         ).data ?? [];
 
+    const sortedLinks = [...(rawLinks as EntityLink[])].sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
+    const sortedLogs = [...rawLogs].sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
+
     return ok({
       timezone: snap.profile.timezone,
       locale: snap.profile.locale,
-      entityLinks: (rawLinks as EntityLink[]).map((link) => {
+      entityLinks: sortedLinks.map((link) => {
         const src = resolveRecordRef(link.source_type, link.source_id, snap);
         const tgt = resolveRecordRef(link.target_type, link.target_id, snap);
         return {
@@ -85,7 +111,7 @@ export async function GET() {
           targetHref: tgt.href,
         };
       }),
-      auditLogs: rawLogs.map((log) => {
+      auditLogs: sortedLogs.map((log) => {
         const target = resolveRecordRef(log.entity_type, log.entity_id, snap);
         return {
           ...log,

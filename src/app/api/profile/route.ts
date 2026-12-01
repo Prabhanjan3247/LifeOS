@@ -13,6 +13,8 @@ const UpdateProfileSchema = z.object({
   locale: z.string().min(2).max(20).optional(),
   timezone: z.string().min(2).max(60).optional(),
   ai_provider: z.enum(["none", "openai", "gemini", "anthropic"]).optional(),
+  theme_preference: z.enum(["light", "dark", "system"]).optional(),
+  enabled_modules: z.array(z.string()).min(1).max(20).optional(),
   onboarding_completed: z.boolean().optional(),
   notification_preferences: z
     .object({
@@ -92,7 +94,24 @@ export async function PATCH(req: Request) {
       .select("*")
       .single();
 
-    if (error) throw error;
+    if (error) {
+      // Fallback retry if migration 0005 columns aren't applied yet
+      const cleanBody = { ...body };
+      delete cleanBody.theme_preference;
+      delete cleanBody.enabled_modules;
+      const retry = await ctx.supabase
+        .from("profiles")
+        .upsert({ id: ctx.userId, email: ctx.email, ...cleanBody }, { onConflict: "id" })
+        .select("*")
+        .single();
+      if (retry.error) throw retry.error;
+      await recordAuditLog(ctx, {
+        action: "profile.updated",
+        entity_type: "profile",
+        entity_id: ctx.userId,
+      });
+      return ok({ profile: retry.data });
+    }
 
     await recordAuditLog(ctx, {
       action: "profile.updated",

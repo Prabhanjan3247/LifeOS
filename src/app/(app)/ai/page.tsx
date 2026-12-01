@@ -14,6 +14,8 @@ import {
   MessageSquarePlus,
   Pencil,
   RefreshCw,
+  RotateCw,
+  Search,
   Send,
   Settings,
   ShieldCheck,
@@ -26,8 +28,10 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import { Input, Select } from "@/components/ui/input";
 import { MarkdownRenderer } from "@/components/ui/markdown-renderer";
+import { Skeleton } from "@/components/ui/skeleton";
+import { VoiceCaptureButton } from "@/components/shell/voice-capture-button";
 import { parseToMinorUnits } from "@/lib/utils";
 import type {
   AiConversation,
@@ -52,17 +56,38 @@ interface ChatTurn {
   isStreaming?: boolean;
 }
 
+interface ProposalEditState {
+  title: string;
+  description?: string;
+  merchant?: string;
+  amountMajor?: string;
+  currency?: string;
+  type?: string;
+  categoryName?: string;
+  paymentMethod?: string;
+  occurredDate?: string;
+  location?: string;
+  startAt?: string;
+  endAt?: string;
+  priority?: string;
+  dueDate?: string;
+  content_md?: string;
+}
+
 const SAMPLE_PROMPTS = [
+  "Hi!",
   "How much did I spend on food in November 2026?",
   "Compare my October 2026 and November 2026 expenses.",
   "What ESA score do I need for an S grade in DBMS?",
   "Why is my attendance at risk and how many classes do I need?",
-  "What upcoming deadlines and career follow-ups do I have?",
   "Log an expense of ₹450 at Cafe Coffee Day",
   "Create a revision note summarizing my Computer Networks attendance plan",
 ];
 
-function extractSseBlocks(buffer: string): { events: Array<{ event: string; data: string }>; rest: string } {
+function extractSseBlocks(buffer: string): {
+  events: Array<{ event: string; data: string }>;
+  rest: string;
+} {
   const events: Array<{ event: string; data: string }> = [];
   let remaining = buffer;
   let splitIdx = remaining.indexOf("\n\n");
@@ -83,52 +108,92 @@ function extractSseBlocks(buffer: string): { events: Array<{ event: string; data
   return { events, rest: remaining };
 }
 
+function buildInitialProposalEdits(proposals: ApprovalRequest[]): Record<string, ProposalEditState> {
+  const edits: Record<string, ProposalEditState> = {};
+  for (const p of proposals) {
+    const occurredRaw = typeof p.payload.occurred_at === "string" ? p.payload.occurred_at : "";
+    const dueRaw = typeof p.payload.due_at === "string" ? p.payload.due_at : "";
+    edits[p.id] = {
+      title: typeof p.payload.title === "string" ? p.payload.title : p.title,
+      description:
+        typeof p.payload.description === "string" ? p.payload.description : p.summary,
+      merchant: typeof p.payload.merchant === "string" ? p.payload.merchant : undefined,
+      amountMajor:
+        typeof p.payload.amount_minor === "number"
+          ? (p.payload.amount_minor / 100).toFixed(2)
+          : undefined,
+      currency: typeof p.payload.currency === "string" ? p.payload.currency : "INR",
+      type: typeof p.payload.type === "string" ? p.payload.type : "expense",
+      categoryName:
+        typeof p.payload.category_name === "string" ? p.payload.category_name : "",
+      paymentMethod:
+        typeof p.payload.payment_method === "string" ? p.payload.payment_method : "upi",
+      occurredDate: occurredRaw ? occurredRaw.slice(0, 10) : new Date().toISOString().slice(0, 10),
+      location: typeof p.payload.location === "string" ? p.payload.location : "",
+      startAt: typeof p.payload.start_at === "string" ? p.payload.start_at.slice(0, 16) : "",
+      endAt: typeof p.payload.end_at === "string" ? p.payload.end_at.slice(0, 16) : "",
+      priority: typeof p.payload.priority === "string" ? p.payload.priority : "medium",
+      dueDate: dueRaw ? dueRaw.slice(0, 10) : "",
+      content_md: typeof p.payload.content_md === "string" ? p.payload.content_md : undefined,
+    };
+  }
+  return edits;
+}
+
 export default function LifeAiPage() {
   const [turns, setTurns] = React.useState<ChatTurn[]>([]);
   const [conversations, setConversations] = React.useState<AiConversation[]>([]);
   const [activeConvId, setActiveConvId] = React.useState<string | null>(null);
   const [aiConfig, setAiConfig] = React.useState<UserAiConfigSummary | null>(null);
   const [configuredProvider, setConfiguredProvider] = React.useState<string>("none");
+  const [loadingHistory, setLoadingHistory] = React.useState(true);
+  const [convSearch, setConvSearch] = React.useState("");
   const [input, setInput] = React.useState("");
   const [sending, setSending] = React.useState(false);
   const [streamingStatus, setStreamingStatus] = React.useState<string | null>(null);
   const [renamingConvId, setRenamingConvId] = React.useState<string | null>(null);
   const [renameTitle, setRenameTitle] = React.useState("");
   const [openCalcMap, setOpenCalcMap] = React.useState<Record<string, boolean>>({});
-  const [proposalEdits, setProposalEdits] = React.useState<
-    Record<string, { title: string; merchant?: string; amountMajor?: string; content_md?: string }>
-  >({});
+  const [proposalEdits, setProposalEdits] = React.useState<Record<string, ProposalEditState>>({});
 
   const abortControllerRef = React.useRef<AbortController | null>(null);
   const chatScrollRef = React.useRef<HTMLDivElement | null>(null);
 
   const loadConversations = React.useCallback(async (convId?: string | null) => {
-    const query = convId ? `?conversationId=${encodeURIComponent(convId)}` : "";
-    const res = await fetch(`/api/ai${query}`);
-    const json = await res.json();
-    if (!json.ok) return;
-    setConfiguredProvider(json.data.configuredProvider || "none");
-    if (json.data.aiConfig) setAiConfig(json.data.aiConfig);
-    setConversations(json.data.conversations || []);
-    setActiveConvId(json.data.activeConversationId ?? null);
+    try {
+      const query = convId ? `?conversationId=${encodeURIComponent(convId)}` : "";
+      const res = await fetch(`/api/ai${query}`);
+      const json = await res.json();
+      if (!json.ok) return;
+      setConfiguredProvider(json.data.configuredProvider || "none");
+      if (json.data.aiConfig) setAiConfig(json.data.aiConfig);
+      setConversations(json.data.conversations || []);
+      setActiveConvId(json.data.activeConversationId ?? null);
 
-    const msgs = (json.data.messages || []) as AiMessage[];
-    setTurns(
-      msgs.map((m) => ({
-        id: m.id,
-        role: m.role === "user" ? "user" : "assistant",
-        content: m.content,
-        providerUsed: m.provider_used || undefined,
-        modelUsed: m.model_used || undefined,
-        tokenUsage: m.token_usage ?? null,
-        toolsUsed: (m.tool_calls || undefined) as ChatTurn["toolsUsed"],
-        citations: (m.citations || undefined) as ChatTurn["citations"],
-      }))
-    );
+      const msgs = (json.data.messages || []) as AiMessage[];
+      setTurns(
+        msgs.map((m) => ({
+          id: m.id,
+          role: m.role === "user" ? "user" : "assistant",
+          content: m.content,
+          providerUsed: m.provider_used || undefined,
+          modelUsed: m.model_used || undefined,
+          tokenUsage: m.token_usage ?? null,
+          toolsUsed: (m.tool_calls || undefined) as ChatTurn["toolsUsed"],
+          citations: (m.citations || undefined) as ChatTurn["citations"],
+        }))
+      );
+    } finally {
+      setLoadingHistory(false);
+    }
   }, []);
 
   React.useEffect(() => {
-    void loadConversations();
+    const paramConvId =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("conversationId")
+        : null;
+    void loadConversations(paramConvId);
   }, [loadConversations]);
 
   React.useEffect(() => {
@@ -202,25 +267,38 @@ export default function LifeAiPage() {
     }
   }
 
-  async function sendPrompt(promptText: string) {
+  async function sendPrompt(promptText: string, options?: { regenerate?: boolean }) {
     const trimmed = promptText.trim();
     if (!trimmed || sending) return;
 
-    const userTurnId = crypto.randomUUID();
     const assistantTurnId = crypto.randomUUID();
+    if (options?.regenerate) {
+      setTurns((prev) => [
+        ...prev,
+        {
+          id: assistantTurnId,
+          role: "assistant",
+          content: "",
+          isStreaming: true,
+          providerUsed: configuredProvider === "gemini" ? "gemini" : "deterministic",
+        },
+      ]);
+    } else {
+      const userTurnId = crypto.randomUUID();
+      setTurns((prev) => [
+        ...prev,
+        { id: userTurnId, role: "user", content: trimmed },
+        {
+          id: assistantTurnId,
+          role: "assistant",
+          content: "",
+          isStreaming: true,
+          providerUsed: configuredProvider === "gemini" ? "gemini" : "deterministic",
+        },
+      ]);
+      setInput("");
+    }
 
-    setTurns((prev) => [
-      ...prev,
-      { id: userTurnId, role: "user", content: trimmed },
-      {
-        id: assistantTurnId,
-        role: "assistant",
-        content: "",
-        isStreaming: true,
-        providerUsed: configuredProvider === "gemini" ? "gemini" : "deterministic",
-      },
-    ]);
-    setInput("");
     setSending(true);
     setStreamingStatus(
       configuredProvider === "gemini"
@@ -241,6 +319,7 @@ export default function LifeAiPage() {
           conversationId: activeConvId || undefined,
           newConversation: !activeConvId,
           stream: true,
+          regenerate: Boolean(options?.regenerate),
         }),
       });
 
@@ -285,21 +364,10 @@ export default function LifeAiPage() {
               );
             } else if (evt.event === "done") {
               const proposals = (payload.proposals || []) as ApprovalRequest[];
-              const nextEdits: typeof proposalEdits = {};
-              for (const p of proposals) {
-                nextEdits[p.id] = {
-                  title: typeof p.payload.title === "string" ? p.payload.title : p.title,
-                  merchant:
-                    typeof p.payload.merchant === "string" ? p.payload.merchant : undefined,
-                  amountMajor:
-                    typeof p.payload.amount_minor === "number"
-                      ? (p.payload.amount_minor / 100).toFixed(2)
-                      : undefined,
-                  content_md:
-                    typeof p.payload.content_md === "string" ? p.payload.content_md : undefined,
-                };
-              }
-              setProposalEdits((prev) => ({ ...prev, ...nextEdits }));
+              setProposalEdits((prev) => ({
+                ...prev,
+                ...buildInitialProposalEdits(proposals),
+              }));
 
               setTurns((prev) =>
                 prev.map((t) =>
@@ -327,11 +395,21 @@ export default function LifeAiPage() {
                 setAiConfig({
                   ...aiConfig,
                   tokenUsage: {
+                    ...aiConfig.tokenUsage,
+                    sessionPromptTokens:
+                      aiConfig.tokenUsage.sessionPromptTokens +
+                      (payload.tokenUsage.prompt_tokens || 0),
+                    sessionCompletionTokens:
+                      aiConfig.tokenUsage.sessionCompletionTokens +
+                      (payload.tokenUsage.completion_tokens || 0),
                     sessionTotalTokens:
                       aiConfig.tokenUsage.sessionTotalTokens + payload.tokenUsage.total_tokens,
                     lifetimeTotalTokens:
                       aiConfig.tokenUsage.lifetimeTotalTokens + payload.tokenUsage.total_tokens,
                     requestsCount: aiConfig.tokenUsage.requestsCount + 1,
+                    estimatedCostUsd:
+                      aiConfig.tokenUsage.estimatedCostUsd +
+                      (payload.tokenUsage.estimated_cost_usd || 0),
                   },
                 });
               }
@@ -349,6 +427,7 @@ export default function LifeAiPage() {
         }
         if (json.data.conversationId) setActiveConvId(json.data.conversationId);
         const proposals = (json.data.proposals || []) as ApprovalRequest[];
+        setProposalEdits((prev) => ({ ...prev, ...buildInitialProposalEdits(proposals) }));
         setTurns((prev) =>
           prev.map((t) =>
             t.id === assistantTurnId
@@ -384,18 +463,29 @@ export default function LifeAiPage() {
 
   async function handleProposalDecision(
     turnId: string,
-    proposalId: string,
+    proposal: ApprovalRequest,
     decision: "approve" | "reject"
   ) {
-    const edit = proposalEdits[proposalId];
+    const edit = proposalEdits[proposal.id];
     const editedPayload: Record<string, unknown> = {};
     if (decision === "approve" && edit) {
       if (edit.title) editedPayload.title = edit.title;
-      if (edit.merchant) editedPayload.merchant = edit.merchant;
+      if (edit.description !== undefined) editedPayload.description = edit.description;
+      if (edit.merchant !== undefined) editedPayload.merchant = edit.merchant;
+      if (edit.currency) editedPayload.currency = edit.currency;
+      if (edit.type) editedPayload.type = edit.type;
+      if (edit.categoryName !== undefined) editedPayload.category_name = edit.categoryName;
+      if (edit.paymentMethod) editedPayload.payment_method = edit.paymentMethod;
+      if (edit.occurredDate) editedPayload.occurred_at = `${edit.occurredDate}T12:00:00`;
+      if (edit.location !== undefined) editedPayload.location = edit.location;
+      if (edit.startAt) editedPayload.start_at = edit.startAt;
+      if (edit.endAt) editedPayload.end_at = edit.endAt;
+      if (edit.priority) editedPayload.priority = edit.priority;
+      if (edit.dueDate) editedPayload.due_at = `${edit.dueDate}T18:00:00`;
       if (edit.content_md !== undefined) editedPayload.content_md = edit.content_md;
-      if (edit.amountMajor) {
+      if (edit.amountMajor !== undefined && edit.amountMajor !== "") {
         try {
-          editedPayload.amount_minor = parseToMinorUnits(edit.amountMajor, "INR");
+          editedPayload.amount_minor = parseToMinorUnits(edit.amountMajor, edit.currency || "INR");
         } catch {
           toast.error("Invalid amount.");
           return;
@@ -405,7 +495,7 @@ export default function LifeAiPage() {
     const res = await fetch("/api/approvals", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: proposalId, decision, editedPayload }),
+      body: JSON.stringify({ id: proposal.id, decision, editedPayload }),
     });
     const json = await res.json();
     if (!json.ok) {
@@ -418,7 +508,7 @@ export default function LifeAiPage() {
           ? {
               ...t,
               proposals: t.proposals?.map((p) =>
-                p.id === proposalId
+                p.id === proposal.id
                   ? { ...p, status: decision === "approve" ? "executed" : "rejected" }
                   : p
               ),
@@ -440,10 +530,48 @@ export default function LifeAiPage() {
     );
   }
 
-  const providerBadgeLabel =
-    configuredProvider === "gemini"
-      ? `Google Gemini • ${aiConfig?.selectedModel || "gemini-3.5-flash-lite"}`
-      : "Deterministic Engine (No Key Needed)";
+  async function handleWeeklyLifeReview() {
+    setSending(true);
+    setStreamingStatus("Compiling deterministic Weekly Life Review...");
+    try {
+      const res = await fetch("/api/planner");
+      const json = await res.json();
+      if (!json.ok) {
+        toast.error("Failed to generate weekly review.");
+        return;
+      }
+      const r = json.data.weeklyReview;
+      const md = [
+        `### Weekly Life Review (${r.monthKey})`,
+        ...r.highlights.map((h: string) => `- ${h}`),
+        `- **Weekly Focus Logged:** ${r.weeklyFocusMinutes} minutes`,
+        `- **Active Habits:** ${r.activeHabitsCount} active • Top streak **${r.topHabitStreak} days**`,
+        `- **Career Applications Tracked:** ${r.careerApplicationsCount}`,
+      ].join("\n");
+      setTurns((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          content: md,
+          providerUsed: "deterministic",
+          modelUsed: "weekly-review",
+          calculationsExplanation: [
+            "Aggregated strictly from verified FinanceOS, TimeOS, AcademicOS, HabitOS & CareerOS totals.",
+          ],
+        },
+      ]);
+    } finally {
+      setSending(false);
+      setStreamingStatus(null);
+    }
+  }
+
+  const filteredConversations = convSearch.trim()
+    ? conversations.filter((c) => c.title.toLowerCase().includes(convSearch.trim().toLowerCase()))
+    : conversations;
+
+  const lastUserPrompt = [...turns].reverse().find((t) => t.role === "user")?.content ?? "";
 
   return (
     <div className="space-y-4">
@@ -451,22 +579,35 @@ export default function LifeAiPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">LifeAI — Approval-Gated Assistant</h1>
           <p className="text-xs text-muted-foreground">
-            Grounded multi-module intelligence powered by verified tools, optional Google Gemini BYOK, and strict approval gates
+            Intent-routed deterministic math, optional Google Gemini BYOK, and approval-gated writes
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={configuredProvider === "gemini" ? "success" : "secondary"}>
-            {providerBadgeLabel}
-          </Badge>
+          {aiConfig && (
+            <Badge variant={aiConfig.providerAvailable ? "success" : "secondary"}>
+              {aiConfig.providerAvailable
+                ? `Active: Gemini • ${aiConfig.selectedModel}`
+                : aiConfig.provider === "gemini"
+                  ? "Configured: Gemini • Active: Deterministic Fallback"
+                  : "Active: Deterministic Engine"}
+            </Badge>
+          )}
           {aiConfig && aiConfig.tokenUsage.sessionTotalTokens > 0 && (
-            <Badge variant="outline">
-              {aiConfig.tokenUsage.sessionTotalTokens.toLocaleString()} tokens today
+            <Badge variant="outline" title="Input / Output / Total tokens today">
+              {aiConfig.tokenUsage.sessionTotalTokens.toLocaleString()} /{" "}
+              {aiConfig.dailyTokenLimit.toLocaleString()} tok
+              {aiConfig.tokenUsage.estimatedCostUsd > 0
+                ? ` (~$${aiConfig.tokenUsage.estimatedCostUsd.toFixed(4)})`
+                : ""}
             </Badge>
           )}
           <Button size="sm" variant="outline" asChild>
             <Link href="/settings#lifeai-configuration">
               <Settings className="h-3.5 w-3.5" /> Configure BYOK
             </Link>
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => void handleWeeklyLifeReview()} disabled={sending}>
+            Weekly Review
           </Button>
           <Button size="sm" variant="outline" onClick={startNewConversation}>
             <MessageSquarePlus className="h-3.5 w-3.5" /> New Chat
@@ -477,21 +618,48 @@ export default function LifeAiPage() {
         </div>
       </div>
 
+      {aiConfig && aiConfig.provider === "gemini" && !aiConfig.providerAvailable && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-700 dark:text-amber-300">
+          <span>{aiConfig.activeReason}</span>
+          <Link href="/settings#lifeai-configuration" className="font-semibold underline">
+            Open LifeAI Settings
+          </Link>
+        </div>
+      )}
+
       <div className="grid gap-4 lg:grid-cols-12">
         {/* Conversation History & Quick Prompts */}
         <Card className="lg:col-span-4">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">Conversations</CardTitle>
             <CardDescription className="text-xs">
-              Select, rename, delete, or start a fresh thread
+              Search, switch, rename, or remove threads
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
+            <div className="relative">
+              <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+              <Input
+                value={convSearch}
+                onChange={(e) => setConvSearch(e.target.value)}
+                placeholder="Search conversations..."
+                aria-label="Search conversations"
+                className="h-8 pl-8 text-xs"
+              />
+            </div>
+
             <div className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
-              {conversations.length === 0 ? (
-                <p className="text-xs text-muted-foreground">No saved conversations yet.</p>
+              {loadingHistory ? (
+                <div className="space-y-2">
+                  <Skeleton className="h-8 w-full" />
+                  <Skeleton className="h-8 w-full" />
+                </div>
+              ) : filteredConversations.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  {convSearch.trim() ? "No matching conversations." : "No saved conversations yet."}
+                </p>
               ) : (
-                conversations.map((c) => (
+                filteredConversations.map((c) => (
                   <div
                     key={c.id}
                     className={`flex items-center justify-between gap-1 rounded-md border px-2.5 py-1.5 text-xs transition-colors ${
@@ -579,7 +747,7 @@ export default function LifeAiPage() {
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
                 Zero Unapproved Writes
               </p>
-              Every proposed transaction, note, task, calendar schedule, habit entry, or record update enters an Approval Inbox card for review first.
+              Every proposed transaction, note, task, calendar schedule, habit entry, or record update enters an editable Approval Inbox card first.
             </div>
           </CardContent>
         </Card>
@@ -594,7 +762,7 @@ export default function LifeAiPage() {
           </CardHeader>
           <CardContent className="flex flex-1 flex-col justify-between gap-4">
             <div ref={chatScrollRef} className="space-y-4 overflow-y-auto max-h-[470px] pr-1">
-              {turns.length === 0 ? (
+              {turns.length === 0 && !loadingHistory ? (
                 <div className="rounded-xl border border-dashed border-border p-8 text-center">
                   <Bot className="mx-auto mb-2 h-8 w-8 text-primary" />
                   <p className="text-sm font-medium">Ask LifeAI anything about your workspace</p>
@@ -603,7 +771,7 @@ export default function LifeAiPage() {
                   </p>
                 </div>
               ) : (
-                turns.map((turn) => (
+                turns.map((turn, turnIdx) => (
                   <div
                     key={turn.id}
                     className={`rounded-xl border p-4 ${
@@ -620,24 +788,38 @@ export default function LifeAiPage() {
                         {turn.providerUsed && (
                           <Badge variant="outline">
                             {turn.providerUsed === "gemini"
-                              ? `gemini (${turn.modelUsed || aiConfig?.selectedModel || "gemini"})`
+                              ? `${turn.modelUsed || aiConfig?.selectedModel || "gemini"}`
                               : turn.providerUsed}
                           </Badge>
                         )}
                         {turn.tokenUsage && turn.tokenUsage.total_tokens > 0 && (
                           <Badge variant="secondary">
-                            {turn.tokenUsage.total_tokens} tok
+                            {turn.tokenUsage.prompt_tokens} in / {turn.tokenUsage.completion_tokens} out ({turn.tokenUsage.total_tokens} tok)
                           </Badge>
                         )}
                         {turn.role === "assistant" && turn.content && !turn.isStreaming && (
-                          <button
-                            type="button"
-                            onClick={() => copyResponse(turn.content)}
-                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] hover:bg-muted"
-                            aria-label="Copy response"
-                          >
-                            <Copy className="h-3 w-3" /> Copy
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => copyResponse(turn.content)}
+                              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] hover:bg-muted"
+                              aria-label="Copy response"
+                            >
+                              <Copy className="h-3 w-3" /> Copy
+                            </button>
+                            {turnIdx === turns.length - 1 && lastUserPrompt && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void sendPrompt(lastUserPrompt, { regenerate: true })
+                                }
+                                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] hover:bg-muted"
+                                aria-label="Regenerate response"
+                              >
+                                <RotateCw className="h-3 w-3" /> Regenerate
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>
@@ -697,9 +879,18 @@ export default function LifeAiPage() {
                     {turn.citations && turn.citations.length > 0 && (
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         {turn.citations.map((c, i) => (
-                          <Badge key={i} variant="outline">
-                            Source ({c.sourceType}): {c.title}
-                          </Badge>
+                          <Link
+                            key={i}
+                            href={
+                              c.sourceType === "document"
+                                ? `/vault?docId=${encodeURIComponent(c.id)}`
+                                : `/brain?noteId=${encodeURIComponent(c.id)}`
+                            }
+                          >
+                            <Badge variant="outline" className="hover:bg-muted">
+                              Source ({c.sourceType}): {c.title}
+                            </Badge>
+                          </Link>
                         ))}
                       </div>
                     )}
@@ -712,7 +903,7 @@ export default function LifeAiPage() {
                           return (
                             <div
                               key={p.id}
-                              className="space-y-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3"
+                              className="space-y-2.5 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3"
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div>
@@ -735,41 +926,134 @@ export default function LifeAiPage() {
                               </div>
 
                               {p.status === "pending" && edit && (
-                                <div className="grid gap-2 sm:grid-cols-2">
-                                  {edit.merchant !== undefined ? (
-                                    <Input
-                                      aria-label="Proposal merchant"
-                                      value={edit.merchant}
-                                      onChange={(e) =>
-                                        setProposalEdits((prev) => ({
-                                          ...prev,
-                                          [p.id]: { ...edit, merchant: e.target.value },
-                                        }))
-                                      }
-                                    />
+                                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+                                  {p.action_type === "create_transaction" ? (
+                                    <>
+                                      <Input
+                                        aria-label="Proposal merchant"
+                                        placeholder="Merchant"
+                                        value={edit.merchant ?? ""}
+                                        onChange={(e) =>
+                                          setProposalEdits((prev) => ({
+                                            ...prev,
+                                            [p.id]: { ...edit, merchant: e.target.value },
+                                          }))
+                                        }
+                                      />
+                                      <Input
+                                        aria-label="Proposal amount"
+                                        placeholder="Amount"
+                                        value={edit.amountMajor ?? ""}
+                                        onChange={(e) =>
+                                          setProposalEdits((prev) => ({
+                                            ...prev,
+                                            [p.id]: { ...edit, amountMajor: e.target.value },
+                                          }))
+                                        }
+                                      />
+                                      <Select
+                                        aria-label="Proposal type"
+                                        value={edit.type ?? "expense"}
+                                        onChange={(e) =>
+                                          setProposalEdits((prev) => ({
+                                            ...prev,
+                                            [p.id]: { ...edit, type: e.target.value },
+                                          }))
+                                        }
+                                      >
+                                        <option value="expense">Expense</option>
+                                        <option value="income">Income</option>
+                                        <option value="refund">Refund</option>
+                                      </Select>
+                                      <Input
+                                        aria-label="Proposal category"
+                                        placeholder="Category"
+                                        value={edit.categoryName ?? ""}
+                                        onChange={(e) =>
+                                          setProposalEdits((prev) => ({
+                                            ...prev,
+                                            [p.id]: { ...edit, categoryName: e.target.value },
+                                          }))
+                                        }
+                                      />
+                                      <Input
+                                        aria-label="Proposal payment method"
+                                        placeholder="Payment Method (upi/card/bank)"
+                                        value={edit.paymentMethod ?? "upi"}
+                                        onChange={(e) =>
+                                          setProposalEdits((prev) => ({
+                                            ...prev,
+                                            [p.id]: { ...edit, paymentMethod: e.target.value },
+                                          }))
+                                        }
+                                      />
+                                      <Input
+                                        aria-label="Proposal date"
+                                        type="date"
+                                        value={edit.occurredDate ?? ""}
+                                        onChange={(e) =>
+                                          setProposalEdits((prev) => ({
+                                            ...prev,
+                                            [p.id]: { ...edit, occurredDate: e.target.value },
+                                          }))
+                                        }
+                                      />
+                                      <Input
+                                        className="sm:col-span-2 lg:col-span-3"
+                                        aria-label="Proposal notes"
+                                        placeholder="Transaction notes"
+                                        value={edit.description ?? ""}
+                                        onChange={(e) =>
+                                          setProposalEdits((prev) => ({
+                                            ...prev,
+                                            [p.id]: { ...edit, description: e.target.value },
+                                          }))
+                                        }
+                                      />
+                                    </>
                                   ) : (
-                                    <Input
-                                      aria-label="Proposal title"
-                                      value={edit.title}
-                                      onChange={(e) =>
-                                        setProposalEdits((prev) => ({
-                                          ...prev,
-                                          [p.id]: { ...edit, title: e.target.value },
-                                        }))
-                                      }
-                                    />
-                                  )}
-                                  {edit.amountMajor !== undefined && (
-                                    <Input
-                                      aria-label="Proposal amount"
-                                      value={edit.amountMajor}
-                                      onChange={(e) =>
-                                        setProposalEdits((prev) => ({
-                                          ...prev,
-                                          [p.id]: { ...edit, amountMajor: e.target.value },
-                                        }))
-                                      }
-                                    />
+                                    <>
+                                      <Input
+                                        aria-label="Proposal title"
+                                        value={edit.title}
+                                        onChange={(e) =>
+                                          setProposalEdits((prev) => ({
+                                            ...prev,
+                                            [p.id]: { ...edit, title: e.target.value },
+                                          }))
+                                        }
+                                      />
+                                      {p.action_type === "create_calendar_event" && (
+                                        <Input
+                                          aria-label="Proposal location"
+                                          placeholder="Location"
+                                          value={edit.location ?? ""}
+                                          onChange={(e) =>
+                                            setProposalEdits((prev) => ({
+                                              ...prev,
+                                              [p.id]: { ...edit, location: e.target.value },
+                                            }))
+                                          }
+                                        />
+                                      )}
+                                      {p.action_type === "create_task" && (
+                                        <Select
+                                          aria-label="Proposal priority"
+                                          value={edit.priority ?? "medium"}
+                                          onChange={(e) =>
+                                            setProposalEdits((prev) => ({
+                                              ...prev,
+                                              [p.id]: { ...edit, priority: e.target.value },
+                                            }))
+                                          }
+                                        >
+                                          <option value="low">Low</option>
+                                          <option value="medium">Medium</option>
+                                          <option value="high">High</option>
+                                          <option value="urgent">Urgent</option>
+                                        </Select>
+                                      )}
+                                    </>
                                   )}
                                 </div>
                               )}
@@ -779,7 +1063,7 @@ export default function LifeAiPage() {
                                   <Button
                                     size="sm"
                                     onClick={() =>
-                                      void handleProposalDecision(turn.id, p.id, "approve")
+                                      void handleProposalDecision(turn.id, p, "approve")
                                     }
                                   >
                                     <CheckCircle2 className="h-3.5 w-3.5" /> Approve &amp; Execute
@@ -788,7 +1072,7 @@ export default function LifeAiPage() {
                                     size="sm"
                                     variant="outline"
                                     onClick={() =>
-                                      void handleProposalDecision(turn.id, p.id, "reject")
+                                      void handleProposalDecision(turn.id, p, "reject")
                                     }
                                   >
                                     <XCircle className="h-3.5 w-3.5" /> Reject
@@ -826,6 +1110,12 @@ export default function LifeAiPage() {
                 placeholder="Ask LifeAI about spending, SGPA, attendance, career match, notes, or propose a record..."
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
+              />
+              <VoiceCaptureButton
+                disabled={sending}
+                onTranscript={(spoken) =>
+                  setInput((prev) => (prev ? `${prev} ${spoken}` : spoken))
+                }
               />
               {sending ? (
                 <Button type="button" variant="destructive" onClick={stopStreaming}>

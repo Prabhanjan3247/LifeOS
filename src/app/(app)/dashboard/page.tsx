@@ -15,8 +15,6 @@ import {
   Flame,
   GraduationCap,
   SlidersHorizontal,
-  TrendingDown,
-  TrendingUp,
   Wallet,
 } from "lucide-react";
 import {
@@ -205,32 +203,74 @@ export default function DashboardPage() {
     day: d.day,
     Spend: Math.round(d.expenseMinor / 100),
   }));
+  const hasSpendingData = trendChartData.some((d) => d.Spend > 0);
+  const hourInTz = Number(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: timezone,
+      hour: "numeric",
+      hour12: false,
+    }).format(new Date())
+  );
+  const greeting =
+    hourInTz < 12 ? "Good morning" : hourInTz < 17 ? "Good afternoon" : "Good evening";
+  const nextExamOrEvent = data.upcomingAssessments[0]
+    ? {
+        title: `${data.upcomingAssessments[0].courseCode || ""} ${data.upcomingAssessments[0].title}`.trim(),
+        date: data.upcomingAssessments[0].due_at,
+        href: "/academics",
+      }
+    : data.upcomingEvents[0]
+      ? {
+          title: data.upcomingEvents[0].title,
+          date: data.upcomingEvents[0].start_at,
+          href: "/time",
+        }
+      : null;
+  const completedHabitsToday = data.habitProgress.filter((h) => h.completedToday).length;
+  const bestStreak = data.habitProgress.reduce((max, h) => Math.max(max, h.currentStreak), 0);
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">
-            Welcome back, {data.profile.full_name || "Explorer"}
+            {greeting}, {data.profile.full_name || "Explorer"}
           </h1>
           <p className="text-xs text-muted-foreground">
             {todayFormatted} ({timezone}) •{" "}
-            <Link href="/timeline" className="text-indigo-600 hover:underline dark:text-indigo-400">
+            <Link href="/timeline" className="text-primary hover:underline">
               {data.entityLinksCount} connected records across your LifeOS
             </Link>
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {data.pendingApprovalsCount > 0 && (
             <Button size="sm" variant="outline" asChild>
               <Link href="/capture">{data.pendingApprovalsCount} Pending Approval(s)</Link>
             </Button>
           )}
           <Button size="sm" variant="outline" onClick={() => setCustomizing((c) => !c)}>
-            <SlidersHorizontal className="h-3.5 w-3.5" /> Customize Widgets
+            <SlidersHorizontal className="h-3.5 w-3.5" /> Customize Today
           </Button>
         </div>
+      </div>
+
+      {/* Quick Actions Strip */}
+      <div className="flex flex-wrap gap-2">
+        {[
+          { label: "Add Expense", href: "/finance" },
+          { label: "Add Task", href: "/time" },
+          { label: "Add Note", href: "/brain" },
+          { label: "Log Attendance", href: "/academics" },
+          { label: "Upload Document", href: "/vault" },
+          { label: "Plan My Day", href: "/time?tab=planner" },
+          { label: "Weekly Review", href: "/ai?prompt=weekly-review" },
+        ].map((qa) => (
+          <Button key={qa.label} size="sm" variant="outline" asChild className="h-8 text-xs">
+            <Link href={qa.href}>{qa.label}</Link>
+          </Button>
+        ))}
       </div>
 
       {customizing && (
@@ -298,63 +338,12 @@ export default function DashboardPage() {
         </Card>
       )}
 
-      {/* Top KPI Strip */}
+      {/* Today at a Glance KPI Strip */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card>
           <CardHeader className="flex-row items-center justify-between pb-1">
-            <CardTitle className="text-xs text-muted-foreground">Received Income</CardTitle>
-            <TrendingUp className="h-4 w-4 text-emerald-500" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {formatCurrencyMinor(data.financeSummary.incomeMinor, currency, locale)}
-            </div>
-            <p className="text-xs text-muted-foreground mt-1">
-              {data.financeSummary.scheduledIncomeMinor > 0
-                ? `+ ${formatCurrencyMinor(data.financeSummary.scheduledIncomeMinor, currency, locale)} scheduled`
-                : `Savings rate: ${data.financeSummary.savingsRatePct !== null ? `${data.financeSummary.savingsRatePct}%` : "N/A"}`}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex-row items-center justify-between pb-1">
-            <CardTitle className="text-xs text-muted-foreground">Monthly Expenditure</CardTitle>
-            <TrendingDown className="h-4 w-4 text-orange-500" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {formatCurrencyMinor(data.financeSummary.netExpenseMinor, currency, locale)}
-            </div>
-            <p className="text-xs text-muted-foreground mt-1">
-              Available balances: {formatCurrencyMinor(data.accountsTotalMinor, currency, locale)}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex-row items-center justify-between pb-1">
-            <CardTitle className="text-xs text-muted-foreground">Remaining Budget</CardTitle>
-            <Wallet className="h-4 w-4 text-indigo-500" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {data.financeSummary.remainingBudgetMinor !== null
-                ? formatCurrencyMinor(data.financeSummary.remainingBudgetMinor, currency, locale)
-                : "Not set"}
-            </div>
-            <p className="text-xs text-muted-foreground mt-1">
-              {data.financeSummary.budgetUtilizationPct !== null
-                ? `${data.financeSummary.budgetUtilizationPct}% utilized`
-                : "Configure in FinanceOS"}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex-row items-center justify-between pb-1">
             <CardTitle className="text-xs text-muted-foreground">Pending Tasks</CardTitle>
-            <CheckCircle2 className="h-4 w-4 text-indigo-500" />
+            <CheckCircle2 className="h-4 w-4 text-[#0EA5E9]" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">
@@ -368,7 +357,60 @@ export default function DashboardPage() {
               ) : (
                 "0 overdue"
               )}{" "}
-              • {data.dueTodayTasks?.length ?? 0} today • {data.upcomingEvents.length} events
+              • {data.dueTodayTasks?.length ?? 0} due today
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex-row items-center justify-between pb-1">
+            <CardTitle className="text-xs text-muted-foreground">Remaining Budget</CardTitle>
+            <Wallet className="h-4 w-4 text-[#10B981]" />
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl font-bold">
+              {data.financeSummary.remainingBudgetMinor !== null
+                ? formatCurrencyMinor(data.financeSummary.remainingBudgetMinor, currency, locale)
+                : "Not set"}
+            </div>
+            <p className="text-xs text-muted-foreground mt-1">
+              {data.financeSummary.budgetUtilizationPct !== null
+                ? `${data.financeSummary.budgetUtilizationPct}% utilized this month`
+                : "Configure monthly budget in Finance"}
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex-row items-center justify-between pb-1">
+            <CardTitle className="text-xs text-muted-foreground">Next Milestone</CardTitle>
+            <GraduationCap className="h-4 w-4 text-[#F59E0B]" />
+          </CardHeader>
+          <CardContent>
+            <Link href={nextExamOrEvent?.href || "/academics"} className="block hover:underline">
+              <div className="text-sm font-bold leading-snug">
+                {nextExamOrEvent ? nextExamOrEvent.title : "No upcoming exams or events"}
+              </div>
+              <p className="text-xs text-muted-foreground mt-1">
+                {nextExamOrEvent?.date
+                  ? formatRelativeDate(nextExamOrEvent.date, timezone, locale)
+                  : "Schedule looks open"}
+              </p>
+            </Link>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex-row items-center justify-between pb-1">
+            <CardTitle className="text-xs text-muted-foreground">Habits Today</CardTitle>
+            <Flame className="h-4 w-4 text-[#EC4899]" />
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl font-bold">
+              {completedHabitsToday}/{data.habitProgress.length} Done
+            </div>
+            <p className="text-xs text-muted-foreground mt-1">
+              Best streak: {bestStreak} day(s)
             </p>
           </CardContent>
         </Card>
@@ -387,26 +429,44 @@ export default function DashboardPage() {
                       <CardTitle>Spending Trend ({data.financeSummary.monthKey})</CardTitle>
                       <CardDescription>Daily expenditure pattern</CardDescription>
                     </div>
-                    <Link href="/finance" className="text-xs text-indigo-600 hover:underline dark:text-indigo-400">
-                      FinanceOS →
+                    <Link href="/finance" className="text-xs text-primary hover:underline">
+                      Finance →
                     </Link>
                   </CardHeader>
-                  <CardContent className="h-44">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <AreaChart data={trendChartData}>
-                        <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
-                        <XAxis dataKey="day" tick={{ fontSize: 10 }} />
-                        <YAxis tick={{ fontSize: 10 }} />
-                        <Tooltip />
-                        <Area
-                          type="monotone"
-                          dataKey="Spend"
-                          stroke="#6366f1"
-                          fill="#6366f1"
-                          fillOpacity={0.2}
-                        />
-                      </AreaChart>
-                    </ResponsiveContainer>
+                  <CardContent>
+                    {hasSpendingData ? (
+                      <div className="h-44">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <AreaChart data={trendChartData}>
+                            <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
+                            <XAxis dataKey="day" tick={{ fontSize: 10 }} />
+                            <YAxis tick={{ fontSize: 10 }} />
+                            <Tooltip />
+                            <Area
+                              type="monotone"
+                              dataKey="Spend"
+                              stroke="#635BEB"
+                              fill="#635BEB"
+                              fillOpacity={0.2}
+                            />
+                          </AreaChart>
+                        </ResponsiveContainer>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border py-8 text-center space-y-2">
+                        <p className="text-xs text-muted-foreground">
+                          No expenses recorded yet for {data.financeSummary.monthKey}.
+                        </p>
+                        <div className="flex gap-2">
+                          <Button size="sm" variant="outline" asChild>
+                            <Link href="/finance">Add Expense</Link>
+                          </Button>
+                          <Button size="sm" variant="ghost" asChild>
+                            <Link href="/capture">Smart Capture Receipt</Link>
+                          </Button>
+                        </div>
+                      </div>
+                    )}
                   </CardContent>
                 </Card>
               );

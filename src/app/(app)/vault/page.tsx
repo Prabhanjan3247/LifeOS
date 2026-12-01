@@ -226,9 +226,9 @@ function VaultContent() {
             <option value="warranty">Warranty</option>
           </Select>
 
-          <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg bg-indigo-600 px-4 text-xs font-medium text-white hover:bg-indigo-700">
+          <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg bg-primary px-4 text-xs font-medium text-primary-foreground hover:opacity-90">
             {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-            Upload File
+            Upload File (Max 25 MB)
             <input
               type="file"
               aria-label="Upload file to VaultOS"

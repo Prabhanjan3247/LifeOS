@@ -1,64 +1,57 @@
-# LifeOS — AI-Powered Personal Life Operating System
+# LifeOS 2.0 — Horizon Personal Operating System
 
-LifeOS is a full-stack personal operating system unifying **FinanceOS**, **TimeOS**, **AcademicOS**, **CareerOS**, **VaultOS**, **HabitOS**, **BrainOS**, **Universal Smart Capture**, and **LifeAI** under strict PostgreSQL Row-Level Security (RLS), deterministic domain math, and optional **Google Gemini BYOK** via `@google/genai`.
+LifeOS is a full-stack personal operating system unifying **FinanceOS**, **TimeOS**, **AcademicOS**, **CareerOS**, **VaultOS**, **HabitOS**, **BrainOS**, **Universal Smart Capture**, and **Hybrid LifeAI** under strict PostgreSQL Row-Level Security (RLS), deterministic domain math, the **LifeOS Horizon** design system, and optional **Google Gemini BYOK** via `@google/genai`.
 
 ## System Architecture
 
 ```mermaid
 flowchart LR
-  User["Browser / PWA (Next.js Client)"] --> App["Next.js App Router + API Routes (Vercel)"]
-  App --> Auth["Supabase Auth (Email, Google OAuth, SSR Cookies)"]
-  App --> DB["Supabase PostgreSQL + pgvector (Strict RLS)"]
-  App --> Storage["Private Supabase Storage ('vault' bucket, signed URLs)"]
-  App --> Crypto["AES-256-GCM Server Key Encryption (user_ai_credentials / HTTP-only Cookie)"]
-  App --> AI["Modular AI Adapter (Deterministic Engine + Google Gemini @google/genai)"]
-  Worker["Persistent Worker (Render: npm run worker)"] -->|claim_background_jobs FOR UPDATE SKIP LOCKED| DB
-  Worker --> Storage
+  User["Browser / PWA (Horizon UI + Offline Draft Queue)"] --> App["Next.js 15 App Router + API Routes (Vercel)"]
+  App --> Auth["Supabase Auth (Email, Google OAuth, Safe returnTo)"]
+  App --> DB["Supabase PostgreSQL + pgvector (RLS across 0001-0005)"]
+  App --> Storage["Private Supabase Storage ('vault' bucket, 120s signed URLs)"]
+  App --> Crypto["AES-256-GCM BYOK Vault (user_ai_credentials / HTTP-only Cookie)"]
+  App --> AI["Intent-Routed AI Adapter (Deterministic Engine + @google/genai)"]
+  Worker["Optional Worker (Render: npm run worker)"] --> DB
 ```
 
-## Core Modules
+## Core Modules & Flagship Features
 
-1. **Dashboard**: Real-time Bento grid aggregating FinanceOS, TimeOS, AcademicOS, HabitOS, CareerOS, VaultOS, Daily Briefing, and Cross-Module Activity Feed with customizable widgets.
-2. **FinanceOS**: Integer minor-unit (`BIGINT`) ledger across Cash, UPI, Bank, and Card accounts; monthly & category budgets; savings rate (`N/A` when income is zero); future-dated transaction separation; CSV import/export; subscriptions; Recharts analytics; and run-rate forecasts.
-3. **TimeOS**: Kanban task board, projects & milestones, timezone-aware conflict-detecting calendar (`daily`/`weekly`/`monthly`), and persistent Pomodoro focus timer.
-4. **AcademicOS**: Semesters, courses, configurable PES University grading templates including 5-credit lab formula `ISA1/2 + ISA2/2 + Assignment + ((ESA + Lab) / 120) * 50`, Required ESA calculator, separate Actual CGPA / Projected SGPA / non-destructive What-If simulations, attendance tracking (`N/A` for `0/0`), and exam schedules.
-5. **CareerOS**: Job & internship application pipeline, skills inventory, portfolio projects, and deterministic JD skill-gap analysis separating required vs optional skills alongside actual CGPA cutoffs.
-6. **VaultOS**: Private document storage (up to 25 MB per file) with 120-second signed URLs, client-side & worker OCR (`tesseract.js`), expiry alerts, and keyword-thresholded search.
-7. **HabitOS**: Daily/weekly/custom habits, streak & consistency analytics, personal goals, and routine journals.
-8. **BrainOS**: Markdown notes, linked ideas, bookmarks, and source-cited RAG retrieval.
-9. **Universal Smart Capture & Hybrid LifeAI**:
-   - **Deterministic Mode (Default)**: Answers queries across all modules and parses write proposals locally without requiring any external API key.
-   - **Google Gemini BYOK (`@google/genai`)**: Server-side official SDK integration supporting `gemini-3.5-flash-lite`, `gemini-3.8-flash`, `gemini-4-hydrogen`, plus dynamic live model discovery (`models.list()`), SSE streaming, Stop generation, Gemini function calling across all LifeOS modules, automatic fallback on invalid/429/timeout/unavailable models, and per-user token tracking.
-   - **Approval Gate**: Every proposed transaction, task, calendar event, BrainOS note, study schedule, habit log, or record update enters `approval_requests` and executes idempotently only after explicit user review and approval.
+1. **Today Dashboard**: Timezone-aware greeting, **Today at a Glance** (`Pending Tasks`, `Remaining Budget`, `Next Milestone`, `Habits Today`), Quick Actions, Daily Briefing, customizable widget layout, and smart empty states.
+2. **FinanceOS**: Integer minor-unit (`BIGINT`) ledger across Cash, UPI, Bank, and Card accounts; hideable split-expense fields; scoped CSV export (selected month or all transactions); CSV/UPI statement import with duplicate checks; budgets; `N/A` savings rate when income is zero; subscriptions; and forecasts.
+3. **TimeOS & AI Daily Planner**: Overdue-prioritized Kanban, interactive timezone-aware Calendar, Pomodoro focus timer, **AI Daily Planner** (conflict-free time blocking staged for approval), and RFC-5545 **`.ics` Calendar Export & Approval-Gated Import**.
+4. **AcademicOS & Study Copilot**: Semesters, configurable PES University grading templates including `((ESA + Lab) / 120) * 50`, incomplete assessment scheme validation (`< 100%` warnings), separate Actual Marks vs What-If Simulation, Required ESA calculator, `0/0 -> N/A` attendance recovery, and **Study Copilot** (source-grounded flashcards & active-recall quizzes).
+5. **CareerOS**: Responsive Kanban/card pipeline, required-vs-optional skill analysis paired strictly with `actualCgpa`, and clickable linked resumes.
+6. **VaultOS**: Private document storage (25 MB/file limit) with 120-second signed URLs, Tesseract.js OCR, and expiry alerts.
+7. **HabitOS**: Timezone-consistent 14/30-day calendars (`Asia/Kolkata` safe), accurate streaks, personal goals, and hydrated daily routine journals.
+8. **BrainOS**: Markdown notes, clickable linked notes, bookmarks, and keyword-relevance Q&A with qualitative relevance badges.
+9. **Universal Inbox & Smart Capture**: Extracts carrier, route, dates, and highlights missing purchase dates / departure times with explicit opt-in VaultOS archival (`false` by default) and idempotent transactional approvals.
+10. **Hybrid LifeAI & Voice Quick Capture**:
+    - **Token Optimization**: Zero-tool greeting fast-path, intent-based dynamic tool selection, compact instructions, older-turn summarization, input/output/total + cost badges, daily token budget limit, streaming SSE, Stop, Regenerate, conversation search/rename/delete, and **Weekly Life Review**.
+    - **Granular Privacy Controls**: External AI starts **disabled by default** with per-module permissions (`finance`, `academics`, `time`, `career`, `habits`, `notes`, `vault`).
+    - **Optional Voice Input**: Web Speech API mic capture with text fallback feeding into approval-gated proposals.
+11. **PWA & Offline Draft Queue**: Web App Manifest + Service Worker (`/sw.js`) shell caching (strictly excluding `/api/*`, keys, and auth tokens) + automatic reconnect draft flushing cleared cleanly on sign-out.
 
-## BYOK Security & Privacy Model
-
-- **AES-256-GCM at Rest**: Persistent BYOK Gemini keys stored in `user_ai_credentials` are encrypted server-side using `LIFEAI_ENCRYPTION_KEY` with a unique 96-bit random IV and authentication tag per payload.
-- **Session-Only Mode**: Temporary keys use an encrypted `HttpOnly`, `SameSite=Lax` cookie — never `localStorage` and never exposed to client JavaScript.
-- **Zero Leakage**: Decrypted keys are never returned to the browser, excluded from JSON data exports, redacted in diagnostics/logs, and never sent in AI prompts.
-- **Privacy Opt-In Controls**: Fine-grained toggles in **Settings &rarr; LifeAI Configuration** govern whether data can be sent to Google Gemini and whether VaultOS OCR text is withheld.
-
-## Local Setup
+## Local Setup & Database Migrations
 
 1. **Install dependencies**:
    ```bash
    npm install
    ```
-2. **Configure environment variables**:
-   Copy `.env.example` to `.env.local` and set Supabase credentials plus optional Gemini & encryption variables:
-   - `GEMINI_API_KEY` (optional developer key; gated from public demo quota)
-   - `GEMINI_MODEL` (default: `gemini-3.5-flash-lite`)
-   - `LIFEAI_ENCRYPTION_KEY` (required in production for AES-256-GCM persistent BYOK encryption)
-   - `ALLOW_SHARED_GEMINI_KEY` (`false` by default)
-3. **Apply Supabase database migrations** (in order in Supabase SQL Editor or CLI):
+2. **Configure environment variables** (copy `.env.example` to `.env.local`):
+   - `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`
+   - `LIFEAI_ENCRYPTION_KEY` (required in production for AES-256-GCM persistent BYOK storage)
+   - `GEMINI_MODEL` (default `gemini-3.5-flash-lite`)
+   - `GEMINI_API_KEY` (optional developer key; strictly gated by `ALLOW_SHARED_GEMINI_KEY` / `LIFEAI_AUTHORIZED_EMAILS`, never exposed to public demo quota)
+3. **Apply Supabase SQL Migrations in order**:
    - `supabase/migrations/0001_initial_schema.sql`
    - `supabase/migrations/0002_rls_and_functions.sql`
    - `supabase/migrations/0003_audit_enhancements.sql`
    - `supabase/migrations/0004_lifeai_byok_and_usage.sql`
-4. **Run the web app & optional worker**:
+   - `supabase/migrations/0005_lifeos_v2_foundations.sql`
+4. **Run locally**:
    ```bash
    npm run dev
-   npm run worker
    ```
 
 ## Testing
@@ -68,14 +61,8 @@ npm run typecheck   # TypeScript verification
 npm run lint        # ESLint
 npm test            # Vitest unit & integration suites
 npm run build       # Production Next.js build
-npm run test:e2e    # Playwright desktop + mobile end-to-end tests
+npm run test:e2e    # Playwright E2E across desktop + mobile (320px - 1920px)
 ```
-
-## Deployment (Vercel + Supabase + Optional Render Worker)
-
-- **Supabase**: PostgreSQL (`pgvector`), Auth (Email + Google OAuth), RLS policies across `0001`–`0004`, and private `vault` Storage bucket.
-- **Vercel**: Deploy root Next.js app with `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `GEMINI_MODEL`, and `LIFEAI_ENCRYPTION_KEY` (plus optional controlled `GEMINI_API_KEY`).
-- **Demo Sandbox**: Accessible at `/demo`, completely isolated from registered Supabase accounts.
 
 ## Further Documentation
 

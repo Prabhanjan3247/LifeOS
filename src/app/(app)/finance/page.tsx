@@ -620,8 +620,13 @@ function FinanceContent() {
             <Upload className="h-3.5 w-3.5" /> Import CSV
           </Button>
           <Button variant="outline" size="sm" asChild>
+            <a href={`/api/finance/export?monthKey=${encodeURIComponent(monthKey)}`}>
+              <Download className="h-3.5 w-3.5" /> Export Month CSV
+            </a>
+          </Button>
+          <Button variant="ghost" size="sm" asChild>
             <a href="/api/finance/export">
-              <Download className="h-3.5 w-3.5" /> Export CSV
+              <Download className="h-3.5 w-3.5" /> All CSV
             </a>
           </Button>
           <Button size="sm" onClick={openNewTransactionModal}>
@@ -1237,7 +1242,11 @@ function FinanceContent() {
                 <Select
                   id="tx-type"
                   value={txType}
-                  onChange={(e) => setTxType(e.target.value as typeof txType)}
+                  onChange={(e) => {
+                    const next = e.target.value as typeof txType;
+                    setTxType(next);
+                    if (next !== "expense") setTxShared(false);
+                  }}
                 >
                   <option value="expense">Expense</option>
                   <option value="income">Income</option>
@@ -1383,27 +1392,29 @@ function FinanceContent() {
               />
             </div>
 
-            <div className="flex items-center justify-between rounded-lg border border-border p-2.5 text-xs">
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={txShared}
-                  onChange={(e) => setTxShared(e.target.checked)}
-                />
-                <span>Shared / split expense</span>
-              </label>
-              {txShared && (
-                <Input
-                  type="number"
-                  min={2}
-                  max={20}
-                  value={txSplitCount}
-                  onChange={(e) => setTxSplitCount(e.target.value)}
-                  className="w-20 h-7 text-xs"
-                  aria-label="Number of people splitting"
-                />
-              )}
-            </div>
+            {txType === "expense" && (
+              <div className="flex items-center justify-between rounded-lg border border-border p-2.5 text-xs">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={txShared}
+                    onChange={(e) => setTxShared(e.target.checked)}
+                  />
+                  <span>Shared / split expense</span>
+                </label>
+                {txShared && (
+                  <Input
+                    type="number"
+                    min={2}
+                    max={20}
+                    value={txSplitCount}
+                    onChange={(e) => setTxSplitCount(e.target.value)}
+                    className="w-20 h-7 text-xs"
+                    aria-label="Number of people splitting"
+                  />
+                )}
+              </div>
+            )}
 
             <div className="flex justify-end gap-2 pt-2">
               <Button type="button" variant="outline" onClick={() => setTxModalOpen(false)}>

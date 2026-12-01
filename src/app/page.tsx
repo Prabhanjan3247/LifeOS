@@ -9,8 +9,10 @@ import {
   FileText,
   Flame,
   GraduationCap,
+  KeyRound,
   ShieldCheck,
   Sparkles,
+  Upload,
   Wallet,
 } from "lucide-react";
 import { InteractiveLandingPreview } from "@/components/landing/interactive-preview";
@@ -23,62 +25,62 @@ import { getOptionalAuthContext } from "@/lib/auth/session";
 const MODULES = [
   {
     name: "FinanceOS",
-    desc: "Accurate spending calculations down to the paise across bank, UPI, and cash accounts with budgets, goals, and clear forecasts.",
+    desc: "Integer-exact expense ledger across UPI, bank, and card accounts with budgets, goals, and statement imports.",
     icon: Wallet,
   },
   {
     name: "TimeOS",
-    desc: "Draggable Kanban boards, calendar conflict detection, project milestones, and a persistent Pomodoro focus timer.",
+    desc: "Kanban, list, and conflict-detecting calendar unified with exams, interviews, focus timers, and ICS sync.",
     icon: CheckCircle2,
   },
   {
     name: "AcademicOS",
-    desc: "Real-time SGPA and CGPA tracking with customizable university grading schemes, including laboratory-weighted courses.",
+    desc: "SGPA/CGPA tracking, Required ESA targets, 5-credit lab scaling, attendance recovery, and Study Copilot.",
     icon: GraduationCap,
   },
   {
     name: "CareerOS",
-    desc: "Track internship pipelines, check actual CGPA eligibility cutoffs, and separate required vs optional job skills.",
+    desc: "Internship pipelines, actual CGPA cutoff checks, and clear required-vs-optional job skill analysis.",
     icon: Briefcase,
   },
   {
     name: "VaultOS",
-    desc: "Store PDF, PNG, JPEG, WebP, TXT, CSV, and MD files (up to 25 MB each, 1 GB workspace) with private signed links and expiry alerts.",
+    desc: "Private document manager (up to 25 MB/file) with short-lived signed links, expiry alerts, and OCR.",
     icon: FileText,
   },
   {
     name: "HabitOS",
-    desc: "Track habits and daily reflections with interactive completion calendars, streak recovery, and personal goals.",
+    desc: "Timezone-accurate streaks, habit calendars, personal goals, and synced daily wellness journals.",
     icon: Flame,
   },
   {
     name: "BrainOS",
-    desc: "Write Markdown notes, organize research bookmarks, link related ideas, and search notes quickly with relevant citations.",
+    desc: "Markdown notes, clickable linked ideas, bookmarks, flashcards, and source-cited knowledge search.",
     icon: BookOpen,
   },
   {
     name: "Smart Capture & LifeAI",
-    desc: "Upload a receipt or flight ticket to review and edit proposed expenses, events, and tasks before anything is saved.",
+    desc: "Upload tickets or receipts, review extracted vs missing fields, and approve cross-module actions safely.",
     icon: Bot,
   },
 ];
 
 const FAQS = [
   {
-    q: "Does LifeOS save changes automatically without asking?",
-    a: "No. Every Smart Capture extraction and LifeAI suggestion is staged in your approval inbox. Nothing is written until you review, edit, and click Approve.",
+    q: "Does LifeAI require an API key?",
+    a: "No. Deterministic financial math, academic calculators, attendance recovery, and core LifeAI queries run locally with zero keys. You can optionally add your own Google Gemini key in Settings.",
   },
   {
-    q: "Do I need an external AI API key to use LifeOS?",
-    a: "No. All financial totals, budgets, SGPA/CGPA calculations, attendance recovery metrics, and default LifeAI queries run deterministically on our server without external API keys.",
+    q: "How are BYOK Gemini keys protected?",
+    a: "Keys saved to your account are encrypted server-side with AES-256-GCM (unique IV per record). Session-only keys use encrypted HTTP-only cookies—never localStorage and never included in exports.",
   },
   {
-    q: "Which file formats and sizes are supported in VaultOS & Smart Capture?",
-    a: "You can upload PDF, PNG, JPEG, WebP, TXT, CSV, and Markdown files up to 25 MB per file. Image OCR runs in your browser locally or via optional background worker fallback.",
+    q: "Can AI modify my database without asking?",
+    a: "Never. Every Smart Capture bundle and LifeAI proposal enters your Approval Inbox where you review, edit all fields, approve, or discard before any record is saved.",
   },
   {
-    q: "Is demo data isolated from real user accounts?",
-    a: "Yes. /demo opens a cookie-scoped sample sandbox completely isolated from Supabase production tables and personal user accounts.",
+    q: "Is /demo isolated from real user accounts?",
+    a: "Yes. /demo runs in a cookie-scoped sample sandbox completely isolated from Supabase production tables and personal user accounts.",
   },
 ];
 
@@ -98,6 +100,7 @@ export default async function LandingPage() {
           </div>
           <nav aria-label="Landing Navigation" className="hidden md:flex items-center gap-5 text-xs font-medium text-muted-foreground">
             <a href="#preview" className="hover:text-foreground">Preview</a>
+            <a href="#lifeai" className="hover:text-foreground">LifeAI &amp; BYOK</a>
             <a href="#modules" className="hover:text-foreground">Modules</a>
             <a href="#faq" className="hover:text-foreground">FAQ</a>
             <a
@@ -108,12 +111,8 @@ export default async function LandingPage() {
             >
               GitHub
             </a>
-            <Link href="/demo" className="hover:text-foreground">Demo</Link>
           </nav>
           <div className="flex items-center gap-2">
-            <Button variant="ghost" size="sm" asChild className="md:hidden">
-              <Link href="/demo">Demo</Link>
-            </Button>
             <Button variant="ghost" size="sm" asChild>
               <Link href="/login">Sign In</Link>
             </Button>
@@ -131,38 +130,82 @@ export default async function LandingPage() {
         <section className="mx-auto max-w-3xl text-center space-y-5">
           <Badge className="px-3 py-1">
             <Sparkles className="mr-1.5 h-3.5 w-3.5" />
-            Your Personal Life Operating System
+            Your intelligent personal workspace
           </Badge>
           <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">
-            Manage money, grades, schedule, career &amp; notes in one calm place.
+            Your entire life. Connected.
           </h1>
           <p className="text-base text-muted-foreground sm:text-lg">
-            Stop juggling disconnected spreadsheets, expense trackers, calendars, and drive folders.
-            LifeOS connects your daily life and lets you review every suggestion before it saves.
+            Manage finances, academics, career, tasks and knowledge in one intelligent personal workspace.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <Button size="lg" asChild>
               <Link href="/demo">
                 <Sparkles className="h-4 w-4" />
-                Launch Interactive Demo
+                Try LifeOS Demo
               </Link>
             </Button>
             <Button size="lg" variant="outline" asChild>
               <Link href="/login?mode=signup">
-                Create Free Account <ArrowRight className="h-4 w-4" />
+                Get Started <ArrowRight className="h-4 w-4" />
               </Link>
             </Button>
           </div>
-          <div className="text-xs text-muted-foreground">
-            Bookmarkable demo link:{" "}
-            <Link href="/demo" className="font-mono underline hover:text-foreground">
-              lifeosly.vercel.app/demo
-            </Link>
-          </div>
+          <p className="text-xs text-muted-foreground">
+            Free to start · Optional AI integration · Your data, your control
+          </p>
         </section>
 
         {/* Interactive Tabbed Product Preview */}
         <InteractiveLandingPreview />
+
+        {/* Hybrid LifeAI + Smart Capture Workflow */}
+        <section id="lifeai" className="grid gap-6 lg:grid-cols-2">
+          <Card className="p-6 space-y-4">
+            <div className="flex items-center gap-2">
+              <Bot className="h-5 w-5 text-primary" />
+              <h2 className="text-lg font-bold tracking-tight">Hybrid LifeAI &amp; BYOK Gemini</h2>
+            </div>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Combine zero-key deterministic accuracy with optional Google Gemini reasoning (`gemini-3.5-flash-lite`) via Bring Your Own Key.
+            </p>
+            <div className="grid gap-2.5 sm:grid-cols-2 text-xs">
+              <div className="rounded-xl border border-border bg-muted/40 p-3 space-y-1">
+                <KeyRound className="h-4 w-4 text-primary" />
+                <div className="font-semibold">AES-256-GCM Encrypted</div>
+                <div className="text-muted-foreground">Server-only BYOK storage or ephemeral HTTP-only cookie.</div>
+              </div>
+              <div className="rounded-xl border border-border bg-muted/40 p-3 space-y-1">
+                <ShieldCheck className="h-4 w-4 text-emerald-500" />
+                <div className="font-semibold">Granular Module Privacy</div>
+                <div className="text-muted-foreground">External AI starts OFF by default with per-module gates.</div>
+              </div>
+            </div>
+          </Card>
+
+          <Card className="p-6 space-y-4">
+            <div className="flex items-center gap-2">
+              <Upload className="h-5 w-5 text-amber-500" />
+              <h2 className="text-lg font-bold tracking-tight">Approval-Gated Smart Capture</h2>
+            </div>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Every uploaded ticket, UPI screenshot, notice, or job description follows a transparent human-in-the-loop workflow:
+            </p>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 text-xs">
+              {[
+                { step: "1. Upload", detail: "Receipt, ticket, or PDF" },
+                { step: "2. Review", detail: "Extracted vs missing fields" },
+                { step: "3. Edit", detail: "Merchant, amount & date" },
+                { step: "4. Approve", detail: "Linked records saved" },
+              ].map((s) => (
+                <div key={s.step} className="rounded-xl border border-border bg-muted/40 p-2.5">
+                  <div className="font-semibold text-foreground">{s.step}</div>
+                  <div className="mt-0.5 text-[11px] text-muted-foreground">{s.detail}</div>
+                </div>
+              ))}
+            </div>
+          </Card>
+        </section>
 
         {/* 8 Modules Grid */}
         <section id="modules" className="space-y-6">
@@ -174,9 +217,9 @@ export default async function LandingPage() {
           </div>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {MODULES.map((m) => (
-              <Card key={m.name} className="transition-colors hover:border-indigo-500/40">
+              <Card key={m.name} className="transition-colors hover:border-primary/40">
                 <CardHeader className="pb-2">
-                  <m.icon className="mb-2 h-5 w-5 text-indigo-600 dark:text-indigo-400" />
+                  <m.icon className="mb-2 h-5 w-5 text-primary" />
                   <CardTitle>{m.name}</CardTitle>
                 </CardHeader>
                 <CardContent>
@@ -219,7 +262,7 @@ export default async function LandingPage() {
             </div>
             <div className="flex flex-wrap gap-2 shrink-0">
               <Button variant="outline" size="sm" asChild>
-                <Link href="/demo">Try /demo</Link>
+                <Link href="/demo">Try Demo</Link>
               </Button>
               <Button variant="outline" size="sm" asChild>
                 <a
@@ -227,7 +270,7 @@ export default async function LandingPage() {
                   target="_blank"
                   rel="noreferrer"
                 >
-                  Source on GitHub
+                  GitHub
                 </a>
               </Button>
               <Button size="sm" asChild>
@@ -250,10 +293,10 @@ export default async function LandingPage() {
                 rel="noreferrer"
                 className="hover:text-foreground underline"
               >
-                Report an Issue (GitHub)
+                Report an Issue
               </a>
               <Link href="/login?mode=signup" className="hover:text-foreground underline">
-                Create Free Account
+                Get Started
               </Link>
             </div>
           </div>

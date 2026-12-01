@@ -71,7 +71,17 @@ function AcademicsContent() {
   const [loading, setLoading] = React.useState(true);
   const [selectedSemesterId, setSelectedSemesterId] = React.useState<string>("");
   const [whatIfMarks, setWhatIfMarks] = React.useState<Record<string, number>>({});
-  const [tab, setTab] = React.useState<"courses" | "attendance" | "timetable" | "scheme">("courses");
+  const [tab, setTab] = React.useState<"courses" | "attendance" | "timetable" | "copilot" | "scheme">("courses");
+  const [copilotCourseId, setCopilotCourseId] = React.useState("");
+  const [copilotData, setCopilotData] = React.useState<{
+    course: string;
+    currentGradeEstimate: string;
+    attendanceNote: string;
+    groundedSources: Array<{ id: string; title: string }>;
+    flashcards: Array<{ front: string; back: string; sourceTitle: string }>;
+    practiceQuestions: Array<{ id: string; question: string; status: string }>;
+  } | null>(null);
+  const [copilotBusy, setCopilotBusy] = React.useState(false);
 
   // Modals
   const [courseModal, setCourseModal] = React.useState(false);
@@ -537,6 +547,7 @@ function AcademicsContent() {
           { id: "courses", label: "Courses & What-If Calculator", icon: Calculator },
           { id: "attendance", label: "Attendance History & Bulk Entry", icon: History },
           { id: "timetable", label: "Exam Timetable", icon: Calendar },
+          { id: "copilot", label: "Study Copilot", icon: GraduationCap },
           { id: "scheme", label: "Grade Boundaries & Semesters", icon: Settings2 },
         ].map((item) => (
           <button
@@ -630,9 +641,11 @@ function AcademicsContent() {
                             </Badge>
                             {simResult && simResult.completedWeightPct > 0 && (
                               <span className="text-[10px] text-muted-foreground">
-                                {simResult.isActualComplete
-                                  ? "Actual: 100% graded"
-                                  : `Actual: ${simResult.actualCompletedWeightPct}% graded`}
+                                {simResult.performanceLabel === "finalized"
+                                  ? "Finalized Course Grade (100% graded)"
+                                  : simResult.performanceLabel === "incomplete_scheme"
+                                    ? `Incomplete Scheme (${simResult.totalConfiguredWeightPct}% defined)`
+                                    : `Current Estimate (${simResult.actualCompletedWeightPct}% graded)`}
                               </span>
                             )}
                           </>
@@ -642,6 +655,12 @@ function AcademicsContent() {
                   </CardHeader>
 
                   <CardContent className="space-y-4">
+                    {simResult?.schemeWarning && (
+                      <div className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        <span>{simResult.schemeWarning}</span>
+                      </div>
+                    )}
                     {/* Attendance Bar */}
                     {att && (
                       <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-2 text-xs">
@@ -1061,6 +1080,128 @@ function AcademicsContent() {
             </CardContent>
           </Card>
         </div>
+      )}
+
+      {tab === "copilot" && (
+        <Card>
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle>Study Copilot — Grounded Flashcards &amp; Revision Plans</CardTitle>
+              <CardDescription>
+                Generates active-recall flashcards and practice questions strictly from your syllabus units and BrainOS notes
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Select
+                aria-label="Select course for Study Copilot"
+                value={copilotCourseId || semCourses[0]?.id || ""}
+                onChange={(e) => setCopilotCourseId(e.target.value)}
+                className="w-56 h-8 text-xs"
+              >
+                {data.courses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.code} — {c.title}
+                  </option>
+                ))}
+              </Select>
+              <Button
+                size="sm"
+                disabled={copilotBusy || data.courses.length === 0}
+                onClick={async () => {
+                  const targetCourseId = copilotCourseId || semCourses[0]?.id || data.courses[0]?.id;
+                  if (!targetCourseId) return;
+                  setCopilotBusy(true);
+                  try {
+                    const res = await fetch("/api/planner", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        action: "study_copilot",
+                        courseId: targetCourseId,
+                        hoursAvailable: 2,
+                        stageSchedule: false,
+                      }),
+                    });
+                    const json = await res.json();
+                    if (json.ok) {
+                      setCopilotData(json.data);
+                      toast.success("Study Copilot deck generated");
+                    }
+                  } finally {
+                    setCopilotBusy(false);
+                  }
+                }}
+              >
+                Generate Study Deck
+              </Button>
+              {copilotData && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={copilotBusy}
+                  onClick={async () => {
+                    const targetCourseId = copilotCourseId || semCourses[0]?.id || data.courses[0]?.id;
+                    if (!targetCourseId) return;
+                    setCopilotBusy(true);
+                    try {
+                      const res = await fetch("/api/planner", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          action: "study_copilot",
+                          courseId: targetCourseId,
+                          hoursAvailable: 2,
+                          stageSchedule: true,
+                        }),
+                      });
+                      const json = await res.json();
+                      if (json.ok && json.data.approval) {
+                        toast.success("Revision session staged in Inbox for approval!");
+                      }
+                    } finally {
+                      setCopilotBusy(false);
+                    }
+                  }}
+                >
+                  Stage Schedule to Inbox
+                </Button>
+              )}
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4 text-xs">
+            {!copilotData ? (
+              <p className="py-6 text-center text-muted-foreground">
+                Choose a course and click &ldquo;Generate Study Deck&rdquo; to build flashcards and recall questions from your notes &amp; syllabus.
+              </p>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex flex-wrap gap-2">
+                  <Badge variant="outline">Course: {copilotData.course}</Badge>
+                  <Badge variant="secondary">Grade Est: {copilotData.currentGradeEstimate}</Badge>
+                  <Badge variant="outline">Attendance: {copilotData.attendanceNote}</Badge>
+                </div>
+                <div className="grid gap-3 md:grid-cols-2">
+                  {copilotData.flashcards.map((fc, idx) => (
+                    <div key={idx} className="rounded-xl border border-border bg-muted/30 p-3 space-y-1.5">
+                      <div className="font-semibold">{fc.front}</div>
+                      <div className="text-muted-foreground">{fc.back}</div>
+                      <Badge variant="outline" className="text-[10px]">Source: {fc.sourceTitle}</Badge>
+                    </div>
+                  ))}
+                </div>
+                <div className="space-y-2">
+                  <p className="font-semibold">Practice Recall Questions</p>
+                  {copilotData.practiceQuestions.map((q) => (
+                    <div key={q.id} className="flex items-center justify-between rounded-lg border border-border p-2.5">
+                      <span>{q.question}</span>
+                      <Badge variant="secondary">{q.status}</Badge>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
       )}
 
       {/* Add / Edit Course Modal */}

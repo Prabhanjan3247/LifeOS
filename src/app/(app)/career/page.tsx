@@ -273,11 +273,12 @@ function CareerContent() {
 
       {/* Kanban Pipeline or Card Grid */}
       {viewMode === "kanban" ? (
-        <div className="grid gap-3 md:grid-cols-3 lg:grid-cols-6">
-          {STAGES.map((stage) => {
-            const stageJobs = jobs.filter((j) => j.stage === stage);
-            return (
-              <Card key={stage}>
+        <div className="overflow-x-auto pb-2">
+          <div className="grid min-w-[980px] grid-cols-6 gap-3">
+            {STAGES.map((stage) => {
+              const stageJobs = jobs.filter((j) => j.stage === stage);
+              return (
+                <Card key={stage}>
                 <CardHeader className="p-3 pb-2">
                   <CardTitle className="flex items-center justify-between text-xs uppercase tracking-wider text-muted-foreground">
                     <span>{stage}</span>
@@ -311,11 +312,19 @@ function CareerContent() {
                           </Button>
                         </div>
                         <div className="flex flex-wrap gap-1">
-                          <Badge>{job.analysis.matchScorePct}% req</Badge>
+                          <Badge>Required: {job.analysis.matchScorePct}%</Badge>
                           {job.analysis.cgpaEligible !== null && (
                             <Badge variant={job.analysis.cgpaEligible ? "success" : "destructive"}>
-                              {job.analysis.cgpaEligible ? "CGPA OK" : "CGPA Low"}
+                              {job.analysis.cgpaEligible ? "CGPA Eligible" : "Below CGPA"}
                             </Badge>
+                          )}
+                          {job.resume_document_id && (
+                            <a
+                              href={`/vault?docId=${encodeURIComponent(job.resume_document_id)}`}
+                              className="text-[10px] font-medium text-primary underline"
+                            >
+                              Resume
+                            </a>
                           )}
                         </div>
                         <Select
@@ -339,6 +348,7 @@ function CareerContent() {
               </Card>
             );
           })}
+          </div>
         </div>
       ) : (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">

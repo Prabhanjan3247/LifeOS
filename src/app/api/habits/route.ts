@@ -2,8 +2,9 @@ import { z } from "zod";
 import { ApiError, handleApiError, ok } from "@/lib/api/http";
 import { requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore } from "@/lib/data/demo-store";
-import { listTable } from "@/lib/data/repository";
-import { computeHabitStreak } from "@/lib/domain/habits";
+import { listTable, getProfile } from "@/lib/data/repository";
+import { computeHabitStreak, getRecentDateKeysInTz } from "@/lib/domain/habits";
+import { formatDateKeyInTz } from "@/lib/utils";
 import type { Habit, HabitLog, PersonalGoal, RoutineJournal } from "@/types/lifeos";
 
 const CreateHabitSchema = z.object({
@@ -67,7 +68,8 @@ const HabitsPostSchema = z.discriminatedUnion("kind", [
 export async function GET() {
   try {
     const ctx = await requireAuthContext("habits:get");
-    const [habits, habitLogs, personalGoals, routineJournals] = await Promise.all([
+    const [profile, habits, habitLogs, personalGoals, routineJournals] = await Promise.all([
+      getProfile(ctx),
       listTable<Habit>(ctx, "habits", (s) => s.habits),
       listTable<HabitLog>(ctx, "habit_logs", (s) => s.habitLogs),
       listTable<PersonalGoal>(ctx, "personal_goals", (s) => s.personalGoals),
@@ -76,12 +78,30 @@ export async function GET() {
       }),
     ]);
 
+    const timezone = profile.timezone || "Asia/Kolkata";
+    const now = new Date();
+    const todayDateKey = formatDateKeyInTz(now, timezone);
+    const last14Days = getRecentDateKeysInTz(14, now, timezone);
+
     const habitStats = habits.map((h) => ({
       habitId: h.id,
-      ...computeHabitStreak(habitLogs.filter((l) => l.habit_id === h.id)),
+      ...computeHabitStreak(
+        habitLogs.filter((l) => l.habit_id === h.id),
+        now,
+        timezone
+      ),
     }));
 
-    return ok({ habits, habitLogs, habitStats, personalGoals, routineJournals });
+    return ok({
+      timezone,
+      todayDateKey,
+      last14Days,
+      habits,
+      habitLogs,
+      habitStats,
+      personalGoals,
+      routineJournals,
+    });
   } catch (err) {
     return handleApiError(err);
   }

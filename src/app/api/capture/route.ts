@@ -57,8 +57,15 @@ export async function POST(req: Request) {
       size_bytes: Buffer.byteLength(result.sanitizedText, "utf8"),
       ocr_status: "completed",
       extracted_text: result.sanitizedText,
-      summary: `Captured ${result.detectedType.replace(/_/g, " ")} (${Math.round(result.confidence * 100)}% confidence).`,
-      structured_metadata: result.extractedFields,
+      summary: `Captured ${result.detectedType.replace(/_/g, " ")}${
+        result.uncertainFields.length > 0
+          ? ` — missing/review needed: ${result.uncertainFields.join(", ")}`
+          : " — fields verified"
+      }.`,
+      structured_metadata: {
+        ...result.extractedFields,
+        fieldProvenance: result.fieldProvenance,
+      },
       tags: ["smart-capture", result.detectedType],
       is_archived: false,
       created_at: new Date().toISOString(),
@@ -104,7 +111,7 @@ export async function POST(req: Request) {
         payload: {
           ...action.payload,
           staged_document: stagedDocument,
-          save_source_document: true,
+          save_source_document: false,
         },
         proposed_links: [{ source_type: "document", source_id: stagedDocId }],
         status: "pending",

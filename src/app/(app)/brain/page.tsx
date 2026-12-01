@@ -194,7 +194,7 @@ function BrainContent() {
                   {qaResult.sources.map((s) => (
                     <Link key={s.id} href={s.href || "/brain"}>
                       <Badge variant="outline" className="cursor-pointer hover:bg-muted">
-                        Source: {s.title} ({Math.round(s.score * 100)}%)
+                        Source: {s.title} ({s.score >= 0.7 ? "High match" : s.score >= 0.45 ? "Relevant" : "Partial"})
                       </Badge>
                     </Link>
                   ))}
@@ -253,9 +253,16 @@ function BrainContent() {
                     <div className="flex flex-wrap items-center gap-1 pt-1 text-[11px] text-muted-foreground">
                       <Link2 className="h-3 w-3" />
                       {linkedTitles.map((ln) => (
-                        <Badge key={ln.id} variant="outline" className="text-[10px]">
-                          {ln.title}
-                        </Badge>
+                        <button
+                          key={ln.id}
+                          type="button"
+                          onClick={() => openEditNoteModal(ln)}
+                          className="rounded focus:outline-none focus:ring-1 focus:ring-primary"
+                        >
+                          <Badge variant="outline" className="text-[10px] hover:bg-muted cursor-pointer">
+                            {ln.title}
+                          </Badge>
+                        </button>
                       ))}
                     </div>
                   )}

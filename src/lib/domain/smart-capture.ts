@@ -28,6 +28,7 @@ export interface SmartCaptureResult {
   detectedType: CaptureDocType;
   confidence: number;
   fieldConfidences: Record<string, number>;
+  fieldProvenance: Record<string, "extracted" | "inferred" | "missing">;
   sanitizedText: string;
   extractedFields: Record<string, unknown>;
   uncertainFields: string[];
@@ -117,6 +118,7 @@ export function classifyAndExtractCapture(
   const uncertainFields: string[] = [];
   const proposedActions: CaptureProposedAction[] = [];
   const fieldConfidences: Record<string, number> = {};
+  const fieldProvenance: Record<string, "extracted" | "inferred" | "missing"> = {};
 
   // Extract monetary amount (INR / USD / generic)
   const amountMatch = sanitized.match(
@@ -151,10 +153,16 @@ export function classifyAndExtractCapture(
     source_timezone: sourceTz,
   };
 
-  if (/flight|pnr|boarding|indigo|air india|vistara|irctc|train|ticket/.test(lower)) {
+  if (/flight|pnr|boarding|indigo|air india|vistara|akasa|spicejet|irctc|train|ticket/.test(lower)) {
     detectedType = "travel_ticket";
     const pnrMatch = sanitized.match(/\b(?:pnr|booking\s*ref)[:\s#-]*([A-Z0-9]{5,10})\b/i);
     const routeMatch = sanitized.match(/\b([A-Z]{3})\s*(?:->|to|-)\s*([A-Z]{3})\b/);
+    const carrierMatch = sanitized.match(
+      /\b(IndiGo|Air\s+India(?:\s+Express)?|Vistara|Akasa\s+Air|SpiceJet|IRCTC)\b/i
+    );
+    const carrier = carrierMatch ? carrierMatch[1].replace(/\s+/g, " ") : null;
+
+    extractedFields.carrier = carrier;
     extractedFields.pnr = pnrMatch?.[1] ?? null;
     extractedFields.route = routeMatch ? `${routeMatch[1]} -> ${routeMatch[2]}` : "Travel Journey";
     extractedFields.amount_minor = amountMinor;
@@ -163,41 +171,61 @@ export function classifyAndExtractCapture(
     fieldConfidences.route = routeMatch ? 0.94 : 0.55;
     fieldConfidences.pnr = pnrMatch ? 0.95 : 0.4;
 
+    fieldProvenance.carrier = carrier ? "extracted" : "missing";
+    fieldProvenance.route = routeMatch ? "extracted" : "missing";
+    fieldProvenance.travel_date = extractedDate ? "extracted" : "missing";
+    fieldProvenance.departure_time = time24 ? "extracted" : "missing";
+    fieldProvenance.purchase_date = "missing";
+    fieldProvenance.amount = amountMinor ? "extracted" : "missing";
+
+    if (!carrier) uncertainFields.push("merchant_carrier");
     if (!extractedDate) uncertainFields.push("travel_date");
+    if (!time24) uncertainFields.push("departure_time");
+    uncertainFields.push("purchase_date");
     if (!amountMinor) uncertainFields.push("amount");
 
-    confidence = routeMatch && extractedDate ? 0.92 : 0.74;
+    confidence = routeMatch && extractedDate ? 0.9 : 0.72;
 
     const startIso = extractedDate
       ? zonedDateTimeToUtcIso(extractedDate, time24 ?? "09:00", sourceTz)
       : new Date(Date.now() + 3 * 86400_000).toISOString();
     const endIso = new Date(new Date(startIso).getTime() + 2 * 3600_000).toISOString();
 
+    const eventTitle = carrier
+      ? `${carrier} Flight ${extractedFields.route}`
+      : `Travel: ${extractedFields.route}`;
+
     proposedActions.push({
       action_type: "create_calendar_event",
-      title: `Travel: ${extractedFields.route}`,
-      summary: `Add travel itinerary event${pnrMatch?.[1] ? ` (PNR ${pnrMatch[1]})` : ""} to TimeOS calendar.`,
+      title: eventTitle,
+      summary: time24
+        ? `Add itinerary${pnrMatch?.[1] ? ` (PNR ${pnrMatch[1]})` : ""} to TimeOS.`
+        : `Departure time missing in source; defaulted preview to 09:00 ${sourceTz} — please confirm before approving.`,
       payload: {
-        title: `Travel: ${extractedFields.route}`,
+        title: eventTitle,
         start_at: startIso,
         end_at: endIso,
         category: "travel",
-        description: `Captured from ${fileName}`,
+        description: `Captured from ${fileName}${time24 ? "" : " [Missing departure time]"}`,
+        departure_time_missing: !time24,
       },
     });
 
     if (amountMinor && amountMinor > 0) {
       proposedActions.push({
         action_type: "create_transaction",
-        title: `Log travel expense (${amountMatch?.[0] ?? amountMinor})`,
-        summary: "Record ticket purchase in FinanceOS under Transport & Travel.",
+        title: `Log ticket expense (${carrier || String(extractedFields.route)})`,
+        summary: "Purchase date was not on ticket; confirm transaction date before committing to FinanceOS.",
         payload: {
           type: "expense",
           amount_minor: amountMinor,
-          merchant: String(extractedFields.route),
+          merchant: carrier || String(extractedFields.route),
           category_name: "Transport & Travel",
           payment_method: "card",
-          occurred_at: startIso,
+          // Never conflate flight departure date with unknown purchase date:
+          occurred_at: "",
+          purchase_date_missing: true,
+          description: `Route ${extractedFields.route}${pnrMatch?.[1] ? ` (PNR ${pnrMatch[1]})` : ""}`,
         },
       });
     }
@@ -207,7 +235,7 @@ export function classifyAndExtractCapture(
       title: "Travel preparation & check-in checklist",
       summary: "Create web check-in and ID document packing task.",
       payload: {
-        title: `Complete check-in & pack ID for ${extractedFields.route}`,
+        title: `Complete check-in & pack ID for ${carrier ? `${carrier} ` : ""}${extractedFields.route}`,
         priority: "high",
         due_at: startIso,
         tags: ["travel", "checklist"],
@@ -349,6 +377,7 @@ export function classifyAndExtractCapture(
     detectedType,
     confidence,
     fieldConfidences,
+    fieldProvenance,
     sanitizedText: sanitized,
     extractedFields,
     uncertainFields,

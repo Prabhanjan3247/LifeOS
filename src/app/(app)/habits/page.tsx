@@ -12,6 +12,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { Habit, HabitLog, PersonalGoal, RoutineJournal } from "@/types/lifeos";
 
 interface HabitsData {
+  timezone: string;
+  todayDateKey: string;
+  last14Days: string[];
   habits: Habit[];
   habitLogs: HabitLog[];
   habitStats: Array<{
@@ -49,7 +52,27 @@ export default function HabitsPage() {
     try {
       const res = await fetch("/api/habits");
       const json = await res.json();
-      if (json.ok) setData(json.data);
+      if (json.ok) {
+        const d = json.data as HabitsData;
+        setData(d);
+        const todayEntry = d.routineJournals.find(
+          (j) => j.entry_date.slice(0, 10) === d.todayDateKey
+        );
+        if (todayEntry) {
+          if (todayEntry.sleep_hours !== null && todayEntry.sleep_hours !== undefined) {
+            setSleepHours(String(todayEntry.sleep_hours));
+          }
+          if (todayEntry.exercise_minutes !== null && todayEntry.exercise_minutes !== undefined) {
+            setExerciseMin(String(todayEntry.exercise_minutes));
+          }
+          if (todayEntry.energy_level !== null && todayEntry.energy_level !== undefined) {
+            setEnergy(String(todayEntry.energy_level));
+          }
+          if (todayEntry.reflection) {
+            setReflection(todayEntry.reflection);
+          }
+        }
+      }
     } finally {
       setLoading(false);
     }
@@ -145,7 +168,7 @@ export default function HabitsPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         kind: "journal",
-        entry_date: new Date().toISOString().slice(0, 10),
+        entry_date: data?.todayDateKey || new Date().toISOString().slice(0, 10),
         sleep_hours: Number(sleepHours),
         exercise_minutes: Number(exerciseMin),
         energy_level: Number(energy),
@@ -153,20 +176,15 @@ export default function HabitsPage() {
       }),
     });
     if (res.ok) {
-      toast.success("Daily routine journal logged");
-      setReflection("");
+      toast.success("Daily routine journal saved");
       void loadHabits();
     }
   }
 
   if (loading || !data) return <Skeleton className="h-72" />;
 
-  const today = new Date().toISOString().slice(0, 10);
-  const last14Days = Array.from({ length: 14 }, (_, idx) => {
-    const d = new Date();
-    d.setDate(d.getDate() - (13 - idx));
-    return d.toISOString().slice(0, 10);
-  });
+  const today = data.todayDateKey;
+  const last14Days = data.last14Days;
 
   return (
     <div className="space-y-6">

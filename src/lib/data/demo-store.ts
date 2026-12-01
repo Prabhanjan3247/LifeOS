@@ -736,6 +736,7 @@ function createInitialDemoState(): DemoStoreState {
       { id: "a-db-4", user_id: DEMO_USER_ID, course_id: courseDbmsId, title: "ESA", kind: "esa", max_marks: 100, obtained_marks: null, weight_pct: 50, due_at: daysFromNowIso(38, 9), status: "upcoming" },
 
       { id: "a-cn-1", user_id: DEMO_USER_ID, course_id: courseCnId, title: "ISA 1", kind: "isa", max_marks: 40, obtained_marks: 30, weight_pct: 20, status: "completed" },
+      { id: "a-cn-extra", user_id: DEMO_USER_ID, course_id: courseCnId, title: "ISA 2", kind: "isa", max_marks: 40, obtained_marks: null, weight_pct: 20, due_at: daysFromNowIso(10, 9), status: "upcoming" },
       { id: "a-cn-2", user_id: DEMO_USER_ID, course_id: courseCnId, title: "Assignments", kind: "assignment", max_marks: 10, obtained_marks: 8, weight_pct: 10, status: "completed" },
       { id: "a-cn-3", user_id: DEMO_USER_ID, course_id: courseCnId, title: "ESA", kind: "esa", max_marks: 100, obtained_marks: null, weight_pct: 50, due_at: daysFromNowIso(40, 9), status: "upcoming" },
 
@@ -1039,16 +1040,6 @@ function createInitialDemoState(): DemoStoreState {
     ],
     auditLogs: [
       {
-        id: "aud-1",
-        user_id: DEMO_USER_ID,
-        actor: "ai_approved",
-        action: "smart_capture.approved_flight_bundle",
-        entity_type: "document",
-        entity_id: docFlightId,
-        metadata: { created_links: 2, pnr: "K8M4QX" },
-        created_at: daysFromNowIso(-6),
-      },
-      {
         id: "aud-2",
         user_id: DEMO_USER_ID,
         actor: "user",
@@ -1057,6 +1048,16 @@ function createInitialDemoState(): DemoStoreState {
         entity_id: "77777777-7777-4777-8777-000000000003",
         metadata: { merchant: "Blinkit", is_shared: true },
         created_at: daysFromNowIso(-4),
+      },
+      {
+        id: "aud-1",
+        user_id: DEMO_USER_ID,
+        actor: "ai_approved",
+        action: "smart_capture.approved_flight_bundle",
+        entity_type: "document",
+        entity_id: docFlightId,
+        metadata: { created_links: 2, pnr: "K8M4QX" },
+        created_at: daysFromNowIso(-6),
       },
     ],
   };

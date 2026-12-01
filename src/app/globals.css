@@ -3,37 +3,47 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --background: #f8fafc;
-  --foreground: #0f172a;
-  --card: #ffffff;
-  --card-foreground: #0f172a;
-  --muted: #f1f5f9;
-  --muted-foreground: #64748b;
-  --border: #e2e8f0;
-  --primary: #4f46e5;
-  --primary-foreground: #ffffff;
-  --accent: #eef2ff;
-  --accent-foreground: #3730a3;
-  --destructive: #dc2626;
-  --success: #059669;
-  --warning: #d97706;
+  --background: #F5F7FB;
+  --foreground: #172033;
+  --card: #FFFFFF;
+  --card-foreground: #172033;
+  --muted: #EEF2F8;
+  --muted-foreground: #64748B;
+  --border: #E2E8F0;
+  --primary: #635BEB;
+  --primary-foreground: #FFFFFF;
+  --accent: #EEF2FF;
+  --accent-foreground: #4338CA;
+  --destructive: #EF4444;
+  --success: #10B981;
+  --warning: #F59E0B;
+
+  /* Horizon Module Accents */
+  --module-finance: #10B981;
+  --module-time: #0EA5E9;
+  --module-academics: #F59E0B;
+  --module-career: #8B5CF6;
+  --module-documents: #64748B;
+  --module-habits: #EC4899;
+  --module-notes: #14B8A6;
+  --module-ai: #635BEB;
 }
 
 .dark {
-  --background: #09090b;
-  --foreground: #fafafa;
-  --card: #111115;
-  --card-foreground: #fafafa;
-  --muted: #18181b;
-  --muted-foreground: #a1a1aa;
-  --border: #27272a;
-  --primary: #6366f1;
-  --primary-foreground: #ffffff;
-  --accent: #1e1b4b;
-  --accent-foreground: #c7d2fe;
-  --destructive: #ef4444;
-  --success: #10b981;
-  --warning: #f59e0b;
+  --background: #0F172A;
+  --foreground: #F1F5F9;
+  --card: #1E293B;
+  --card-foreground: #F1F5F9;
+  --muted: #27354A;
+  --muted-foreground: #94A3B8;
+  --border: #334155;
+  --primary: #818CF8;
+  --primary-foreground: #0F172A;
+  --accent: #312E81;
+  --accent-foreground: #E0E7FF;
+  --destructive: #F87171;
+  --success: #34D399;
+  --warning: #FBBF24;
 }
 
 @theme inline {

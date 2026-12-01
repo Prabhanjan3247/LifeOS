@@ -124,10 +124,22 @@ export function InteractiveLandingPreview() {
               <div className="rounded border border-border bg-card p-2.5 text-xs space-y-1">
                 <div className="font-medium">Examination Timetable (with Course Names)</div>
                 <div className="text-[11px] text-muted-foreground">
-                  UE23CS301 Operating Systems — ISA 2 • Dec 7, 2026
+                  UE23CS301 Operating Systems — ISA 2 •{" "}
+                  {new Intl.DateTimeFormat("en-IN", {
+                    timeZone: "Asia/Kolkata",
+                    month: "short",
+                    day: "numeric",
+                    year: "numeric",
+                  }).format(new Date(Date.now() + 6 * 86400_000))}
                 </div>
                 <div className="text-[11px] text-muted-foreground">
-                  UE23CS302 Database Management Systems — ESA • Jan 8, 2027
+                  UE23CS302 Database Management Systems — ESA •{" "}
+                  {new Intl.DateTimeFormat("en-IN", {
+                    timeZone: "Asia/Kolkata",
+                    month: "short",
+                    day: "numeric",
+                    year: "numeric",
+                  }).format(new Date(Date.now() + 38 * 86400_000))}
                 </div>
               </div>
             </>

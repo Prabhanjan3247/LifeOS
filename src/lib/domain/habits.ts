@@ -1,3 +1,4 @@
+import { formatDateKeyInTz } from "@/lib/utils";
 import type { HabitLog } from "@/types/lifeos";
 
 export interface HabitStreakStats {
@@ -7,29 +8,39 @@ export interface HabitStreakStats {
   consistency30Pct: number;
 }
 
+function addDaysToYmd(ymd: string, deltaDays: number): string {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+export function getRecentDateKeysInTz(
+  count: number,
+  referenceDate: Date = new Date(),
+  timezone: string = "Asia/Kolkata"
+): string[] {
+  const todayKey = formatDateKeyInTz(referenceDate, timezone);
+  return Array.from({ length: count }, (_, idx) =>
+    addDaysToYmd(todayKey, -(count - 1 - idx))
+  );
+}
+
 export function computeHabitStreak(
   logs: HabitLog[],
-  referenceDate: Date = new Date()
+  referenceDate: Date = new Date(),
+  timezone: string = "Asia/Kolkata"
 ): HabitStreakStats {
   const completedDates = new Set(
     logs.filter((l) => l.completed).map((l) => l.log_date.slice(0, 10))
   );
 
-  const toDateStr = (d: Date) => d.toISOString().slice(0, 10);
+  const todayKey = formatDateKeyInTz(referenceDate, timezone);
+  let cursorKey = completedDates.has(todayKey) ? todayKey : addDaysToYmd(todayKey, -1);
 
-  // Current streak: check today or yesterday backwards
   let currentStreak = 0;
-  const cursor = new Date(
-    Date.UTC(referenceDate.getUTCFullYear(), referenceDate.getUTCMonth(), referenceDate.getUTCDate())
-  );
-
-  if (!completedDates.has(toDateStr(cursor))) {
-    cursor.setUTCDate(cursor.getUTCDate() - 1);
-  }
-
-  while (completedDates.has(toDateStr(cursor))) {
+  while (completedDates.has(cursorKey)) {
     currentStreak += 1;
-    cursor.setUTCDate(cursor.getUTCDate() - 1);
+    cursorKey = addDaysToYmd(cursorKey, -1);
   }
 
   // Longest streak across all sorted dates
@@ -50,14 +61,9 @@ export function computeHabitStreak(
     prevMs = ms;
   }
 
-  // Last 30 days consistency
   let last30DaysCompleted = 0;
-  const check = new Date(
-    Date.UTC(referenceDate.getUTCFullYear(), referenceDate.getUTCMonth(), referenceDate.getUTCDate())
-  );
   for (let i = 0; i < 30; i += 1) {
-    if (completedDates.has(toDateStr(check))) last30DaysCompleted += 1;
-    check.setUTCDate(check.getUTCDate() - 1);
+    if (completedDates.has(addDaysToYmd(todayKey, -i))) last30DaysCompleted += 1;
   }
 
   return {

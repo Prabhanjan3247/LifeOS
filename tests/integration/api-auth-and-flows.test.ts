@@ -92,14 +92,14 @@ describe("API authorization, validation & cross-module integration", () => {
         body: JSON.stringify({
           id: firstApprovalId,
           decision: "approve",
-          editedPayload: { title: "Edited Travel Event: BLR -> BOM" },
+          editedPayload: { title: "Edited Travel Event: BLR -> BOM", save_source_document: true },
         }),
       })
     );
     expect(approveRes.status).toBe(200);
     const approveJson = await approveRes.json();
     expect(approveJson.data.approval.status).toBe("executed");
-    // Now document IS persisted after approval!
+    // Now document IS persisted after explicit opt-in archival approval!
     expect(getDemoStore().documents.length).toBe(initialDocCount + 1);
 
     // Concurrent double-click approval test on remaining pending request prevents duplicates
@@ -333,5 +333,62 @@ describe("API authorization, validation & cross-module integration", () => {
     expect(flightEv).toBeDefined();
     // 07:00 AM IST is 01:30 UTC
     expect(flightEv.start_at).toContain("T01:30:00.000Z");
+  });
+
+  it("supports AI Daily Planner, Weekly Life Review, Study Copilot, ICS export/import & Timeline resolution", async () => {
+    mockCookies.set(DEMO_COOKIE_NAME, "1");
+    const { GET: getPlanner, POST: postPlanner } = await import("@/app/api/planner/route");
+    const { GET: exportIcs, POST: importIcs } = await import("@/app/api/time/ics/route");
+    const { GET: getTimeline } = await import("@/app/api/timeline/route");
+
+    // Weekly Life Review
+    const reviewRes = await getPlanner();
+    expect(reviewRes.status).toBe(200);
+    const reviewJson = await reviewRes.json();
+    expect(reviewJson.data.weeklyReview.highlights.length).toBeGreaterThanOrEqual(2);
+
+    // Daily Planner
+    const planRes = await postPlanner(
+      new Request("http://localhost/api/planner", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "daily_plan", stageApproval: true }),
+      })
+    );
+    expect(planRes.status).toBe(200);
+    const planJson = await planRes.json();
+    expect(Array.isArray(planJson.data.suggestedBlocks)).toBe(true);
+
+    // ICS Export & Approval-Gated Import
+    const icsRes = await exportIcs();
+    expect(icsRes.status).toBe(200);
+    const icsText = await icsRes.text();
+    expect(icsText).toContain("BEGIN:VCALENDAR");
+    expect(icsText).toContain("IndiGo Flight BLR -> DEL");
+
+    const importRes = await importIcs(
+      new Request("http://localhost/api/time/ics", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          icsContent: "BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Team Sync\nDTSTART:20261215T090000Z\nDTEND:20261215T100000Z\nEND:VEVENT\nEND:VCALENDAR",
+        }),
+      })
+    );
+    expect(importRes.status).toBe(201);
+    const importJson = await importRes.json();
+    expect(importJson.data.staged).toBe(1);
+
+    // Timeline chronological sort & exact skill name resolution
+    const tlRes = await getTimeline();
+    const tlJson = await tlRes.json();
+    const logs = tlJson.data.auditLogs as Array<{ created_at: string }>;
+    for (let i = 0; i < logs.length - 1; i++) {
+      expect(new Date(logs[i].created_at).getTime()).toBeGreaterThanOrEqual(
+        new Date(logs[i + 1].created_at).getTime()
+      );
+    }
+    const skillLink = tlJson.data.entityLinks.find((l: { target_type: string }) => l.target_type === "skill");
+    expect(skillLink?.targetLabel).toBe("Docker");
   });
 });

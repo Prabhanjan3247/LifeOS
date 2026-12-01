@@ -29,6 +29,7 @@ interface CaptureResponseData {
     detectedType: string;
     confidence: number;
     fieldConfidences: Record<string, number>;
+    fieldProvenance?: Record<string, "extracted" | "inferred" | "missing">;
     uncertainFields: string[];
     extractedFields: Record<string, unknown>;
   };
@@ -46,7 +47,7 @@ export function SmartCaptureModal({
   const [mimeType, setMimeType] = React.useState("text/plain");
   const [ocrProgress, setOcrProgress] = React.useState<string | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
-  const [archiveDoc, setArchiveDoc] = React.useState(true);
+  const [archiveDoc, setArchiveDoc] = React.useState(false);
   const [busyIds, setBusyIds] = React.useState<Record<string, boolean>>({});
   const [result, setResult] = React.useState<CaptureResponseData | null>(null);
   const [edits, setEdits] = React.useState<Record<string, { title?: string; merchant?: string; amountMajor?: string; occurredAt?: string }>>({});
@@ -290,17 +291,22 @@ export function SmartCaptureModal({
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <Badge>{result.analysis.detectedType.replace(/_/g, " ")}</Badge>
-                <Badge variant="secondary">
-                  {Math.round(result.analysis.confidence * 100)}% overall
+                <Badge variant={result.analysis.uncertainFields.length > 0 ? "warning" : "success"}>
+                  {result.analysis.uncertainFields.length > 0
+                    ? `${result.analysis.uncertainFields.length} field(s) need confirmation`
+                    : "All primary fields extracted"}
                 </Badge>
               </div>
             </div>
 
-            {Object.keys(result.analysis.fieldConfidences || {}).length > 0 && (
+            {result.analysis.fieldProvenance && Object.keys(result.analysis.fieldProvenance).length > 0 && (
               <div className="flex flex-wrap gap-1.5 text-[11px]">
-                {Object.entries(result.analysis.fieldConfidences).map(([field, score]) => (
-                  <Badge key={field} variant={score >= 0.8 ? "success" : "warning"}>
-                    {field}: {Math.round(score * 100)}%
+                {Object.entries(result.analysis.fieldProvenance).map(([field, status]) => (
+                  <Badge
+                    key={field}
+                    variant={status === "extracted" ? "success" : status === "inferred" ? "secondary" : "warning"}
+                  >
+                    {field.replace(/_/g, " ")}: {status}
                   </Badge>
                 ))}
               </div>

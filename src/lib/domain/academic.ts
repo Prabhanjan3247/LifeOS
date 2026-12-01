@@ -100,6 +100,10 @@ export interface CourseScoreResult {
   esaLabCombinedObtained: number | null;
   esaLabCombinedMax: number | null;
   esaLabScaledContribution: number | null;
+  totalConfiguredWeightPct: number;
+  isSchemeComplete: boolean;
+  schemeWarning: string | null;
+  performanceLabel: "finalized" | "current_estimate" | "incomplete_scheme" | "no_grades";
   grade: string;
   gradePoints: number;
 }
@@ -237,10 +241,43 @@ export function computeCourseScore(
       ? Math.round(((weightedObtainedMarks / completedWeightPct) * 100) * 10000) / 10000
       : 0;
 
+  const totalConfiguredWeightPct =
+    Math.round(
+      (ungrouped.reduce((acc, a) => acc + (a.max_marks > 0 ? a.weight_pct : 0), 0) +
+        Array.from(grouped.values()).reduce((acc, members) => {
+          const gw =
+            members.find((m) => m.group_weight_pct && m.group_weight_pct > 0)?.group_weight_pct ??
+            members.reduce((s, m) => s + m.weight_pct, 0);
+          return acc + gw;
+        }, 0)) *
+        100
+    ) / 100;
+
+  const isSchemeComplete =
+    courseAssessments.length > 0 && Math.abs(totalConfiguredWeightPct - 100) <= 0.5;
+
   const isActualComplete =
-    courseAssessments.length > 0 && missingCount === 0 && !usedOverride;
+    courseAssessments.length > 0 && missingCount === 0 && !usedOverride && isSchemeComplete;
 
   const resolved = resolveGradeFromBoundaries(projectedPercentage, boundaries);
+
+  const schemeWarning =
+    courseAssessments.length === 0
+      ? "No assessments defined yet for this course."
+      : totalConfiguredWeightPct < 99.5
+        ? `Incomplete assessment scheme (${totalConfiguredWeightPct}% of 100% defined). Add remaining component (e.g. ISA 2 or ESA) before relying on projections.`
+        : totalConfiguredWeightPct > 100.5
+          ? `Over-allocated assessment weights (${totalConfiguredWeightPct}% > 100%). Adjust weights to total 100%.`
+          : null;
+
+  const performanceLabel: CourseScoreResult["performanceLabel"] =
+    completedWeightPct <= 0
+      ? "no_grades"
+      : !isSchemeComplete
+        ? "incomplete_scheme"
+        : isActualComplete
+          ? "finalized"
+          : "current_estimate";
 
   return {
     courseId: course.id,
@@ -261,6 +298,10 @@ export function computeCourseScore(
     esaLabCombinedObtained,
     esaLabCombinedMax,
     esaLabScaledContribution,
+    totalConfiguredWeightPct,
+    isSchemeComplete,
+    schemeWarning,
+    performanceLabel,
     grade: completedWeightPct > 0 ? resolved.grade : "N/A",
     gradePoints: completedWeightPct > 0 ? resolved.grade_points : 0,
   };

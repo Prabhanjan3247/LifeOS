@@ -37,7 +37,7 @@ import type { CalendarEvent, FocusSession, Project, TaskItem } from "@/types/lif
 
 function TimeContent() {
   const searchParams = useSearchParams();
-  const initialTab = (searchParams.get("tab") as "kanban" | "calendar" | "focus") || "kanban";
+  const initialTab = (searchParams.get("tab") as "kanban" | "calendar" | "focus" | "planner") || "kanban";
   const highlightedTaskId = searchParams.get("taskId");
   const highlightedEventId = searchParams.get("eventId");
 
@@ -49,7 +49,11 @@ function TimeContent() {
   const [events, setEvents] = React.useState<CalendarEvent[]>([]);
   const [focusSessions, setFocusSessions] = React.useState<FocusSession[]>([]);
   const [loading, setLoading] = React.useState(true);
-  const [tab, setTab] = React.useState<"kanban" | "calendar" | "focus">(initialTab);
+  const [tab, setTab] = React.useState<"kanban" | "calendar" | "focus" | "planner">(initialTab);
+  const [dailyPlanBlocks, setDailyPlanBlocks] = React.useState<
+    Array<{ title: string; start_at: string; end_at: string; reason: string; location: string }>
+  >([]);
+  const [plannerBusy, setPlannerBusy] = React.useState(false);
   const [calendarScope, setCalendarScope] = React.useState<"daily" | "weekly" | "monthly">("monthly");
   const [anchorDate, setAnchorDate] = React.useState(() => new Date());
   const [draggedTaskId, setDraggedTaskId] = React.useState<string | null>(null);
@@ -506,6 +510,9 @@ function TimeContent() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" asChild>
+            <a href="/api/time/ics">Export .ics</a>
+          </Button>
           <Button size="sm" variant="outline" onClick={openNewEventModal}>
             <Calendar className="h-3.5 w-3.5" /> Add Event
           </Button>
@@ -519,6 +526,7 @@ function TimeContent() {
         {[
           { id: "kanban", label: "Tasks & Kanban", icon: FolderKanban },
           { id: "calendar", label: "Interactive Calendar", icon: Calendar },
+          { id: "planner", label: "AI Daily Planner", icon: Play },
           { id: "focus", label: "Pomodoro & Focus", icon: Clock },
         ].map((t) => (
           <button
@@ -539,7 +547,13 @@ function TimeContent() {
         <div className="space-y-6">
           <div className="grid gap-4 md:grid-cols-4">
             {(["todo", "in_progress", "blocked", "done"] as const).map((col) => {
-              const colTasks = tasks.filter((t) => t.status === col);
+              const colTasks = tasks
+                .filter((t) => t.status === col)
+                .sort((a, b) => {
+                  const da = a.due_at ? new Date(a.due_at).getTime() : Number.MAX_SAFE_INTEGER;
+                  const db = b.due_at ? new Date(b.due_at).getTime() : Number.MAX_SAFE_INTEGER;
+                  return da - db;
+                });
               return (
                 <Card
                   key={col}
@@ -997,6 +1011,88 @@ function TimeContent() {
             </CardContent>
           </Card>
         </div>
+      )}
+
+      {tab === "planner" && (
+        <Card>
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle>AI Daily Planner (Conflict-Free Time Blocking)</CardTitle>
+              <CardDescription>
+                Schedules pending tasks around your existing events, exams, and interviews ({timezone})
+              </CardDescription>
+            </div>
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={plannerBusy}
+                onClick={async () => {
+                  setPlannerBusy(true);
+                  try {
+                    const res = await fetch("/api/planner", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ action: "daily_plan", stageApproval: false }),
+                    });
+                    const json = await res.json();
+                    if (json.ok) {
+                      setDailyPlanBlocks(json.data.suggestedBlocks || []);
+                      toast.success("Generated conflict-free daily schedule preview");
+                    }
+                  } finally {
+                    setPlannerBusy(false);
+                  }
+                }}
+              >
+                Generate Today&apos;s Plan
+              </Button>
+              {dailyPlanBlocks.length > 0 && (
+                <Button
+                  size="sm"
+                  disabled={plannerBusy}
+                  onClick={async () => {
+                    setPlannerBusy(true);
+                    try {
+                      const res = await fetch("/api/planner", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "daily_plan", stageApproval: true }),
+                      });
+                      const json = await res.json();
+                      if (json.ok && json.data.approval) {
+                        toast.success("Daily plan staged in Inbox for your explicit approval!");
+                      }
+                    } finally {
+                      setPlannerBusy(false);
+                    }
+                  }}
+                >
+                  Stage to Inbox for Approval
+                </Button>
+              )}
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-2 text-xs">
+            {dailyPlanBlocks.length === 0 ? (
+              <p className="text-muted-foreground py-4 text-center">
+                Click &ldquo;Generate Today&apos;s Plan&rdquo; to find open focus slots around your calendar.
+              </p>
+            ) : (
+              dailyPlanBlocks.map((b, i) => (
+                <div key={i} className="flex items-center justify-between rounded-xl border border-border p-3">
+                  <div>
+                    <div className="font-semibold">{b.title}</div>
+                    <div className="text-muted-foreground">
+                      {formatTimeInTz(b.start_at, timezone)} – {formatTimeInTz(b.end_at, timezone)} • {b.reason}
+                    </div>
+                  </div>
+                  <Badge variant="outline">{b.location}</Badge>
+                </div>
+              ))
+            )}
+          </CardContent>
+        </Card>
       )}
 
       {/* Add / Edit Task Modal */}

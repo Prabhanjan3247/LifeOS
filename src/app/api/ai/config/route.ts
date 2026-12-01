@@ -18,6 +18,18 @@ const SaveAiConfigSchema = z.object({
   persistence: z.enum(["saved", "session"]).default("saved"),
   allowExternalAi: z.boolean().optional(),
   shareSensitiveContext: z.boolean().optional(),
+  modulePermissions: z
+    .object({
+      finance: z.boolean().optional(),
+      academics: z.boolean().optional(),
+      time: z.boolean().optional(),
+      career: z.boolean().optional(),
+      habits: z.boolean().optional(),
+      notes: z.boolean().optional(),
+      vault: z.boolean().optional(),
+    })
+    .optional(),
+  dailyTokenLimit: z.number().int().min(1000).max(5_000_000).optional(),
 });
 
 const ActionAiConfigSchema = z.object({
@@ -112,6 +124,8 @@ export async function PUT(req: Request) {
       persistence: ctx.isDemo ? "session" : body.persistence,
       allowExternalAi: body.allowExternalAi,
       shareSensitiveContext: body.shareSensitiveContext,
+      modulePermissions: body.modulePermissions,
+      dailyTokenLimit: body.dailyTokenLimit,
       isVerified,
       lastTestedAt,
       discoveredModels,

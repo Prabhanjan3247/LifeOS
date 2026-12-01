@@ -374,10 +374,14 @@ export function runDeterministicLifeAiQuery(
   }
 
   const effectiveIsFollowUp = isFollowUpPhrase || (!promptHasExplicitDomain && Boolean(latestPrevTurn));
+  const isExplicitWriteOnly =
+    /\b(log|add|create|record|schedule|remind)\b/.test(promptLower) &&
+    !/\b(how much|total|compare|summary|spent|budget|status|remaining|report|list|show|what|why|analyze|check)\b/.test(
+      promptLower
+    );
   const useFinance =
-    financeRegex.test(promptLower) ||
-    Boolean(categoryInPrompt) ||
-    isComparison ||
+    (!isExplicitWriteOnly &&
+      (financeRegex.test(promptLower) || Boolean(categoryInPrompt) || isComparison)) ||
     (effectiveIsFollowUp && financeRegex.test(prevLower));
   const useSchedule =
     scheduleRegex.test(promptLower) ||
@@ -765,21 +769,39 @@ export function runDeterministicLifeAiQuery(
     if (/(expense|spent|paid|transaction|coffee|lunch|dinner|uber)/.test(promptLower) && amountMatch?.[1]) {
       try {
         const amountMinor = parseToMinorUnits(amountMatch[1], currency);
-        const merchant = prompt.replace(/.*?\b(?:at|to|for|on)\b\s+/i, "").slice(0, 40).trim() || "Quick Expense";
+        const merchant = prompt.replace(/.*?\b(?:at|to|for|on)\b\s+/i, "").slice(0, 60).trim() || "Quick Expense";
+        const guessedCat =
+          snapshot.categories.find((c) =>
+            /(coffee|cafe|food|lunch|dinner|breakfast|swiggy|zomato|restaurant)/i.test(promptLower)
+              ? c.name.toLowerCase().includes("food")
+              : /(uber|ola|metro|flight|train|cab|bus)/i.test(promptLower)
+                ? c.name.toLowerCase().includes("transport")
+                : false
+          ) ?? snapshot.categories.find((c) => c.kind === "expense");
         const validated = ProposeTransactionSchema.parse({
           type: "expense",
           amount_minor: amountMinor,
           merchant,
           payment_method: "upi",
+          category_name: guessedCat?.name,
           occurred_at: new Date().toISOString(),
         });
         proposals.push({
           action_type: "create_transaction",
           title: `Log expense: ${validated.merchant} (${formatCurrencyMinor(validated.amount_minor, currency, locale)})`,
-          summary: "Pending your approval before committing to FinanceOS ledger.",
-          payload: validated,
+          summary: "Pending your explicit approval before committing to FinanceOS ledger.",
+          payload: {
+            ...validated,
+            currency,
+            category_id: guessedCat?.id ?? "",
+            category_name: guessedCat?.name ?? "General Expense",
+            description: `Staged by LifeAI from prompt`,
+          },
           idempotency_key: `ai-tx-${Date.now()}-${validated.amount_minor}`,
         });
+        sections.push(
+          `Prepared an editable expense proposal for **${validated.merchant}** (**${formatCurrencyMinor(validated.amount_minor, currency, locale)}**). Review category, account, date, payment method, and notes below before approving.`
+        );
         toolsUsed.push({
           tool: "propose_transaction",
           mode: "write_proposal",

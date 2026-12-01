@@ -37,7 +37,130 @@ import {
   getCurrentMonthKey,
   parseToMinorUnits,
 } from "@/lib/utils";
-import type { KnowledgeNote, VaultDocument } from "@/types/lifeos";
+import type { AiModulePermissions, KnowledgeNote, VaultDocument } from "@/types/lifeos";
+
+export function isSimpleGreetingOrGeneralChat(prompt: string): boolean {
+  const clean = prompt.trim();
+  if (!clean) return false;
+  if (clean.length > 60) return false;
+  return /^(hi|hello|hey|yo|sup|hola|namaste|good\s+(morning|afternoon|evening)|how are you|thanks|thank you|ok|okay|cool|who are you|what can you do|help)[!.?,\s]*$/i.test(
+    clean
+  );
+}
+
+const TOOL_MODULE_MAP: Record<string, keyof AiModulePermissions> = {
+  get_expense_summary: "finance",
+  compare_monthly_expenses: "finance",
+  get_budget_status: "finance",
+  get_savings_and_cashflow: "finance",
+  get_upcoming_subscriptions: "finance",
+  propose_transaction: "finance",
+  calculate_academic_snapshot: "academics",
+  calculate_required_esa: "academics",
+  simulate_academic_whatif: "academics",
+  calculate_attendance_recovery: "academics",
+  propose_study_schedule: "academics",
+  get_tasks_and_events: "time",
+  propose_task: "time",
+  propose_calendar_event: "time",
+  propose_record_update: "time",
+  check_career_eligibility: "career",
+  analyze_habits: "habits",
+  propose_habit_log: "habits",
+  search_vault_and_notes: "notes",
+  propose_note: "notes",
+};
+
+/**
+ * Selects only the subset of Gemini FunctionDeclarations matching the user's intent and enabled
+ * privacy permissions. Greetings & general chat get ZERO tools to avoid ~8k token schema bloat.
+ */
+export function selectRelevantGeminiTools(
+  prompt: string,
+  recentUserTurns: string[],
+  permissions: AiModulePermissions
+): FunctionDeclaration[] {
+  if (isSimpleGreetingOrGeneralChat(prompt)) {
+    return [];
+  }
+
+  const combined = `${recentUserTurns.slice(-1).join(" ")} ${prompt}`.toLowerCase();
+  const wantsFinance =
+    /(spend|spent|expense|food|grocer|travel|subscription|budget|income|saving|money|paid|₹|rs|inr|log|cost|compare|month)/.test(
+      combined
+    );
+  const wantsAcademics =
+    /(sgpa|cgpa|esa|isa|lab|grade|mark|attendance|class|miss|skip|shortage|exam|course|credit|study|what-if)/.test(
+      combined
+    );
+  const wantsTime =
+    /(task|todo|event|meeting|calendar|schedule|deadline|conflict|free|remind|plan|today|week)/.test(
+      combined
+    );
+  const wantsCareer =
+    /(job|career|intern|company|skill|resume|eligib|interview|razorpay|atlassian|apply)/.test(
+      combined
+    );
+  const wantsHabits = /(habit|streak|sleep|exercise|journal|routine)/.test(combined);
+  const wantsKnowledge =
+    /(note|document|vault|pdf|cert|search|find|banker|postgres|summarize|receipt|ticket)/.test(
+      combined
+    );
+
+  const selectedNames = new Set<string>();
+  if (wantsFinance) {
+    [
+      "get_expense_summary",
+      "compare_monthly_expenses",
+      "get_budget_status",
+      "get_savings_and_cashflow",
+      "propose_transaction",
+    ].forEach((n) => selectedNames.add(n));
+  }
+  if (wantsAcademics) {
+    [
+      "calculate_academic_snapshot",
+      "calculate_required_esa",
+      "simulate_academic_whatif",
+      "calculate_attendance_recovery",
+      "propose_study_schedule",
+    ].forEach((n) => selectedNames.add(n));
+  }
+  if (wantsTime) {
+    ["get_tasks_and_events", "propose_task", "propose_calendar_event", "propose_record_update"].forEach(
+      (n) => selectedNames.add(n)
+    );
+  }
+  if (wantsCareer) {
+    selectedNames.add("check_career_eligibility");
+    selectedNames.add("calculate_academic_snapshot");
+  }
+  if (wantsHabits) {
+    selectedNames.add("analyze_habits");
+    selectedNames.add("propose_habit_log");
+  }
+  if (wantsKnowledge) {
+    selectedNames.add("search_vault_and_notes");
+    selectedNames.add("propose_note");
+  }
+
+  // Fallback compact read set for broad daily planning / review prompts
+  if (selectedNames.size === 0) {
+    ["get_tasks_and_events", "get_budget_status", "calculate_academic_snapshot", "search_vault_and_notes"].forEach(
+      (n) => selectedNames.add(n)
+    );
+  }
+
+  return GEMINI_FUNCTION_DECLARATIONS.filter((decl) => {
+    if (!decl.name || !selectedNames.has(decl.name)) return false;
+    const mod = TOOL_MODULE_MAP[decl.name];
+    if (!mod) return true;
+    if (decl.name === "search_vault_and_notes") {
+      return permissions.notes || permissions.vault;
+    }
+    return Boolean(permissions[mod]);
+  });
+}
 
 export const GEMINI_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
@@ -324,8 +447,18 @@ function formatDateTimeInTimezone(iso: string, tz: string, locale: string): stri
 export function createGeminiToolRunner(params: {
   snapshot: UserDataSnapshot;
   shareSensitiveContext: boolean;
+  modulePermissions?: AiModulePermissions;
 }) {
-  const { snapshot, shareSensitiveContext } = params;
+  const { snapshot, shareSensitiveContext, modulePermissions } = params;
+  const effectivePermissions: AiModulePermissions = modulePermissions ?? {
+    finance: true,
+    academics: true,
+    time: true,
+    career: true,
+    habits: true,
+    notes: true,
+    vault: shareSensitiveContext,
+  };
   const currency = snapshot.profile.currency || "INR";
   const locale = snapshot.profile.locale || "en-IN";
   const tz = snapshot.profile.timezone || "Asia/Kolkata";
@@ -353,6 +486,21 @@ export function createGeminiToolRunner(params: {
     let result: Record<string, unknown> = { ok: false, error: `Unknown tool '${name}'.` };
     let mode: "read_only" | "write_proposal" = "read_only";
     let outputSummary = "";
+
+    const permModule = TOOL_MODULE_MAP[name];
+    if (
+      permModule &&
+      name !== "search_vault_and_notes" &&
+      !effectivePermissions[permModule]
+    ) {
+      return {
+        result: {
+          permissionDenied: true,
+          module: permModule,
+          message: `Access to ${permModule} data for external AI is disabled in Settings -> LifeAI & Privacy.`,
+        },
+      };
+    }
 
     switch (name) {
       case "get_expense_summary": {
@@ -766,38 +914,42 @@ export function createGeminiToolRunner(params: {
           matchedTerms: string[];
         }> = [];
 
-        for (const doc of snapshot.documents) {
-          const text = `${doc.summary}\n${doc.extracted_text}\n${doc.tags.join(" ")}`;
-          const score = computeKeywordRelevance(query, text, doc.title);
-          if (score >= MIN_RAG_RELEVANCE_THRESHOLD) {
-            const matchedTerms = keywords.filter((kw) =>
-              `${doc.title} ${text}`.toLowerCase().includes(kw)
-            );
-            docs.push({
-              sourceType: "document",
-              item: doc,
-              title: doc.title,
-              rawText: `${doc.summary}\n${doc.extracted_text}`,
-              score,
-              matchedTerms,
-            });
+        if (effectivePermissions.vault) {
+          for (const doc of snapshot.documents) {
+            const text = `${doc.summary}\n${doc.extracted_text}\n${doc.tags.join(" ")}`;
+            const score = computeKeywordRelevance(query, text, doc.title);
+            if (score >= MIN_RAG_RELEVANCE_THRESHOLD) {
+              const matchedTerms = keywords.filter((kw) =>
+                `${doc.title} ${text}`.toLowerCase().includes(kw)
+              );
+              docs.push({
+                sourceType: "document",
+                item: doc,
+                title: doc.title,
+                rawText: `${doc.summary}\n${doc.extracted_text}`,
+                score,
+                matchedTerms,
+              });
+            }
           }
         }
-        for (const note of snapshot.notes) {
-          const text = `${note.content_md}\n${note.tags.join(" ")}`;
-          const score = computeKeywordRelevance(query, text, note.title);
-          if (score >= MIN_RAG_RELEVANCE_THRESHOLD) {
-            const matchedTerms = keywords.filter((kw) =>
-              `${note.title} ${text}`.toLowerCase().includes(kw)
-            );
-            docs.push({
-              sourceType: "note",
-              item: note,
-              title: note.title,
-              rawText: note.content_md,
-              score,
-              matchedTerms,
-            });
+        if (effectivePermissions.notes) {
+          for (const note of snapshot.notes) {
+            const text = `${note.content_md}\n${note.tags.join(" ")}`;
+            const score = computeKeywordRelevance(query, text, note.title);
+            if (score >= MIN_RAG_RELEVANCE_THRESHOLD) {
+              const matchedTerms = keywords.filter((kw) =>
+                `${note.title} ${text}`.toLowerCase().includes(kw)
+              );
+              docs.push({
+                sourceType: "note",
+                item: note,
+                title: note.title,
+                rawText: note.content_md,
+                score,
+                matchedTerms,
+              });
+            }
           }
         }
         docs.sort((a, b) => b.score - a.score);
@@ -856,11 +1008,15 @@ export function createGeminiToolRunner(params: {
       case "propose_transaction": {
         mode = "write_proposal";
         const amountMinor = parseToMinorUnits(String(args.amount ?? 0), currency);
+        const catNameArg = typeof args.categoryName === "string" ? args.categoryName : "";
+        const matchedCat =
+          snapshot.categories.find((c) => c.name.toLowerCase().includes(catNameArg.toLowerCase())) ??
+          snapshot.categories.find((c) => c.kind === (args.type === "income" ? "income" : "expense"));
         const parsed = ProposeTransactionSchema.parse({
           type: args.type ?? "expense",
           amount_minor: Math.max(1, amountMinor),
           merchant: String(args.merchant || "Manual Entry"),
-          category_name: typeof args.categoryName === "string" ? args.categoryName : undefined,
+          category_name: matchedCat?.name || catNameArg || undefined,
           payment_method: typeof args.paymentMethod === "string" ? args.paymentMethod : "upi",
           occurred_at:
             typeof args.occurredAt === "string" ? args.occurredAt : new Date().toISOString(),
@@ -869,7 +1025,13 @@ export function createGeminiToolRunner(params: {
           action_type: "create_transaction",
           title: `Log ${parsed.type}: ${parsed.merchant} (${formatCurrencyMinor(parsed.amount_minor, currency, locale)})`,
           summary: "Pending your explicit approval before committing to FinanceOS ledger.",
-          payload: parsed,
+          payload: {
+            ...parsed,
+            currency,
+            category_id: matchedCat?.id ?? "",
+            category_name: matchedCat?.name ?? parsed.category_name ?? "General Expense",
+            description: `Staged via LifeAI`,
+          },
           idempotency_key: `ai-tx-${Date.now()}-${parsed.amount_minor}`,
         });
         result = { proposed: true, status: "pending_approval", title: parsed.merchant };

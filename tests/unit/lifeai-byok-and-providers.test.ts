@@ -1,6 +1,15 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { createGeminiToolRunner } from "@/lib/ai/gemini-tools";
-import { mergeDiscoveredModels, pickBestAvailableModel } from "@/lib/ai/models";
+import {
+  createGeminiToolRunner,
+  isSimpleGreetingOrGeneralChat,
+  selectRelevantGeminiTools,
+} from "@/lib/ai/gemini-tools";
+import { DEFAULT_MODULE_PERMISSIONS } from "@/lib/ai/config";
+import { isChatCapableGeminiModel, mergeDiscoveredModels, pickBestAvailableModel } from "@/lib/ai/models";
+import { computeCourseScore, DEFAULT_PES_GRADE_BOUNDARIES } from "@/lib/domain/academic";
+import { getRecentDateKeysInTz } from "@/lib/domain/habits";
+import { classifyAndExtractCapture } from "@/lib/domain/smart-capture";
+import { sanitizeRedirectPath } from "@/lib/security/redirect";
 import {
   getAiProviderAdapter,
   setGeminiClientFactoryForTests,
@@ -277,5 +286,68 @@ describe("LifeAI Modular Provider Adapter & Gemini Fallbacks", () => {
     const res = await openai.testConnection("sk-test");
     expect(res.ok).toBe(false);
     expect(res.status).toBe("unsupported");
+  });
+});
+
+describe("LifeOS 2.0 Phase 1 Reliability Fixes", () => {
+  it("optimizes LifeAI tokens by routing greetings with zero tools and filtering image/TTS models", () => {
+    expect(isSimpleGreetingOrGeneralChat("hi")).toBe(true);
+    expect(
+      selectRelevantGeminiTools("hi", [], {
+        ...DEFAULT_MODULE_PERMISSIONS,
+        finance: true,
+        academics: true,
+      })
+    ).toHaveLength(0);
+
+    expect(isChatCapableGeminiModel("gemini-3.5-flash-lite")).toBe(true);
+    expect(isChatCapableGeminiModel("imagen-3.0-generate")).toBe(false);
+    expect(isChatCapableGeminiModel("gemini-2.5-flash-preview-tts")).toBe(false);
+    expect(isChatCapableGeminiModel("gemini-2.0-flash-exp-image-generation")).toBe(false);
+  });
+
+  it("extracts airline carrier on flight tickets without conflating purchase date and flags incomplete academic schemes", () => {
+    const cap = classifyAndExtractCapture(
+      "IndiGo Booking PNR K8M4QX Route BLR -> BOM on 2026-12-18 Amount ₹5400",
+      "flight.txt"
+    );
+    const txAction = cap.proposedActions.find((a) => a.action_type === "create_transaction");
+    expect(txAction?.payload.merchant).toBe("IndiGo");
+    expect(txAction?.payload.occurred_at).toBe("");
+    expect(cap.uncertainFields).toContain("departure_time");
+    expect(cap.uncertainFields).toContain("purchase_date");
+
+    const partialCourse = computeCourseScore(
+      {
+        id: "c1",
+        user_id: "u1",
+        semester_id: "s1",
+        code: "UE23CN",
+        title: "CN",
+        credits: 4,
+        instructor: "Prof. Test",
+        min_attendance_pct: 75,
+        syllabus_units: [],
+      },
+      [
+        { id: "1", user_id: "u1", course_id: "c1", title: "ISA 1", kind: "isa", max_marks: 40, obtained_marks: 30, weight_pct: 20, status: "completed" },
+        { id: "2", user_id: "u1", course_id: "c1", title: "Assign", kind: "assignment", max_marks: 10, obtained_marks: 8, weight_pct: 10, status: "completed" },
+        { id: "3", user_id: "u1", course_id: "c1", title: "ESA", kind: "esa", max_marks: 100, obtained_marks: null, weight_pct: 50, status: "upcoming" },
+      ],
+      DEFAULT_PES_GRADE_BOUNDARIES
+    );
+    expect(partialCourse.totalConfiguredWeightPct).toBe(80);
+    expect(partialCourse.isSchemeComplete).toBe(false);
+    expect(partialCourse.schemeWarning).toContain("80% of 100%");
+  });
+
+  it("computes timezone-aware HabitOS dates and blocks open redirects", () => {
+    // 2026-12-01T20:00:00Z is already 2026-12-02 01:30 AM IST
+    const istDays = getRecentDateKeysInTz(3, new Date("2026-12-01T20:00:00Z"), "Asia/Kolkata");
+    expect(istDays[istDays.length - 1]).toBe("2026-12-02");
+
+    expect(sanitizeRedirectPath("/academics?tab=courses")).toBe("/academics?tab=courses");
+    expect(sanitizeRedirectPath("//evil.com")).toBe("/dashboard");
+    expect(sanitizeRedirectPath("https://evil.com")).toBe("/dashboard");
   });
 });

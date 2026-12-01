@@ -6,18 +6,20 @@ import { usePathname, useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import {
+  Activity,
   Bell,
   BookOpen,
   Bot,
   Briefcase,
-  CheckSquare,
+  CalendarDays,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   FileText,
   Flame,
   GraduationCap,
+  Inbox,
   LayoutDashboard,
-  Link2,
   LogOut,
   Menu,
   Moon,
@@ -25,7 +27,6 @@ import {
   RotateCcw,
   Search,
   Settings,
-  Sparkles,
   Sun,
   Wallet,
   X,
@@ -37,6 +38,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { LifeOsLogo } from "@/components/ui/logo";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { flushOfflineQueue } from "@/lib/pwa/offline-queue";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { cn } from "@/lib/utils";
 import type { NotificationItem, UserProfile } from "@/types/lifeos";
@@ -47,19 +49,58 @@ interface AppShellProps {
   isDemo: boolean;
 }
 
-const NAV_ITEMS = [
-  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/finance", label: "FinanceOS", icon: Wallet },
-  { href: "/time", label: "TimeOS", icon: CheckSquare },
-  { href: "/academics", label: "AcademicOS", icon: GraduationCap, studentPriority: true },
-  { href: "/career", label: "CareerOS", icon: Briefcase },
-  { href: "/vault", label: "VaultOS", icon: FileText },
-  { href: "/habits", label: "HabitOS", icon: Flame },
-  { href: "/brain", label: "BrainOS", icon: BookOpen },
-  { href: "/capture", label: "Smart Capture", icon: Sparkles },
-  { href: "/ai", label: "LifeAI", icon: Bot },
-  { href: "/timeline", label: "Timeline & Links", icon: Link2 },
-  { href: "/settings", label: "Settings", icon: Settings },
+interface NavItemConfig {
+  id: string;
+  href: string;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  alwaysVisible?: boolean;
+  accentClass?: string;
+}
+
+interface NavGroup {
+  id: string;
+  title: string;
+  items: NavItemConfig[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    id: "main",
+    title: "MAIN",
+    items: [
+      { id: "dashboard", href: "/dashboard", label: "Today", icon: LayoutDashboard, alwaysVisible: true, accentClass: "text-[#635BEB] dark:text-[#818CF8]" },
+      { id: "ai", href: "/ai", label: "LifeAI", icon: Bot, accentClass: "text-[#635BEB] dark:text-[#818CF8]" },
+      { id: "inbox", href: "/capture", label: "Inbox", icon: Inbox, alwaysVisible: true, accentClass: "text-amber-500" },
+    ],
+  },
+  {
+    id: "manage",
+    title: "MANAGE",
+    items: [
+      { id: "finance", href: "/finance", label: "Finance", icon: Wallet, accentClass: "text-[#10B981]" },
+      { id: "time", href: "/time", label: "Calendar & Tasks", icon: CalendarDays, accentClass: "text-[#0EA5E9]" },
+      { id: "academics", href: "/academics", label: "Academics", icon: GraduationCap, accentClass: "text-[#F59E0B]" },
+      { id: "career", href: "/career", label: "Career", icon: Briefcase, accentClass: "text-[#8B5CF6]" },
+    ],
+  },
+  {
+    id: "personal",
+    title: "PERSONAL",
+    items: [
+      { id: "vault", href: "/vault", label: "Documents", icon: FileText, accentClass: "text-[#64748B]" },
+      { id: "habits", href: "/habits", label: "Habits", icon: Flame, accentClass: "text-[#EC4899]" },
+      { id: "brain", href: "/brain", label: "Notes", icon: BookOpen, accentClass: "text-[#14B8A6]" },
+    ],
+  },
+  {
+    id: "system",
+    title: "SYSTEM",
+    items: [
+      { id: "timeline", href: "/timeline", label: "Activity", icon: Activity, accentClass: "text-[#0EA5E9]" },
+      { id: "settings", href: "/settings", label: "Settings", icon: Settings, alwaysVisible: true },
+    ],
+  },
 ];
 
 export function AppShell({ children, profile, isDemo }: AppShellProps) {
@@ -68,25 +109,58 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
   const { theme, setTheme } = useTheme();
   const [collapsed, setCollapsed] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
+  const [collapsedGroups, setCollapsedGroups] = React.useState<Record<string, boolean>>({});
   const [cmdOpen, setCmdOpen] = React.useState(false);
   const [quickAddOpen, setQuickAddOpen] = React.useState(false);
   const [captureOpen, setCaptureOpen] = React.useState(false);
   const [notifOpen, setNotifOpen] = React.useState(false);
   const [notifications, setNotifications] = React.useState<NotificationItem[]>([]);
+  const [pendingApprovalsCount, setPendingApprovalsCount] = React.useState(0);
 
-  const loadNotifications = React.useCallback(async () => {
+  // Sync saved theme preference across sessions when present
+  React.useEffect(() => {
+    if (profile.theme_preference && profile.theme_preference !== theme) {
+      setTheme(profile.theme_preference);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile.theme_preference]);
+
+  const loadShellBadges = React.useCallback(async () => {
     try {
-      const res = await fetch("/api/notifications");
-      const json = await res.json();
-      if (json.ok) setNotifications(json.data.notifications || []);
+      const [notifRes, appRes] = await Promise.all([
+        fetch("/api/notifications"),
+        fetch("/api/approvals"),
+      ]);
+      const notifJson = await notifRes.json();
+      if (notifJson.ok) setNotifications(notifJson.data.notifications || []);
+      const appJson = await appRes.json();
+      if (appJson.ok) {
+        const list = (appJson.data.approvals || []) as Array<{ status: string }>;
+        setPendingApprovalsCount(list.filter((a) => a.status === "pending").length);
+      }
     } catch {
       // ignore
     }
   }, []);
 
   React.useEffect(() => {
-    void loadNotifications();
-  }, [loadNotifications]);
+    void loadShellBadges();
+  }, [loadShellBadges, pathname]);
+
+  React.useEffect(() => {
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    }
+    const handleOnline = async () => {
+      const res = await flushOfflineQueue();
+      if (res.synced > 0) {
+        toast.success(`Synced ${res.synced} queued offline draft(s).`);
+        router.refresh();
+      }
+    };
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
+  }, [router]);
 
   async function markAllRead() {
     await fetch("/api/notifications", {
@@ -94,7 +168,17 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ markAll: true }),
     });
-    void loadNotifications();
+    void loadShellBadges();
+  }
+
+  async function handleToggleTheme() {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    fetch("/api/profile", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ theme_preference: next }),
+    }).catch(() => undefined);
   }
 
   async function handleResetDemo() {
@@ -104,7 +188,7 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
       body: JSON.stringify({ reset: true }),
     });
     if (res.ok) {
-      toast.success("Demo data reset to original sample state!");
+      toast.success("Demo workspace reset to initial sample state.");
       window.location.reload();
     }
   }
@@ -112,7 +196,7 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
   async function handleSignOut() {
     try {
       for (const key of Object.keys(localStorage)) {
-        if (key.startsWith("lifeos_pomodoro_state_")) {
+        if (key.startsWith("lifeos_pomodoro_state_") || key.startsWith("lifeos_offline_queue")) {
           localStorage.removeItem(key);
         }
       }
@@ -128,19 +212,27 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
     router.refresh();
   }
 
+  const enabledModulesSet = React.useMemo(
+    () =>
+      profile.enabled_modules && profile.enabled_modules.length > 0
+        ? new Set(profile.enabled_modules)
+        : null,
+    [profile.enabled_modules]
+  );
+
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
   const sidebarContent = (
-    <div className="flex h-full flex-col justify-between">
+    <div className="flex h-full flex-col justify-between overflow-y-auto">
       <div>
-        <div className="flex h-14 items-center justify-between border-b border-border px-3">
-          <Link href="/dashboard" className="flex items-center gap-2.5 font-semibold tracking-tight">
-            <LifeOsLogo className="h-8 w-8" />
+        <div className="flex h-14 items-center justify-between border-b border-border px-3.5">
+          <Link href="/dashboard" className="flex items-center gap-2.5 font-semibold">
+            <LifeOsLogo className="h-7 w-7 shrink-0" />
             {!collapsed && (
               <div className="flex flex-col leading-none">
                 <span className="text-sm font-semibold">LifeOS</span>
                 <span className="text-[10px] font-normal text-muted-foreground capitalize">
-                  {profile.mode} mode
+                  {profile.mode}
                 </span>
               </div>
             )}
@@ -155,26 +247,70 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
           </button>
         </div>
 
-        <nav className="space-y-1 p-2" aria-label="Primary Navigation">
-          {NAV_ITEMS.map((item) => {
-            const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
-            const mutedInProf = profile.mode === "professional" && item.studentPriority;
+        <nav className="space-y-4 p-2.5" aria-label="Primary Navigation">
+          {NAV_GROUPS.map((group) => {
+            const visibleItems = group.items.filter(
+              (item) =>
+                item.alwaysVisible || !enabledModulesSet || enabledModulesSet.has(item.id)
+            );
+            if (visibleItems.length === 0) return null;
+            const isGroupCollapsed = Boolean(collapsedGroups[group.id]);
+
             return (
-              <Link
-                key={item.href}
-                href={item.href}
-                onClick={() => setMobileOpen(false)}
-                className={cn(
-                  "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
-                  active
-                    ? "bg-indigo-600/10 text-indigo-600 dark:text-indigo-400"
-                    : "text-muted-foreground hover:bg-muted hover:text-foreground",
-                  mutedInProf && "opacity-75"
+              <div key={group.id} className="space-y-1">
+                {!collapsed && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCollapsedGroups((prev) => ({
+                        ...prev,
+                        [group.id]: !prev[group.id],
+                      }))
+                    }
+                    className="flex w-full items-center justify-between px-2 py-1 text-[10px] font-semibold tracking-wider text-muted-foreground hover:text-foreground"
+                  >
+                    <span>{group.title}</span>
+                    {isGroupCollapsed ? (
+                      <ChevronRight className="h-3 w-3" />
+                    ) : (
+                      <ChevronDown className="h-3 w-3" />
+                    )}
+                  </button>
                 )}
-              >
-                <item.icon className="h-4 w-4 shrink-0" />
-                {!collapsed && <span className="truncate">{item.label}</span>}
-              </Link>
+
+                {(!isGroupCollapsed || collapsed) &&
+                  visibleItems.map((item) => {
+                    const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+                    return (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        onClick={() => setMobileOpen(false)}
+                        className={cn(
+                          "flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-sm font-medium transition-colors",
+                          active
+                            ? "bg-primary/10 text-primary"
+                            : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                        )}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <item.icon
+                            className={cn(
+                              "h-4 w-4 shrink-0",
+                              active ? "text-primary" : item.accentClass
+                            )}
+                          />
+                          {!collapsed && <span className="truncate">{item.label}</span>}
+                        </div>
+                        {!collapsed && item.id === "inbox" && pendingApprovalsCount > 0 && (
+                          <Badge variant="warning" className="h-5 px-1.5 text-[10px]">
+                            {pendingApprovalsCount}
+                          </Badge>
+                        )}
+                      </Link>
+                    );
+                  })}
+              </div>
             );
           })}
         </nav>
@@ -182,7 +318,7 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
 
       <div className="border-t border-border p-3 space-y-2">
         {!collapsed && (
-          <div className="rounded-lg bg-muted/60 px-2.5 py-2 text-xs">
+          <div className="rounded-xl bg-muted/60 px-2.5 py-2 text-xs">
             <div className="font-medium truncate">{profile.full_name || profile.email}</div>
             <div className="text-[11px] text-muted-foreground truncate">
               {profile.currency} • {profile.timezone}
@@ -256,10 +392,10 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
             <button
               type="button"
               onClick={() => setCmdOpen(true)}
-              className="flex h-9 items-center gap-2 rounded-lg border border-border bg-background px-3 text-xs text-muted-foreground hover:bg-muted sm:w-64"
+              className="flex h-9 items-center gap-2 rounded-xl border border-border bg-background px-3 text-xs text-muted-foreground hover:bg-muted sm:w-64"
             >
               <Search className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Search or jump...</span>
+              <span className="hidden sm:inline">Search anything...</span>
               <kbd className="ml-auto hidden rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] font-mono sm:inline">
                 Ctrl K
               </kbd>
@@ -273,16 +409,6 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
           </div>
 
           <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setCaptureOpen(true)}
-              className="hidden sm:inline-flex"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-indigo-500" />
-              Smart Capture
-            </Button>
-
             <Button size="sm" onClick={() => setQuickAddOpen(true)}>
               <Plus className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Quick Add</span>
@@ -302,7 +428,7 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
               </Button>
 
               {notifOpen && (
-                <div className="absolute right-0 mt-2 w-80 rounded-xl border border-border bg-card p-3 shadow-xl z-40">
+                <div className="absolute right-0 mt-2 w-80 rounded-2xl border border-border bg-card p-3 shadow-xl z-40">
                   <div className="mb-2 flex items-center justify-between">
                     <span className="text-xs font-semibold">
                       Notifications ({unreadCount} unread)
@@ -311,7 +437,7 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
                       <button
                         type="button"
                         onClick={() => void markAllRead()}
-                        className="text-xs text-indigo-600 hover:underline dark:text-indigo-400"
+                        className="text-xs text-primary hover:underline"
                       >
                         Mark all read
                       </button>
@@ -327,8 +453,8 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
                           href={n.action_url || "/dashboard"}
                           onClick={() => setNotifOpen(false)}
                           className={cn(
-                            "block rounded-lg border border-border p-2.5 text-xs hover:bg-muted/60",
-                            !n.is_read && "bg-indigo-500/5 border-indigo-500/30"
+                            "block rounded-xl border border-border p-2.5 text-xs hover:bg-muted/60",
+                            !n.is_read && "bg-primary/5 border-primary/30"
                           )}
                         >
                           <div className="font-medium text-foreground">{n.title}</div>
@@ -345,7 +471,7 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
               variant="ghost"
               size="icon"
               aria-label="Toggle theme"
-              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+              onClick={() => void handleToggleTheme()}
             >
               <Sun className="h-4 w-4 rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0" />
               <Moon className="absolute h-4 w-4 rotate-90 scale-0 transition-all dark:rotate-0 dark:scale-100" />
@@ -354,13 +480,73 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
         </header>
 
         {isDemo && (
-          <div className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-center text-xs text-amber-800 dark:text-amber-300 sm:hidden">
+          <div className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-1 text-center text-xs text-amber-800 dark:text-amber-300 sm:hidden">
             Demo Mode — Viewing sample data
           </div>
         )}
 
-        <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6">{children}</main>
+        <main className="mx-auto w-full max-w-7xl flex-1 p-4 pb-24 sm:p-6 lg:pb-6">{children}</main>
       </div>
+
+      {/* Compact Mobile Bottom Bar */}
+      <nav
+        aria-label="Mobile Bottom Navigation"
+        className="fixed bottom-0 inset-x-0 z-40 flex h-16 items-center justify-around border-t border-border bg-card/95 px-2 backdrop-blur-md lg:hidden"
+      >
+        <Link
+          href="/dashboard"
+          className={cn(
+            "flex flex-col items-center gap-0.5 text-[11px] font-medium",
+            pathname === "/dashboard" ? "text-primary" : "text-muted-foreground"
+          )}
+        >
+          <LayoutDashboard className="h-4 w-4" />
+          <span>Today</span>
+        </Link>
+        <Link
+          href="/ai"
+          className={cn(
+            "flex flex-col items-center gap-0.5 text-[11px] font-medium",
+            pathname === "/ai" ? "text-primary" : "text-muted-foreground"
+          )}
+        >
+          <Bot className="h-4 w-4" />
+          <span>LifeAI</span>
+        </Link>
+        <button
+          type="button"
+          onClick={() => setQuickAddOpen(true)}
+          className="flex flex-col items-center gap-0.5 text-[11px] font-semibold text-primary"
+        >
+          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm">
+            <Plus className="h-4 w-4" />
+          </span>
+          <span>Quick Add</span>
+        </button>
+        <Link
+          href="/capture"
+          className={cn(
+            "relative flex flex-col items-center gap-0.5 text-[11px] font-medium",
+            pathname === "/capture" ? "text-primary" : "text-muted-foreground"
+          )}
+        >
+          <Inbox className="h-4 w-4" />
+          <span>Inbox</span>
+          {pendingApprovalsCount > 0 && (
+            <span className="absolute -right-2 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold text-white">
+              {pendingApprovalsCount}
+            </span>
+          )}
+        </Link>
+        <button
+          type="button"
+          onClick={() => setMobileOpen(true)}
+          className="flex flex-col items-center gap-0.5 text-[11px] font-medium text-muted-foreground"
+        >
+          <Menu className="h-4 w-4" />
+          <span>More</span>
+        </button>
+      </nav>
 
       <CommandPalette
         open={cmdOpen}
@@ -376,7 +562,10 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
       <SmartCaptureModal
         open={captureOpen}
         onOpenChange={setCaptureOpen}
-        onCompleted={() => router.refresh()}
+        onCompleted={() => {
+          void loadShellBadges();
+          router.refresh();
+        }}
       />
     </div>
   );

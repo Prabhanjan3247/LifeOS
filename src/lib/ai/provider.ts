@@ -3,6 +3,8 @@ import { GoogleGenAI, type Content, type FunctionDeclaration } from "@google/gen
 import {
   DEFAULT_GEMINI_MODEL,
   PREFERRED_GEMINI_MODELS,
+  estimateGeminiTokenCostUsd,
+  isChatCapableGeminiModel,
   mergeDiscoveredModels,
   normalizeGeminiModelName,
   pickBestAvailableModel,
@@ -305,15 +307,7 @@ export class GeminiProviderAdapter implements AIProviderAdapter {
       supportedActions?: string[];
     }) => {
       const id = normalizeGeminiModelName(m.name || "");
-      if (!id.toLowerCase().includes("gemini")) return;
-      if (
-        m.supportedActions &&
-        m.supportedActions.length > 0 &&
-        !m.supportedActions.includes("generateContent")
-      ) {
-        return;
-      }
-      if (id.includes("embedding") || id.includes("aqa") || id.includes("imagen")) return;
+      if (!isChatCapableGeminiModel(id, m.supportedActions)) return;
       discovered.push({
         id,
         displayName: m.displayName,
@@ -508,6 +502,11 @@ export class GeminiProviderAdapter implements AIProviderAdapter {
         finalText += roundText;
 
         if (roundFunctionCalls.length === 0 || !input.executeTool) {
+          totalUsage.estimated_cost_usd = estimateGeminiTokenCostUsd(
+            modelId,
+            totalUsage.prompt_tokens,
+            totalUsage.completion_tokens
+          );
           return {
             provider: "gemini",
             actualProvider: "gemini",
