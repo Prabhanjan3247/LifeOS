@@ -9,7 +9,10 @@ import type {
   CalendarEvent,
   EntityLink,
   FinancialAccount,
+  Habit,
+  HabitLog,
   JobApplication,
+  KnowledgeNote,
   Subscription,
   TaskItem,
   Transaction,
@@ -309,6 +312,167 @@ export async function POST(req: Request) {
         }
         createdEntityType = "job_application";
         createdEntityId = job.id;
+      } else if (approval.action_type === "create_note") {
+        const note: KnowledgeNote = {
+          id: crypto.randomUUID(),
+          user_id: ctx.userId,
+          title: String(p.title || approval.title),
+          content_md: String(p.content_md || ""),
+          folder: String(p.folder || "General"),
+          tags: Array.isArray(p.tags) ? (p.tags as string[]) : ["lifeai"],
+          linked_note_ids: [],
+          is_pinned: false,
+          updated_at: new Date().toISOString(),
+        };
+        if (ctx.isDemo || !ctx.supabase) {
+          getDemoStore().notes.unshift(note);
+        } else {
+          const { error } = await ctx.supabase.from("knowledge_notes").insert(note);
+          if (error) throw error;
+        }
+        createdEntityType = "knowledge_note";
+        createdEntityId = note.id;
+      } else if (approval.action_type === "create_study_schedule") {
+        const rawSessions = Array.isArray(p.sessions)
+          ? (p.sessions as Array<Record<string, unknown>>)
+          : [];
+        const createdIds: string[] = [];
+        const events: CalendarEvent[] = rawSessions.map((s) => {
+          const eid = crypto.randomUUID();
+          createdIds.push(eid);
+          return {
+            id: eid,
+            user_id: ctx.userId,
+            title: String(s.title || p.title || "Study Session"),
+            description: p.course_code ? `Study schedule for ${String(p.course_code)}` : approval.summary,
+            start_at: parseUserDateTimeToUtcIso(String(s.start_at || new Date().toISOString()), tz),
+            end_at: parseUserDateTimeToUtcIso(
+              String(s.end_at || new Date(Date.now() + 3600_000).toISOString()),
+              tz
+            ),
+            all_day: false,
+            location: String(s.location || "Study Desk"),
+            category: "study",
+          };
+        });
+        if (events.length > 0) {
+          if (ctx.isDemo || !ctx.supabase) {
+            const store = getDemoStore();
+            store.calendarEvents.push(...events);
+            store.calendarEvents.sort(
+              (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime()
+            );
+          } else {
+            const { error } = await ctx.supabase.from("calendar_events").insert(events);
+            if (error) throw error;
+          }
+        }
+        createdEntityType = "calendar_event";
+        createdEntityId = createdIds[0] || approval.id;
+      } else if (approval.action_type === "create_habit_log") {
+        const habits = await listTable<Habit>(ctx, "habits", (s) => s.habits);
+        let habitId = p.habit_id ? String(p.habit_id) : "";
+        if (!habitId && p.habit_name) {
+          const nameLower = String(p.habit_name).toLowerCase();
+          habitId = habits.find((h) => h.name.toLowerCase().includes(nameLower))?.id ?? "";
+        }
+        if (!habitId) {
+          throw new ApiError(400, "HABIT_NOT_FOUND", "Matching habit could not be found.");
+        }
+        const logDate = String(p.log_date || new Date().toISOString().slice(0, 10));
+        const logEntry: HabitLog = {
+          id: crypto.randomUUID(),
+          user_id: ctx.userId,
+          habit_id: habitId,
+          log_date: logDate,
+          completed: p.completed !== false,
+          notes: String(p.notes || "Approved via LifeAI"),
+        };
+        if (ctx.isDemo || !ctx.supabase) {
+          const store = getDemoStore();
+          const idx = store.habitLogs.findIndex(
+            (l) => l.habit_id === habitId && l.log_date === logDate
+          );
+          if (idx >= 0) {
+            store.habitLogs[idx] = { ...store.habitLogs[idx], ...logEntry, id: store.habitLogs[idx].id };
+          } else {
+            store.habitLogs.unshift(logEntry);
+          }
+        } else {
+          const { error } = await ctx.supabase
+            .from("habit_logs")
+            .upsert(logEntry, { onConflict: "habit_id,log_date" });
+          if (error) throw error;
+        }
+        createdEntityType = "habit_log";
+        createdEntityId = logEntry.id;
+      } else if (approval.action_type === "update_record") {
+        const entityType = String(p.entity_type || "");
+        const entityId = String(p.entity_id || "");
+        const updates = (p.updates as Record<string, unknown> | undefined) ?? {};
+        if (!entityId) {
+          throw new ApiError(400, "MISSING_ENTITY_ID", "Record ID is required to apply update.");
+        }
+        if (entityType === "task") {
+          const patch = {
+            ...(typeof updates.title === "string" ? { title: updates.title } : {}),
+            ...(typeof updates.status === "string" ? { status: updates.status as TaskItem["status"] } : {}),
+            ...(typeof updates.priority === "string" ? { priority: updates.priority as TaskItem["priority"] } : {}),
+            ...(Array.isArray(updates.tags) ? { tags: updates.tags as string[] } : {}),
+          };
+          if (ctx.isDemo || !ctx.supabase) {
+            const target = getDemoStore().tasks.find((t) => t.id === entityId);
+            if (target) Object.assign(target, patch);
+          } else {
+            const { error } = await ctx.supabase
+              .from("tasks")
+              .update(patch)
+              .eq("id", entityId)
+              .eq("user_id", ctx.userId);
+            if (error) throw error;
+          }
+          createdEntityType = "task";
+          createdEntityId = entityId;
+        } else if (entityType === "note") {
+          const patch = {
+            ...(typeof updates.title === "string" ? { title: updates.title } : {}),
+            ...(typeof updates.content_md === "string" ? { content_md: updates.content_md } : {}),
+            ...(Array.isArray(updates.tags) ? { tags: updates.tags as string[] } : {}),
+            updated_at: new Date().toISOString(),
+          };
+          if (ctx.isDemo || !ctx.supabase) {
+            const target = getDemoStore().notes.find((n) => n.id === entityId);
+            if (target) Object.assign(target, patch);
+          } else {
+            const { error } = await ctx.supabase
+              .from("knowledge_notes")
+              .update(patch)
+              .eq("id", entityId)
+              .eq("user_id", ctx.userId);
+            if (error) throw error;
+          }
+          createdEntityType = "knowledge_note";
+          createdEntityId = entityId;
+        } else if (entityType === "calendar_event") {
+          const patch = {
+            ...(typeof updates.title === "string" ? { title: updates.title } : {}),
+          };
+          if (ctx.isDemo || !ctx.supabase) {
+            const target = getDemoStore().calendarEvents.find((ev) => ev.id === entityId);
+            if (target) Object.assign(target, patch);
+          } else {
+            const { error } = await ctx.supabase
+              .from("calendar_events")
+              .update(patch)
+              .eq("id", entityId)
+              .eq("user_id", ctx.userId);
+            if (error) throw error;
+          }
+          createdEntityType = "calendar_event";
+          createdEntityId = entityId;
+        } else {
+          throw new ApiError(400, "UNSUPPORTED_ENTITY", "Unsupported update_record entity type.");
+        }
       }
 
       if (linkedDocId && createdEntityId && createdEntityType !== "document") {

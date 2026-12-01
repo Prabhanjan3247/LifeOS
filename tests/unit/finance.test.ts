@@ -276,4 +276,35 @@ describe("FinanceOS integer minor-unit calculations & future-date separation", (
     const decSeries = computeDailySpendingSeries(txs, "2026-12", refDate, "Asia/Kolkata");
     expect(decSeries[0]?.expenseMinor).toBe(1); // Dec 1 bucket
   });
+
+  it("returns savingsRatePct = null (N/A) when recorded monthly income is zero", () => {
+    const refDate = new Date("2026-12-01T12:00:00Z");
+    const zeroIncomeSummary = computeMonthlySummary(
+      [
+        {
+          id: "t-exp-only",
+          user_id: "u1",
+          account_id: "a1",
+          type: "expense",
+          amount_minor: 50000,
+          currency: "INR",
+          merchant: "Grocery",
+          description: "",
+          occurred_at: "2026-12-01T08:00:00Z",
+          payment_method: "upi",
+          status: "cleared",
+          source: "manual",
+          is_shared: false,
+          tags: [],
+          created_at: "2026-12-01T08:00:00Z",
+        },
+      ],
+      [],
+      "2026-12",
+      refDate,
+      "Asia/Kolkata"
+    );
+    expect(zeroIncomeSummary.incomeMinor).toBe(0);
+    expect(zeroIncomeSummary.savingsRatePct).toBeNull();
+  });
 });

@@ -58,20 +58,34 @@ export default function PrivacyPage() {
 
         <Card>
           <CardHeader>
-            <CardTitle>2. Deterministic Calculations vs. External AI Providers</CardTitle>
+            <CardTitle>2. Deterministic Calculations &amp; BYOK Google Gemini</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 text-sm leading-relaxed text-muted-foreground">
             <p>
-              By default (<strong>Deterministic Fallback</strong>), all spending totals, monthly/yearly reports,
+              By default (<strong>Deterministic Mode</strong>), all spending totals, monthly/yearly reports,
               SGPA/CGPA calculations, Required ESA targets, attendance recovery math, and LifeAI tool queries execute
-              deterministically on our Next.js server without transmitting any user data to external AI vendors.
+              locally on our Next.js server without transmitting any user data to external AI vendors or requiring an API key.
             </p>
             <p>
-              If you choose an external AI provider (OpenAI, Google Gemini, or Anthropic) in <strong>Settings</strong>{" "}
-              on a deployment with a configured server-side API key, your LifeAI prompt, verified summary figures, and
-              retrieved document/note text snippets (wrapped in untrusted-data delimiters) are sent to that provider solely
-              to generate the response. Raw binary files are never uploaded to AI providers.
+              If you opt in to <strong>Google Gemini (BYOK)</strong> in <strong>Settings &rarr; LifeAI Configuration</strong>:
             </p>
+            <ul className="list-disc pl-5 space-y-1">
+              <li>
+                Your Gemini API key is validated and executed strictly on the server via{" "}
+                <code className="rounded bg-muted px-1 py-0.5 text-xs">@google/genai</code> — never exposed to browser JavaScript
+                once saved, never written to <code className="rounded bg-muted px-1 py-0.5 text-xs">localStorage</code>, and
+                never included in JSON data exports or AI prompts.
+              </li>
+              <li>
+                Persistent keys are encrypted at rest with <strong>AES-256-GCM</strong> using a unique random IV per record;
+                session-only keys are stored in encrypted, HTTP-only session cookies and cleared automatically on sign-out.
+              </li>
+              <li>
+                Only the workspace metrics requested by your query are shared when{" "}
+                <em>Allow LifeAI to send selected data to Gemini</em> is enabled. VaultOS OCR document text remains withheld
+                unless you explicitly enable sensitive Vault sharing.
+              </li>
+            </ul>
           </CardContent>
         </Card>
 

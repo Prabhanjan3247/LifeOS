@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { DEMO_COOKIE_NAME } from "@/lib/auth/session";
 import { resetDemoStore } from "@/lib/data/demo-store";
+import { LIFEAI_SESSION_COOKIE } from "@/lib/security/crypto";
 
 export async function POST(req: Request) {
   let reset = false;
@@ -30,5 +31,6 @@ export async function POST(req: Request) {
 export async function DELETE() {
   const cookieStore = await cookies();
   cookieStore.delete(DEMO_COOKIE_NAME);
+  cookieStore.delete(LIFEAI_SESSION_COOKIE);
   return NextResponse.json({ ok: true, demo: false });
 }

@@ -53,7 +53,7 @@ interface DashboardData {
     netExpenseMinor: number;
     remainingBudgetMinor: number | null;
     budgetUtilizationPct: number | null;
-    savingsRatePct: number;
+    savingsRatePct: number | null;
   };
   dailySeries: Array<{ day: string; expenseMinor: number; incomeMinor: number }>;
   accountsTotalMinor: number;
@@ -312,7 +312,7 @@ export default function DashboardPage() {
             <p className="text-xs text-muted-foreground mt-1">
               {data.financeSummary.scheduledIncomeMinor > 0
                 ? `+ ${formatCurrencyMinor(data.financeSummary.scheduledIncomeMinor, currency, locale)} scheduled`
-                : `Savings rate: ${data.financeSummary.savingsRatePct}%`}
+                : `Savings rate: ${data.financeSummary.savingsRatePct !== null ? `${data.financeSummary.savingsRatePct}%` : "N/A"}`}
             </p>
           </CardContent>
         </Card>

@@ -5,16 +5,22 @@ import Link from "next/link";
 import { toast } from "sonner";
 import {
   Bot,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Copy,
   Loader2,
   MessageSquarePlus,
+  Pencil,
   RefreshCw,
   Send,
+  Settings,
   ShieldCheck,
+  Square,
+  Trash2,
   Wrench,
+  X,
   XCircle,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -23,118 +29,356 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { MarkdownRenderer } from "@/components/ui/markdown-renderer";
 import { parseToMinorUnits } from "@/lib/utils";
-import type { AiConversation, AiMessage, ApprovalRequest } from "@/types/lifeos";
+import type {
+  AiConversation,
+  AiMessage,
+  AiTokenUsage,
+  ApprovalRequest,
+  UserAiConfigSummary,
+} from "@/types/lifeos";
 
 interface ChatTurn {
   id: string;
   role: "user" | "assistant";
   content: string;
   providerUsed?: string;
+  modelUsed?: string;
+  fallbackReason?: string;
+  tokenUsage?: AiTokenUsage | null;
   toolsUsed?: Array<{ tool: string; mode: string; outputSummary: string }>;
   citations?: Array<{ sourceType: string; id: string; title: string }>;
   proposals?: ApprovalRequest[];
   calculationsExplanation?: string[];
+  isStreaming?: boolean;
 }
 
 const SAMPLE_PROMPTS = [
   "How much did I spend on food in November 2026?",
-  "Compare November 2026 and October 2026 spending",
-  "Show my upcoming deadlines and events",
-  "Predict my semester SGPA and check attendance",
-  "Which subscriptions are renewing soon?",
-  "Compare my resume skills against my job applications",
-  "Log ₹240 expense at Third Wave Coffee",
+  "Compare my October 2026 and November 2026 expenses.",
+  "What ESA score do I need for an S grade in DBMS?",
+  "Why is my attendance at risk and how many classes do I need?",
+  "What upcoming deadlines and career follow-ups do I have?",
+  "Log an expense of ₹450 at Cafe Coffee Day",
+  "Create a revision note summarizing my Computer Networks attendance plan",
 ];
 
+function extractSseBlocks(buffer: string): { events: Array<{ event: string; data: string }>; rest: string } {
+  const events: Array<{ event: string; data: string }> = [];
+  let remaining = buffer;
+  let splitIdx = remaining.indexOf("\n\n");
+  while (splitIdx !== -1) {
+    const rawBlock = remaining.slice(0, splitIdx);
+    remaining = remaining.slice(splitIdx + 2);
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of rawBlock.split("\n")) {
+      if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+    }
+    if (dataLines.length > 0) {
+      events.push({ event: eventName, data: dataLines.join("\n") });
+    }
+    splitIdx = remaining.indexOf("\n\n");
+  }
+  return { events, rest: remaining };
+}
+
 export default function LifeAiPage() {
+  const [turns, setTurns] = React.useState<ChatTurn[]>([]);
   const [conversations, setConversations] = React.useState<AiConversation[]>([]);
   const [activeConvId, setActiveConvId] = React.useState<string | null>(null);
-  const [activeProvider, setActiveProvider] = React.useState<string>("none");
-  const [turns, setTurns] = React.useState<ChatTurn[]>([]);
+  const [aiConfig, setAiConfig] = React.useState<UserAiConfigSummary | null>(null);
+  const [configuredProvider, setConfiguredProvider] = React.useState<string>("none");
   const [input, setInput] = React.useState("");
   const [sending, setSending] = React.useState(false);
-  const [expandedCalcIds, setExpandedCalcIds] = React.useState<Record<string, boolean>>({});
+  const [streamingStatus, setStreamingStatus] = React.useState<string | null>(null);
+  const [renamingConvId, setRenamingConvId] = React.useState<string | null>(null);
+  const [renameTitle, setRenameTitle] = React.useState("");
+  const [openCalcMap, setOpenCalcMap] = React.useState<Record<string, boolean>>({});
   const [proposalEdits, setProposalEdits] = React.useState<
-    Record<string, { merchant?: string; amountMajor?: string; title?: string }>
+    Record<string, { title: string; merchant?: string; amountMajor?: string; content_md?: string }>
   >({});
 
-  const loadConversation = React.useCallback(async (convId?: string) => {
-    const url = convId ? `/api/ai?conversationId=${encodeURIComponent(convId)}` : "/api/ai";
-    const res = await fetch(url);
+  const abortControllerRef = React.useRef<AbortController | null>(null);
+  const chatScrollRef = React.useRef<HTMLDivElement | null>(null);
+
+  const loadConversations = React.useCallback(async (convId?: string | null) => {
+    const query = convId ? `?conversationId=${encodeURIComponent(convId)}` : "";
+    const res = await fetch(`/api/ai${query}`);
     const json = await res.json();
     if (!json.ok) return;
-    setActiveProvider(json.data.configuredProvider || "none");
+    setConfiguredProvider(json.data.configuredProvider || "none");
+    if (json.data.aiConfig) setAiConfig(json.data.aiConfig);
     setConversations(json.data.conversations || []);
-    setActiveConvId(json.data.activeConversationId || null);
+    setActiveConvId(json.data.activeConversationId ?? null);
+
     const msgs = (json.data.messages || []) as AiMessage[];
     setTurns(
       msgs.map((m) => ({
         id: m.id,
         role: m.role === "user" ? "user" : "assistant",
         content: m.content,
-        toolsUsed: (m.tool_calls as ChatTurn["toolsUsed"]) || undefined,
-        citations: (m.citations as ChatTurn["citations"]) || undefined,
+        providerUsed: m.provider_used || undefined,
+        modelUsed: m.model_used || undefined,
+        tokenUsage: m.token_usage ?? null,
+        toolsUsed: (m.tool_calls || undefined) as ChatTurn["toolsUsed"],
+        citations: (m.citations || undefined) as ChatTurn["citations"],
       }))
     );
   }, []);
 
   React.useEffect(() => {
-    void loadConversation();
-  }, [loadConversation]);
+    void loadConversations();
+  }, [loadConversations]);
 
-  async function sendMessage(text: string, forceNew = false) {
-    if (!text.trim()) return;
-    const userTurn: ChatTurn = { id: crypto.randomUUID(), role: "user", content: text };
-    setTurns((prev) => [...prev, userTurn]);
+  React.useEffect(() => {
+    if (chatScrollRef.current) {
+      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+    }
+  }, [turns, streamingStatus]);
+
+  function startNewConversation() {
+    setActiveConvId(null);
+    setTurns([]);
+    setInput("");
+  }
+
+  function stopStreaming() {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setSending(false);
+    setStreamingStatus(null);
+    setTurns((prev) =>
+      prev.map((t) =>
+        t.isStreaming
+          ? {
+              ...t,
+              isStreaming: false,
+              content: t.content || "_Generation stopped._",
+            }
+          : t
+      )
+    );
+  }
+
+  async function handleRenameConversation(convId: string) {
+    const clean = renameTitle.trim();
+    if (!clean) return;
+    const res = await fetch("/api/ai", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversationId: convId, title: clean }),
+    });
+    const json = await res.json();
+    if (json.ok) {
+      setConversations((prev) =>
+        prev.map((c) => (c.id === convId ? { ...c, title: json.data.conversation.title } : c))
+      );
+      setRenamingConvId(null);
+      toast.success("Conversation renamed");
+    } else {
+      toast.error(json.error?.message || "Failed to rename conversation");
+    }
+  }
+
+  async function handleDeleteConversation(convId: string) {
+    if (!window.confirm("Delete this LifeAI conversation?")) return;
+    const res = await fetch(`/api/ai?conversationId=${encodeURIComponent(convId)}`, {
+      method: "DELETE",
+    });
+    const json = await res.json();
+    if (json.ok) {
+      const remaining = conversations.filter((c) => c.id !== convId);
+      setConversations(remaining);
+      if (activeConvId === convId) {
+        const nextId = remaining[0]?.id ?? null;
+        if (nextId) {
+          void loadConversations(nextId);
+        } else {
+          startNewConversation();
+        }
+      }
+      toast.success("Conversation deleted");
+    }
+  }
+
+  async function sendPrompt(promptText: string) {
+    const trimmed = promptText.trim();
+    if (!trimmed || sending) return;
+
+    const userTurnId = crypto.randomUUID();
+    const assistantTurnId = crypto.randomUUID();
+
+    setTurns((prev) => [
+      ...prev,
+      { id: userTurnId, role: "user", content: trimmed },
+      {
+        id: assistantTurnId,
+        role: "assistant",
+        content: "",
+        isStreaming: true,
+        providerUsed: configuredProvider === "gemini" ? "gemini" : "deterministic",
+      },
+    ]);
     setInput("");
     setSending(true);
+    setStreamingStatus(
+      configuredProvider === "gemini"
+        ? `Thinking with ${aiConfig?.selectedModel || "Gemini"}...`
+        : "Running verified deterministic tools..."
+    );
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     try {
       const res = await fetch("/api/ai", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
-          message: text,
-          conversationId: forceNew ? undefined : activeConvId || undefined,
-          newConversation: forceNew,
+          message: trimmed,
+          conversationId: activeConvId || undefined,
+          newConversation: !activeConvId,
+          stream: true,
         }),
       });
-      const json = await res.json();
-      if (!json.ok) {
-        toast.error(json.error?.message || "LifeAI request failed");
+
+      const contentType = res.headers.get("content-type") || "";
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => null);
+        toast.error(errJson?.error?.message || "LifeAI request failed");
+        setTurns((prev) => prev.filter((t) => t.id !== assistantTurnId));
         return;
       }
-      if (json.data.conversationId) {
-        setActiveConvId(json.data.conversationId);
-      }
 
-      const proposals = (json.data.proposals || []) as ApprovalRequest[];
-      const nextEdits: typeof proposalEdits = {};
-      for (const p of proposals) {
-        nextEdits[p.id] = {
-          title: typeof p.payload.title === "string" ? p.payload.title : p.title,
-          merchant: typeof p.payload.merchant === "string" ? p.payload.merchant : undefined,
-          amountMajor:
-            typeof p.payload.amount_minor === "number"
-              ? (p.payload.amount_minor / 100).toFixed(2)
-              : undefined,
-        };
-      }
-      setProposalEdits((prev) => ({ ...prev, ...nextEdits }));
+      if (contentType.includes("text/event-stream") && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let sseBuffer = "";
 
-      const assistantTurn: ChatTurn = {
-        id: crypto.randomUUID(),
-        role: "assistant",
-        content: json.data.reply,
-        providerUsed: json.data.providerUsed,
-        toolsUsed: json.data.toolsUsed,
-        citations: json.data.citations,
-        proposals,
-        calculationsExplanation: json.data.calculationsExplanation,
-      };
-      setTurns((prev) => [...prev, assistantTurn]);
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          sseBuffer += decoder.decode(value, { stream: true });
+          const { events, rest } = extractSseBlocks(sseBuffer);
+          sseBuffer = rest;
+
+          for (const evt of events) {
+            const payload = JSON.parse(evt.data);
+            if (evt.event === "meta") {
+              if (payload.conversationId) setActiveConvId(payload.conversationId);
+              if (payload.createdConversation) {
+                setConversations((prev) => [
+                  payload.createdConversation as AiConversation,
+                  ...prev.filter((c) => c.id !== payload.createdConversation.id),
+                ]);
+              }
+            } else if (evt.event === "status") {
+              setStreamingStatus(payload.status || null);
+            } else if (evt.event === "delta") {
+              const delta = String(payload.text || "");
+              setTurns((prev) =>
+                prev.map((t) =>
+                  t.id === assistantTurnId ? { ...t, content: `${t.content}${delta}` } : t
+                )
+              );
+            } else if (evt.event === "done") {
+              const proposals = (payload.proposals || []) as ApprovalRequest[];
+              const nextEdits: typeof proposalEdits = {};
+              for (const p of proposals) {
+                nextEdits[p.id] = {
+                  title: typeof p.payload.title === "string" ? p.payload.title : p.title,
+                  merchant:
+                    typeof p.payload.merchant === "string" ? p.payload.merchant : undefined,
+                  amountMajor:
+                    typeof p.payload.amount_minor === "number"
+                      ? (p.payload.amount_minor / 100).toFixed(2)
+                      : undefined,
+                  content_md:
+                    typeof p.payload.content_md === "string" ? p.payload.content_md : undefined,
+                };
+              }
+              setProposalEdits((prev) => ({ ...prev, ...nextEdits }));
+
+              setTurns((prev) =>
+                prev.map((t) =>
+                  t.id === assistantTurnId
+                    ? {
+                        ...t,
+                        content: payload.reply ?? t.content,
+                        providerUsed: payload.providerUsed,
+                        modelUsed: payload.modelUsed,
+                        fallbackReason: payload.fallbackReason,
+                        tokenUsage: payload.tokenUsage ?? null,
+                        toolsUsed: payload.toolsUsed,
+                        citations: payload.citations,
+                        proposals,
+                        calculationsExplanation: payload.calculationsExplanation,
+                        isStreaming: false,
+                      }
+                    : t
+                )
+              );
+              if (payload.fallbackReason) {
+                toast.warning(payload.fallbackReason);
+              }
+              if (payload.tokenUsage?.total_tokens && aiConfig) {
+                setAiConfig({
+                  ...aiConfig,
+                  tokenUsage: {
+                    sessionTotalTokens:
+                      aiConfig.tokenUsage.sessionTotalTokens + payload.tokenUsage.total_tokens,
+                    lifetimeTotalTokens:
+                      aiConfig.tokenUsage.lifetimeTotalTokens + payload.tokenUsage.total_tokens,
+                    requestsCount: aiConfig.tokenUsage.requestsCount + 1,
+                  },
+                });
+              }
+            } else if (evt.event === "error") {
+              toast.error(payload.message || "Streaming error occurred");
+            }
+          }
+        }
+      } else {
+        const json = await res.json();
+        if (!json.ok) {
+          toast.error(json.error?.message || "LifeAI request failed");
+          setTurns((prev) => prev.filter((t) => t.id !== assistantTurnId));
+          return;
+        }
+        if (json.data.conversationId) setActiveConvId(json.data.conversationId);
+        const proposals = (json.data.proposals || []) as ApprovalRequest[];
+        setTurns((prev) =>
+          prev.map((t) =>
+            t.id === assistantTurnId
+              ? {
+                  ...t,
+                  content: json.data.reply,
+                  providerUsed: json.data.providerUsed,
+                  modelUsed: json.data.modelUsed,
+                  tokenUsage: json.data.tokenUsage ?? null,
+                  toolsUsed: json.data.toolsUsed,
+                  citations: json.data.citations,
+                  proposals,
+                  calculationsExplanation: json.data.calculationsExplanation,
+                  isStreaming: false,
+                }
+              : t
+          )
+        );
+      }
+    } catch (err) {
+      if ((err as { name?: string })?.name !== "AbortError") {
+        toast.error("Failed to reach LifeAI server.");
+      }
+      setTurns((prev) =>
+        prev.map((t) => (t.id === assistantTurnId ? { ...t, isStreaming: false } : t))
+      );
     } finally {
+      abortControllerRef.current = null;
       setSending(false);
+      setStreamingStatus(null);
     }
   }
 
@@ -148,6 +392,7 @@ export default function LifeAiPage() {
     if (decision === "approve" && edit) {
       if (edit.title) editedPayload.title = edit.title;
       if (edit.merchant) editedPayload.merchant = edit.merchant;
+      if (edit.content_md !== undefined) editedPayload.content_md = edit.content_md;
       if (edit.amountMajor) {
         try {
           editedPayload.amount_minor = parseToMinorUnits(edit.amountMajor, "INR");
@@ -173,298 +418,426 @@ export default function LifeAiPage() {
           ? {
               ...t,
               proposals: t.proposals?.map((p) =>
-                p.id === proposalId ? { ...p, status: json.data.approval.status } : p
+                p.id === proposalId
+                  ? { ...p, status: decision === "approve" ? "executed" : "rejected" }
+                  : p
               ),
             }
           : t
       )
     );
-    toast.success(decision === "approve" ? "Approved & committed!" : "Proposal rejected.");
+    toast.success(
+      decision === "approve"
+        ? "Approved and executed cleanly across LifeOS."
+        : "Proposal rejected."
+    );
   }
 
+  function copyResponse(text: string) {
+    navigator.clipboard.writeText(text).then(
+      () => toast.success("Copied response to clipboard"),
+      () => toast.error("Clipboard copy unavailable")
+    );
+  }
+
+  const providerBadgeLabel =
+    configuredProvider === "gemini"
+      ? `Google Gemini • ${aiConfig?.selectedModel || "gemini-3.5-flash-lite"}`
+      : "Deterministic Engine (No Key Needed)";
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2">
-            <Bot className="h-6 w-6 text-indigo-500" />
-            LifeAI Assistant
-          </h1>
+          <h1 className="text-2xl font-bold tracking-tight">LifeAI — Approval-Gated Assistant</h1>
           <p className="text-xs text-muted-foreground">
-            Historical date-range awareness, deterministic calculations, clickable citations &amp; approval-gated actions
+            Grounded multi-module intelligence powered by verified tools, optional Google Gemini BYOK, and strict approval gates
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={activeProvider === "none" ? "secondary" : "success"}>
-            Provider: {activeProvider === "none" ? "Deterministic Fallback (No API Key)" : activeProvider}
+          <Badge variant={configuredProvider === "gemini" ? "success" : "secondary"}>
+            {providerBadgeLabel}
           </Badge>
-          <Badge variant="outline" className="gap-1.5">
-            <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-            Explicit Write Approvals
-          </Badge>
+          {aiConfig && aiConfig.tokenUsage.sessionTotalTokens > 0 && (
+            <Badge variant="outline">
+              {aiConfig.tokenUsage.sessionTotalTokens.toLocaleString()} tokens today
+            </Badge>
+          )}
+          <Button size="sm" variant="outline" asChild>
+            <Link href="/settings#lifeai-configuration">
+              <Settings className="h-3.5 w-3.5" /> Configure BYOK
+            </Link>
+          </Button>
+          <Button size="sm" variant="outline" onClick={startNewConversation}>
+            <MessageSquarePlus className="h-3.5 w-3.5" /> New Chat
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => void loadConversations(activeConvId)}>
+            <RefreshCw className="h-3.5 w-3.5" /> Refresh
+          </Button>
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-1.5">
-        {SAMPLE_PROMPTS.map((p) => (
-          <button
-            key={p}
-            type="button"
-            onClick={() => void sendMessage(p)}
-            className="rounded-full border border-border bg-card px-3 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
-          >
-            {p}
-          </button>
-        ))}
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-4">
-        {/* Conversation History Sidebar */}
-        <Card className="lg:col-span-1">
+      <div className="grid gap-4 lg:grid-cols-12">
+        {/* Conversation History & Quick Prompts */}
+        <Card className="lg:col-span-4">
           <CardHeader className="pb-2">
-            <div className="flex items-center justify-between">
-              <CardTitle className="text-xs">Conversations</CardTitle>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  setActiveConvId(null);
-                  setTurns([]);
-                }}
-              >
-                <MessageSquarePlus className="h-3.5 w-3.5" /> New
-              </Button>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-1.5">
-            {conversations.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                onClick={() => void loadConversation(c.id)}
-                className={`block w-full truncate rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
-                  activeConvId === c.id
-                    ? "bg-indigo-600/10 font-medium text-indigo-600 dark:text-indigo-400"
-                    : "hover:bg-muted text-muted-foreground"
-                }`}
-              >
-                {c.title}
-              </button>
-            ))}
-          </CardContent>
-        </Card>
-
-        {/* Chat Area */}
-        <Card className="lg:col-span-3">
-          <CardHeader className="border-b border-border pb-3">
-            <CardTitle>Assistant Thread</CardTitle>
-            <CardDescription>
-              Ask follow-up questions, inspect calculation steps, or approve proposed actions
+            <CardTitle className="text-base">Conversations</CardTitle>
+            <CardDescription className="text-xs">
+              Select, rename, delete, or start a fresh thread
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-4 pt-4">
-            <div className="max-h-[52vh] space-y-4 overflow-y-auto pr-1">
-              {turns.length === 0 && (
-                <p className="py-10 text-center text-xs text-muted-foreground">
-                  Start a new conversation by typing a question or clicking a suggestion above.
-                </p>
-              )}
-
-              {turns.map((turn, idx) => (
-                <div
-                  key={turn.id}
-                  className={`flex flex-col ${turn.role === "user" ? "items-end" : "items-start"}`}
-                >
+          <CardContent className="space-y-4">
+            <div className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+              {conversations.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No saved conversations yet.</p>
+              ) : (
+                conversations.map((c) => (
                   <div
-                    className={`max-w-2xl rounded-xl px-4 py-3 text-xs leading-relaxed ${
-                      turn.role === "user"
-                        ? "bg-indigo-600 text-white"
-                        : "border border-border bg-muted/40 text-foreground"
+                    key={c.id}
+                    className={`flex items-center justify-between gap-1 rounded-md border px-2.5 py-1.5 text-xs transition-colors ${
+                      c.id === activeConvId
+                        ? "border-primary bg-primary/10 font-medium text-foreground"
+                        : "border-border hover:bg-muted/60"
                     }`}
                   >
-                    {turn.role === "user" ? (
-                      <div className="whitespace-pre-wrap">{turn.content}</div>
+                    {renamingConvId === c.id ? (
+                      <div className="flex flex-1 items-center gap-1">
+                        <Input
+                          value={renameTitle}
+                          onChange={(e) => setRenameTitle(e.target.value)}
+                          className="h-7 text-xs"
+                          aria-label="Conversation title"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleRenameConversation(c.id)}
+                          aria-label="Save title"
+                          className="rounded p-1 text-emerald-500 hover:bg-muted"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRenamingConvId(null)}
+                          aria-label="Cancel rename"
+                          className="rounded p-1 text-muted-foreground hover:bg-muted"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     ) : (
-                      <MarkdownRenderer content={turn.content} />
-                    )}
-
-                    {turn.role === "assistant" && (
-                      <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-border/50 pt-2">
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void loadConversations(c.id)}
+                          className="flex-1 truncate text-left"
+                        >
+                          {c.title}
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
-                            void navigator.clipboard.writeText(turn.content);
-                            toast.success("Copied response");
+                            setRenamingConvId(c.id);
+                            setRenameTitle(c.title);
                           }}
-                          className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                          aria-label="Rename conversation"
+                          className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
                         >
-                          <Copy className="h-3 w-3" /> Copy
+                          <Pencil className="h-3 w-3" />
                         </button>
-                        {idx > 0 && turns[idx - 1]?.role === "user" && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteConversation(c.id)}
+                          aria-label="Delete conversation"
+                          className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-destructive"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="border-t border-border pt-3 space-y-2">
+              <p className="text-xs font-semibold">Suggested Prompts</p>
+              {SAMPLE_PROMPTS.map((sample) => (
+                <button
+                  key={sample}
+                  type="button"
+                  onClick={() => void sendPrompt(sample)}
+                  className="w-full rounded-lg border border-border px-3 py-2 text-left text-xs transition-colors hover:bg-muted"
+                >
+                  {sample}
+                </button>
+              ))}
+            </div>
+
+            <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
+              <p className="font-semibold text-foreground mb-1 flex items-center gap-1.5">
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
+                Zero Unapproved Writes
+              </p>
+              Every proposed transaction, note, task, calendar schedule, habit entry, or record update enters an Approval Inbox card for review first.
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Chat Stream */}
+        <Card className="lg:col-span-8 flex flex-col min-h-[600px]">
+          <CardHeader>
+            <CardTitle>Assistant Thread</CardTitle>
+            <CardDescription>
+              Ask across FinanceOS, AcademicOS, CareerOS, TimeOS, BrainOS, HabitOS &amp; VaultOS.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-1 flex-col justify-between gap-4">
+            <div ref={chatScrollRef} className="space-y-4 overflow-y-auto max-h-[470px] pr-1">
+              {turns.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-border p-8 text-center">
+                  <Bot className="mx-auto mb-2 h-8 w-8 text-primary" />
+                  <p className="text-sm font-medium">Ask LifeAI anything about your workspace</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Example: &ldquo;What ESA marks do I need for S in DBMS?&rdquo; or &ldquo;Log an expense of ₹450 at Cafe Coffee Day&rdquo;
+                  </p>
+                </div>
+              ) : (
+                turns.map((turn) => (
+                  <div
+                    key={turn.id}
+                    className={`rounded-xl border p-4 ${
+                      turn.role === "user"
+                        ? "ml-8 border-primary/30 bg-primary/5"
+                        : "mr-4 border-border bg-card"
+                    }`}
+                  >
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span className="font-semibold text-foreground">
+                        {turn.role === "user" ? "You" : "LifeAI"}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {turn.providerUsed && (
+                          <Badge variant="outline">
+                            {turn.providerUsed === "gemini"
+                              ? `gemini (${turn.modelUsed || aiConfig?.selectedModel || "gemini"})`
+                              : turn.providerUsed}
+                          </Badge>
+                        )}
+                        {turn.tokenUsage && turn.tokenUsage.total_tokens > 0 && (
+                          <Badge variant="secondary">
+                            {turn.tokenUsage.total_tokens} tok
+                          </Badge>
+                        )}
+                        {turn.role === "assistant" && turn.content && !turn.isStreaming && (
                           <button
                             type="button"
-                            onClick={() => void sendMessage(turns[idx - 1].content)}
-                            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                            onClick={() => copyResponse(turn.content)}
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] hover:bg-muted"
+                            aria-label="Copy response"
                           >
-                            <RefreshCw className="h-3 w-3" /> Regenerate
+                            <Copy className="h-3 w-3" /> Copy
                           </button>
                         )}
-                        {(turn.toolsUsed?.length || turn.calculationsExplanation?.length) ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedCalcIds((prev) => ({ ...prev, [turn.id]: !prev[turn.id] }))
-                            }
-                            className="ml-auto inline-flex items-center gap-1 text-[11px] text-indigo-600 dark:text-indigo-400"
-                          >
-                            How this was calculated
-                            {expandedCalcIds[turn.id] ? (
-                              <ChevronUp className="h-3 w-3" />
-                            ) : (
-                              <ChevronDown className="h-3 w-3" />
-                            )}
-                          </button>
-                        ) : null}
+                      </div>
+                    </div>
+
+                    {turn.role === "assistant" ? (
+                      <>
+                        {turn.isStreaming && !turn.content ? (
+                          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            <span>{streamingStatus || "Generating response..."}</span>
+                          </div>
+                        ) : (
+                          <MarkdownRenderer content={turn.content} />
+                        )}
+                      </>
+                    ) : (
+                      <div className="whitespace-pre-wrap text-sm">{turn.content}</div>
+                    )}
+
+                    {turn.calculationsExplanation && turn.calculationsExplanation.length > 0 && (
+                      <div className="mt-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenCalcMap((prev) => ({ ...prev, [turn.id]: !prev[turn.id] }))
+                          }
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                        >
+                          {openCalcMap[turn.id] ? (
+                            <ChevronUp className="h-3 w-3" />
+                          ) : (
+                            <ChevronDown className="h-3 w-3" />
+                          )}
+                          How this was calculated
+                        </button>
+                        {openCalcMap[turn.id] && (
+                          <div className="mt-1.5 rounded-md border border-border bg-muted/40 p-2.5 text-[11px] text-muted-foreground space-y-1">
+                            {turn.calculationsExplanation.map((line, i) => (
+                              <p key={i}>• {line}</p>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
 
-                    {expandedCalcIds[turn.id] && (
-                      <div className="mt-2 space-y-1.5 rounded-lg border border-border bg-card p-2.5 text-[11px]">
-                        {turn.toolsUsed?.map((tu, tIdx) => (
-                          <div key={tIdx} className="flex items-center gap-1.5">
-                            <Wrench className="h-3 w-3 text-indigo-500" />
-                            <span className="font-mono">{tu.tool}</span>
-                            <span className="text-muted-foreground">— {tu.outputSummary}</span>
-                          </div>
-                        ))}
-                        {turn.calculationsExplanation?.map((exp, eIdx) => (
-                          <p key={eIdx} className="text-muted-foreground">
-                            {exp}
-                          </p>
+                    {turn.toolsUsed && turn.toolsUsed.length > 0 && (
+                      <div className="mt-3 flex flex-wrap gap-1.5">
+                        {turn.toolsUsed.map((t, i) => (
+                          <Badge key={i} variant="secondary" className="gap-1">
+                            <Wrench className="h-3 w-3" />
+                            {t.tool} ({t.mode})
+                          </Badge>
                         ))}
                       </div>
                     )}
 
                     {turn.citations && turn.citations.length > 0 && (
                       <div className="mt-2 flex flex-wrap gap-1.5">
-                        {turn.citations.map((c) => (
-                          <Link
-                            key={c.id}
-                            href={
-                              c.sourceType === "document"
-                                ? `/vault?docId=${encodeURIComponent(c.id)}`
-                                : `/brain?noteId=${encodeURIComponent(c.id)}`
-                            }
-                          >
-                            <Badge variant="default" className="text-[10px] cursor-pointer">
-                              Source: {c.title}
-                            </Badge>
-                          </Link>
+                        {turn.citations.map((c, i) => (
+                          <Badge key={i} variant="outline">
+                            Source ({c.sourceType}): {c.title}
+                          </Badge>
                         ))}
                       </div>
                     )}
 
                     {turn.proposals && turn.proposals.length > 0 && (
-                      <div className="mt-3 space-y-2 border-t border-border/60 pt-2">
-                        {turn.proposals.map((prop) => {
-                          const edit = proposalEdits[prop.id] || {};
+                      <div className="mt-3 space-y-2 border-t border-border pt-3">
+                        <p className="text-xs font-semibold">Pending Approval Action(s):</p>
+                        {turn.proposals.map((p) => {
+                          const edit = proposalEdits[p.id];
                           return (
                             <div
-                              key={prop.id}
-                              className="space-y-2 rounded-lg border border-border bg-card p-2.5"
+                              key={p.id}
+                              className="space-y-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3"
                             >
-                              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div>
-                                  <div className="font-semibold text-foreground">{prop.title}</div>
-                                  <div className="text-[11px] text-muted-foreground">{prop.summary}</div>
+                                  <p className="text-xs font-semibold">{p.title}</p>
+                                  <p className="text-[11px] text-muted-foreground">
+                                    {p.action_type} • {p.summary}
+                                  </p>
                                 </div>
-                                {prop.status === "pending" ? (
-                                  <div className="flex gap-1.5">
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() =>
-                                        void handleProposalDecision(turn.id, prop.id, "reject")
-                                      }
-                                    >
-                                      <XCircle className="h-3.5 w-3.5" /> Reject
-                                    </Button>
-                                    <Button
-                                      size="sm"
-                                      onClick={() =>
-                                        void handleProposalDecision(turn.id, prop.id, "approve")
-                                      }
-                                    >
-                                      <CheckCircle2 className="h-3.5 w-3.5" /> Approve
-                                    </Button>
-                                  </div>
-                                ) : (
-                                  <Badge variant={prop.status === "executed" ? "success" : "secondary"}>
-                                    {prop.status}
-                                  </Badge>
-                                )}
+                                <Badge
+                                  variant={
+                                    p.status === "executed"
+                                      ? "success"
+                                      : p.status === "rejected"
+                                        ? "destructive"
+                                        : "warning"
+                                  }
+                                >
+                                  {p.status}
+                                </Badge>
                               </div>
 
-                              {prop.status === "pending" &&
-                                (edit.merchant !== undefined || edit.amountMajor !== undefined) && (
-                                  <div className="grid grid-cols-2 gap-2">
-                                    {edit.merchant !== undefined && (
-                                      <Input
-                                        aria-label="Edit proposed merchant"
-                                        value={edit.merchant}
-                                        onChange={(e) =>
-                                          setProposalEdits((prev) => ({
-                                            ...prev,
-                                            [prop.id]: { ...prev[prop.id], merchant: e.target.value },
-                                          }))
-                                        }
-                                        className="h-7 text-xs"
-                                      />
-                                    )}
-                                    {edit.amountMajor !== undefined && (
-                                      <Input
-                                        aria-label="Edit proposed amount"
-                                        type="number"
-                                        step="0.01"
-                                        value={edit.amountMajor}
-                                        onChange={(e) =>
-                                          setProposalEdits((prev) => ({
-                                            ...prev,
-                                            [prop.id]: { ...prev[prop.id], amountMajor: e.target.value },
-                                          }))
-                                        }
-                                        className="h-7 text-xs"
-                                      />
-                                    )}
-                                  </div>
-                                )}
+                              {p.status === "pending" && edit && (
+                                <div className="grid gap-2 sm:grid-cols-2">
+                                  {edit.merchant !== undefined ? (
+                                    <Input
+                                      aria-label="Proposal merchant"
+                                      value={edit.merchant}
+                                      onChange={(e) =>
+                                        setProposalEdits((prev) => ({
+                                          ...prev,
+                                          [p.id]: { ...edit, merchant: e.target.value },
+                                        }))
+                                      }
+                                    />
+                                  ) : (
+                                    <Input
+                                      aria-label="Proposal title"
+                                      value={edit.title}
+                                      onChange={(e) =>
+                                        setProposalEdits((prev) => ({
+                                          ...prev,
+                                          [p.id]: { ...edit, title: e.target.value },
+                                        }))
+                                      }
+                                    />
+                                  )}
+                                  {edit.amountMajor !== undefined && (
+                                    <Input
+                                      aria-label="Proposal amount"
+                                      value={edit.amountMajor}
+                                      onChange={(e) =>
+                                        setProposalEdits((prev) => ({
+                                          ...prev,
+                                          [p.id]: { ...edit, amountMajor: e.target.value },
+                                        }))
+                                      }
+                                    />
+                                  )}
+                                </div>
+                              )}
+
+                              {p.status === "pending" && (
+                                <div className="flex gap-2">
+                                  <Button
+                                    size="sm"
+                                    onClick={() =>
+                                      void handleProposalDecision(turn.id, p.id, "approve")
+                                    }
+                                  >
+                                    <CheckCircle2 className="h-3.5 w-3.5" /> Approve &amp; Execute
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() =>
+                                      void handleProposalDecision(turn.id, p.id, "reject")
+                                    }
+                                  >
+                                    <XCircle className="h-3.5 w-3.5" /> Reject
+                                  </Button>
+                                </div>
+                              )}
                             </div>
                           );
                         })}
                       </div>
                     )}
                   </div>
-                </div>
-              ))}
+                ))
+              )}
             </div>
+
+            {sending && streamingStatus && (
+              <div className="flex items-center justify-between rounded-md border border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
+                <span>{streamingStatus}</span>
+                <Button size="sm" variant="outline" onClick={stopStreaming} className="h-7 text-xs">
+                  <Square className="h-3 w-3" /> Stop
+                </Button>
+              </div>
+            )}
 
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                void sendMessage(input);
+                void sendPrompt(input);
               }}
-              className="flex gap-2 pt-2"
+              className="flex gap-2"
             >
               <Input
-                aria-label="Ask LifeAI"
+                aria-label="Ask LifeAI a question"
+                placeholder="Ask LifeAI about spending, SGPA, attendance, career match, notes, or propose a record..."
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Ask LifeAI anything (e.g. 'How much did I spend on food in November 2026?')..."
-                disabled={sending}
               />
-              <Button type="submit" aria-label="Send message" disabled={sending || !input.trim()}>
-                {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-              </Button>
+              {sending ? (
+                <Button type="button" variant="destructive" onClick={stopStreaming}>
+                  <Square className="h-4 w-4" />
+                  Stop
+                </Button>
+              ) : (
+                <Button type="submit" disabled={!input.trim()}>
+                  <Send className="h-4 w-4" />
+                  Ask
+                </Button>
+              )}
             </form>
           </CardContent>
         </Card>

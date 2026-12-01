@@ -119,9 +119,8 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
     } catch {
       // ignore
     }
-    if (isDemo) {
-      await fetch("/api/auth/demo", { method: "DELETE" });
-    } else if (isSupabaseConfigured()) {
+    await fetch("/api/auth/demo", { method: "DELETE" }).catch(() => undefined);
+    if (!isDemo && isSupabaseConfigured()) {
       const sb = createSupabaseBrowserClient();
       await sb.auth.signOut();
     }

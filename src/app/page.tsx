@@ -14,7 +14,6 @@ import {
   Wallet,
 } from "lucide-react";
 import { InteractiveLandingPreview } from "@/components/landing/interactive-preview";
-import { LaunchDemoButton } from "@/components/landing/launch-demo-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -142,7 +141,12 @@ export default async function LandingPage() {
             LifeOS connects your daily life and lets you review every suggestion before it saves.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            <LaunchDemoButton label="Launch Interactive Demo" />
+            <Button size="lg" asChild>
+              <Link href="/demo">
+                <Sparkles className="h-4 w-4" />
+                Launch Interactive Demo
+              </Link>
+            </Button>
             <Button size="lg" variant="outline" asChild>
               <Link href="/login?mode=signup">
                 Create Free Account <ArrowRight className="h-4 w-4" />

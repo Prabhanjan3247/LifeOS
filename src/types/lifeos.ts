@@ -420,6 +420,42 @@ export interface ApprovalRequest {
   created_at: string;
 }
 
+export interface AiTokenUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
+export interface AiModelOption {
+  id: string;
+  label: string;
+  description: string;
+  tier: "efficient" | "reasoning" | "advanced" | "discovered";
+  available?: boolean;
+  deprecated?: boolean;
+}
+
+export interface UserAiConfigSummary {
+  provider: AIProvider;
+  selectedModel: string;
+  keyConfigured: boolean;
+  keySource: "saved" | "session" | "env_dev" | "none";
+  keyLast4: string | null;
+  maskedKey: string | null;
+  isVerified: boolean;
+  lastTestedAt: string | null;
+  allowExternalAi: boolean;
+  shareSensitiveContext: boolean;
+  encryptionConfigured: boolean;
+  sharedDevKeyAvailable: boolean;
+  tokenUsage: {
+    sessionTotalTokens: number;
+    lifetimeTotalTokens: number;
+    requestsCount: number;
+  };
+  models: AiModelOption[];
+}
+
 export interface AiConversation {
   id: string;
   user_id: string;
@@ -437,6 +473,9 @@ export interface AiMessage {
   content: string;
   tool_calls?: Array<Record<string, unknown>> | null;
   citations?: Array<Record<string, unknown>> | null;
+  provider_used?: string | null;
+  model_used?: string | null;
+  token_usage?: AiTokenUsage | null;
   created_at: string;
 }
 

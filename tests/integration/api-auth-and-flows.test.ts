@@ -214,6 +214,111 @@ describe("API authorization, validation & cross-module integration", () => {
     );
     const compareJson = await compareRes.json();
     expect(compareJson.data.reply).toContain("2026-11 vs 2026-10");
+
+    // Rename & delete conversation API flow
+    const { PATCH: patchAi, DELETE: deleteAi } = await import("@/app/api/ai/route");
+    const renameRes = await patchAi(
+      new Request("http://localhost/api/ai", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversationId: json.data.conversationId, title: "Food Audit Thread" }),
+      })
+    );
+    expect(renameRes.status).toBe(200);
+    const renameJson = await renameRes.json();
+    expect(renameJson.data.conversation.title).toBe("Food Audit Thread");
+
+    const delRes = await deleteAi(
+      new Request(`http://localhost/api/ai?conversationId=${json.data.conversationId}`, {
+        method: "DELETE",
+      })
+    );
+    expect(delRes.status).toBe(200);
+  });
+
+  it("supports /api/ai/config BYOK session cookie mode & new approval action types (notes & habit logs)", async () => {
+    mockCookies.set(DEMO_COOKIE_NAME, "1");
+    const { setGeminiClientFactoryForTests } = await import("@/lib/ai/provider");
+    const { GET: getConfig, PUT: putConfig, DELETE: deleteConfig } = await import("@/app/api/ai/config/route");
+    const { POST: postApprovals } = await import("@/app/api/approvals/route");
+    const { getDemoStore } = await import("@/lib/data/demo-store");
+
+    setGeminiClientFactoryForTests(() => ({
+      models: {
+        list: async () => ({
+          page: [{ name: "models/gemini-3.5-flash-lite", supportedActions: ["generateContent"] }],
+        }),
+        generateContent: async () => ({
+          text: "OK",
+          usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 1, totalTokenCount: 3 },
+        }),
+        generateContentStream: async () => (async function* () {})(),
+      },
+    }));
+
+    try {
+      // Save BYOK session config in demo mode (must never leak raw key back)
+      const putRes = await putConfig(
+        new Request("http://localhost/api/ai/config", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            provider: "gemini",
+            selectedModel: "gemini-3.5-flash-lite",
+            apiKey: "AIzaSyDemoSessionKey9876",
+            persistence: "session",
+            allowExternalAi: true,
+          }),
+        })
+      );
+      expect(putRes.status).toBe(200);
+      const putJson = await putRes.json();
+      expect(putJson.data.config.keyConfigured).toBe(true);
+      expect(putJson.data.config.maskedKey).toBe("••••9876");
+      expect(putJson.data.config.isVerified).toBe(true);
+      expect(JSON.stringify(putJson)).not.toContain("AIzaSyDemoSessionKey9876");
+
+      const getRes = await getConfig(new Request("http://localhost/api/ai/config"));
+      const getJson = await getRes.json();
+      expect(getJson.data.config.maskedKey).toBe("••••9876");
+
+      const delCfg = await deleteConfig();
+      expect(delCfg.status).toBe(200);
+    } finally {
+      setGeminiClientFactoryForTests(null);
+    }
+
+    // Approve a staged BrainOS create_note proposal
+    const store = getDemoStore();
+    const noteApprovalId = crypto.randomUUID();
+    store.approvalRequests.unshift({
+      id: noteApprovalId,
+      user_id: store.profile.id,
+      source: "life_ai",
+      action_type: "create_note",
+      title: "Save note: Approval Verified Note",
+      summary: "Pending approval",
+      payload: {
+        title: "Approval Verified Note",
+        content_md: "# Verified Note\nCreated after approval.",
+        folder: "Academics",
+        tags: ["test"],
+      },
+      proposed_links: [],
+      status: "pending",
+      idempotency_key: `test-note-${Date.now()}`,
+      created_at: new Date().toISOString(),
+    });
+
+    const approveRes = await postApprovals(
+      new Request("http://localhost/api/approvals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: noteApprovalId, decision: "approve" }),
+      })
+    );
+    expect(approveRes.status).toBe(200);
+    expect(store.notes.some((n) => n.title === "Approval Verified Note")).toBe(true);
   });
 
   it("returns categorized Overdue/Due Today/Upcoming tasks, course names, and consistent flight time in Dashboard", async () => {

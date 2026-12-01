@@ -75,8 +75,17 @@ export interface DocumentCitation {
   score: number;
 }
 
+export type LifeAiActionType =
+  | "create_transaction"
+  | "create_task"
+  | "create_calendar_event"
+  | "create_note"
+  | "create_study_schedule"
+  | "create_habit_log"
+  | "update_record";
+
 export interface ProposedWriteAction {
-  action_type: "create_transaction" | "create_task" | "create_calendar_event";
+  action_type: LifeAiActionType;
   title: string;
   summary: string;
   payload: Record<string, unknown>;
@@ -85,10 +94,13 @@ export interface ProposedWriteAction {
 
 export const READ_ONLY_TOOL_NAMES = [
   "get_expense_summary",
+  "compare_monthly_expenses",
   "get_budget_status",
+  "get_savings_and_cashflow",
   "get_upcoming_events",
   "get_pending_tasks",
   "calculate_sgpa",
+  "calculate_required_esa",
   "calculate_attendance",
   "search_documents",
   "get_habit_statistics",
@@ -99,6 +111,10 @@ export const WRITE_PROPOSAL_TOOL_NAMES = [
   "propose_transaction",
   "propose_task",
   "propose_calendar_event",
+  "propose_note",
+  "propose_study_schedule",
+  "propose_habit_log",
+  "propose_record_update",
 ] as const;
 
 export const ProposeTransactionSchema = z.object({
@@ -123,6 +139,49 @@ export const ProposeCalendarEventSchema = z.object({
   end_at: z.string(),
   category: z.enum(["general", "exam", "deadline", "interview", "travel", "study", "personal"]).default("general"),
   location: z.string().default(""),
+});
+
+export const ProposeNoteSchema = z.object({
+  title: z.string().min(1).max(200),
+  content_md: z.string().min(1).max(12000),
+  folder: z.string().max(60).default("General"),
+  tags: z.array(z.string()).default(["lifeai"]),
+});
+
+export const ProposeStudyScheduleSchema = z.object({
+  title: z.string().min(1).max(200),
+  course_code: z.string().max(30).default(""),
+  sessions: z
+    .array(
+      z.object({
+        title: z.string().min(1).max(160),
+        start_at: z.string(),
+        end_at: z.string(),
+        location: z.string().default("Study Desk"),
+      })
+    )
+    .min(1)
+    .max(10),
+});
+
+export const ProposeHabitLogSchema = z.object({
+  habit_id: z.string().optional(),
+  habit_name: z.string().min(1).max(120),
+  log_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  completed: z.boolean().default(true),
+  notes: z.string().max(400).default(""),
+});
+
+export const ProposeRecordUpdateSchema = z.object({
+  entity_type: z.enum(["task", "note", "calendar_event"]),
+  entity_id: z.string().min(1),
+  updates: z.object({
+    title: z.string().min(1).max(200).optional(),
+    status: z.enum(["todo", "in_progress", "done", "cancelled"]).optional(),
+    priority: z.enum(["low", "medium", "high", "urgent"]).optional(),
+    content_md: z.string().max(12000).optional(),
+    tags: z.array(z.string()).optional(),
+  }),
 });
 
 const MONTH_NAMES: Record<string, number> = {
@@ -453,7 +512,7 @@ export function runDeterministicLifeAiQuery(
           (summary.scheduledIncomeMinor > 0
             ? ` (+ ${formatCurrencyMinor(summary.scheduledIncomeMinor, currency, locale)} scheduled)`
             : "") +
-          `, Net Expenses **${formatCurrencyMinor(summary.netExpenseMinor, currency, locale)}**, Savings Rate **${summary.savingsRatePct}%**` +
+          `, Net Expenses **${formatCurrencyMinor(summary.netExpenseMinor, currency, locale)}**, Savings Rate **${summary.savingsRatePct !== null ? `${summary.savingsRatePct}%` : "N/A"}**` +
           (summary.remainingBudgetMinor !== null
             ? `, Remaining Budget **${formatCurrencyMinor(summary.remainingBudgetMinor, currency, locale)}**.`
             : ".")

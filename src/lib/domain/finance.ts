@@ -16,7 +16,7 @@ export interface MonthlyFinanceSummary {
   refundMinor: number;
   netExpenseMinor: number;
   netSavingsMinor: number;
-  savingsRatePct: number;
+  savingsRatePct: number | null;
   overallBudgetLimitMinor: number | null;
   remainingBudgetMinor: number | null;
   budgetUtilizationPct: number | null;
@@ -107,7 +107,7 @@ export function computeMonthlySummary(
   const prevMonthNetExpenseMinor = Math.max(0, prevExpenseMinor - prevRefundMinor);
   const netSavingsMinor = incomeMinor - netExpenseMinor;
   const savingsRatePct =
-    incomeMinor > 0 ? Math.round(((incomeMinor - netExpenseMinor) * 1000) / incomeMinor) / 10 : 0;
+    incomeMinor > 0 ? Math.round(((incomeMinor - netExpenseMinor) * 1000) / incomeMinor) / 10 : null;
 
   const overallBudget = budgets.find((b) => b.month_key === monthKey && b.category_id === null);
   const categoryBudgetSum = budgets

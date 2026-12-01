@@ -93,10 +93,18 @@ test.describe("LifeOS complete end-to-end audit verification", () => {
     await aiInput.press("Enter");
     await expect(page.getByText(/Food & Dining \(2026-10\)/i)).toBeVisible();
 
+    // Settings LifeAI BYOK UI check (provider selector, Get API Key link, model dropdown)
+    await nav.getByRole("link", { name: "Settings" }).click();
+    await expect(page).toHaveURL(/\/settings/);
+    await expect(page.getByText(/LifeAI Configuration \(BYOK\)/i)).toBeVisible();
+    await page.getByLabel("AI Provider").selectOption("gemini");
+    await expect(page.getByRole("link", { name: /Get API Key/i })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Test Connection/i })).toBeVisible();
+
     // Responsive overflow checks across 375px, 390px, 768px, 1024px, and 1280px
     for (const width of [375, 390, 768, 1024, 1280]) {
       await page.setViewportSize({ width, height: 844 });
-      for (const route of ["/dashboard", "/finance", "/time", "/academics"]) {
+      for (const route of ["/dashboard", "/finance", "/time", "/academics", "/ai", "/settings"]) {
         await page.goto(route);
         const overflow = await page.evaluate(
           () => document.documentElement.scrollWidth > window.innerWidth + 2

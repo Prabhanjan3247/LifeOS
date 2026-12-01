@@ -136,6 +136,8 @@ export async function DELETE() {
     const { error } = await admin.auth.admin.deleteUser(ctx.userId);
     if (error) throw error;
     await ctx.supabase.auth.signOut({ scope: "global" }).catch(() => undefined);
+    const { clearSessionCookieSecret } = await import("@/lib/ai/config");
+    await clearSessionCookieSecret();
 
     return ok({ deleted: true });
   } catch (err) {

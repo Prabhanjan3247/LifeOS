@@ -75,7 +75,7 @@ interface FinanceApiData {
     netExpenseMinor: number;
     scheduledExpenseMinor: number;
     netSavingsMinor: number;
-    savingsRatePct: number;
+    savingsRatePct: number | null;
     overallBudgetLimitMinor: number | null;
     remainingBudgetMinor: number | null;
     budgetUtilizationPct: number | null;
@@ -653,7 +653,7 @@ function FinanceContent() {
             <p className="text-xs text-muted-foreground mt-1">
               {data.summary.scheduledIncomeMinor > 0
                 ? `+ ${formatCurrencyMinor(data.summary.scheduledIncomeMinor, currency, locale)} scheduled later`
-                : `Savings rate: ${data.summary.savingsRatePct}%`}
+                : `Savings rate: ${data.summary.savingsRatePct !== null ? `${data.summary.savingsRatePct}%` : "N/A"}`}
             </p>
           </CardContent>
         </Card>

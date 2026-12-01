@@ -67,12 +67,17 @@ export default function TermsPage() {
 
         <Card>
           <CardHeader>
-            <CardTitle>3. Approval-Gated AI Proposals</CardTitle>
+            <CardTitle>3. Approval-Gated AI Proposals &amp; BYOK Keys</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 text-sm leading-relaxed text-muted-foreground">
             <p>
-              Smart Capture and LifeAI write proposals are assistive drafts. You are responsible for reviewing amounts, dates,
-              and titles before clicking <strong>Approve</strong>.
+              Smart Capture and LifeAI write proposals (transactions, tasks, notes, study schedules, habit logs, and
+              record updates) are assistive drafts staged in your Approval Inbox. You remain solely responsible for reviewing
+              and approving every action before execution.
+            </p>
+            <p>
+              If you configure your own Google Gemini API key (BYOK), model API usage and quota remain governed by your
+              Google AI Studio account terms. You can rotate or remove your key at any time in Settings.
             </p>
           </CardContent>
         </Card>
