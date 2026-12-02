@@ -73,7 +73,7 @@ export async function GET(req: Request) {
 
     if (signDocId) {
       if (ctx.isDemo || !ctx.supabase) {
-        const doc = getDemoStore().documents.find((d) => d.id === signDocId);
+        const doc = getDemoStore(ctx).documents.find((d) => d.id === signDocId);
         if (!doc) throw new ApiError(404, "NOT_FOUND", "Document not found.");
         return ok({
           signedUrl: null,
@@ -209,7 +209,7 @@ export async function POST(req: Request) {
     };
 
     if (ctx.isDemo || !ctx.supabase) {
-      getDemoStore().documents.unshift(doc);
+      getDemoStore(ctx).documents.unshift(doc);
     } else {
       if (fileBuffer) {
         const { error: uploadErr } = await ctx.supabase.storage
@@ -264,7 +264,7 @@ export async function PATCH(req: Request) {
     const body = PatchDocSchema.parse(await req.json());
 
     if (ctx.isDemo || !ctx.supabase) {
-      const doc = getDemoStore().documents.find((d) => d.id === body.id);
+      const doc = getDemoStore(ctx).documents.find((d) => d.id === body.id);
       if (!doc) throw new ApiError(404, "NOT_FOUND", "Document not found.");
       if (body.title !== undefined) doc.title = sanitizeFilename(body.title);
       if (body.category !== undefined) doc.category = body.category;
@@ -314,7 +314,7 @@ export async function DELETE(req: Request) {
     if (!id) throw new ApiError(400, "MISSING_ID", "Document id is required.");
 
     if (ctx.isDemo || !ctx.supabase) {
-      const store = getDemoStore();
+      const store = getDemoStore(ctx);
       store.documents = store.documents.filter((d) => d.id !== id);
       return ok({ deleted: true });
     }

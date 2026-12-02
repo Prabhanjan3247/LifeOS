@@ -216,7 +216,7 @@ export async function POST(req: Request) {
         created_at: new Date().toISOString(),
       };
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().jobApplications.unshift(job);
+        getDemoStore(ctx).jobApplications.unshift(job);
       } else {
         const { error } = await ctx.supabase.from("job_applications").insert(job);
         if (error) throw error;
@@ -226,7 +226,7 @@ export async function POST(req: Request) {
 
     if (body.kind === "update_stage" || body.kind === "update_job") {
       if (ctx.isDemo || !ctx.supabase) {
-        const job = getDemoStore().jobApplications.find((j) => j.id === body.id);
+        const job = getDemoStore(ctx).jobApplications.find((j) => j.id === body.id);
         if (!job) throw new ApiError(404, "NOT_FOUND", "Job application not found.");
         if (body.stage) job.stage = body.stage;
         if (body.kind === "update_job") {
@@ -275,7 +275,7 @@ export async function POST(req: Request) {
         years_experience: body.years_experience,
       };
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().skills.push(skill);
+        getDemoStore(ctx).skills.push(skill);
       } else {
         const { error } = await ctx.supabase.from("skills").insert(skill);
         if (error) throw error;
@@ -285,7 +285,7 @@ export async function POST(req: Request) {
 
     if (body.kind === "update_skill") {
       if (ctx.isDemo || !ctx.supabase) {
-        const store = getDemoStore();
+        const store = getDemoStore(ctx);
         if (body.delete) {
           store.skills = store.skills.filter((s) => s.id !== body.id);
           return ok({ deleted: true });
@@ -328,7 +328,7 @@ export async function POST(req: Request) {
       status: body.status,
     };
     if (ctx.isDemo || !ctx.supabase) {
-      getDemoStore().portfolioProjects.push(project);
+      getDemoStore(ctx).portfolioProjects.push(project);
     } else {
       const { error } = await ctx.supabase.from("portfolio_projects").insert(project);
       if (error) throw error;

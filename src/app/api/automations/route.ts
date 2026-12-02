@@ -88,7 +88,7 @@ export async function POST(req: Request) {
         created_at: new Date().toISOString(),
       };
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().automationRules.unshift(rule);
+        getDemoStore(ctx).automationRules.unshift(rule);
       } else {
         const { error } = await ctx.supabase.from("user_automation_rules").insert(rule);
         if (error) throw error;
@@ -98,7 +98,7 @@ export async function POST(req: Request) {
 
     if (body.kind === "toggle") {
       if (ctx.isDemo || !ctx.supabase) {
-        const found = getDemoStore().automationRules.find((r) => r.id === body.id);
+        const found = getDemoStore(ctx).automationRules.find((r) => r.id === body.id);
         if (!found) throw new ApiError(404, "NOT_FOUND", "Rule not found.");
         found.is_enabled = body.is_enabled;
         return ok({ rule: found });
@@ -116,7 +116,7 @@ export async function POST(req: Request) {
 
     if (body.kind === "delete") {
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().automationRules = getDemoStore().automationRules.filter((r) => r.id !== body.id);
+        getDemoStore(ctx).automationRules = getDemoStore(ctx).automationRules.filter((r) => r.id !== body.id);
       } else {
         await ctx.supabase
           .from("user_automation_rules")
@@ -142,7 +142,7 @@ export async function POST(req: Request) {
     });
 
     if (ctx.isDemo || !ctx.supabase) {
-      const store = getDemoStore();
+      const store = getDemoStore(ctx);
       store.notifications.unshift(...result.notifications);
       store.approvalRequests.unshift(...result.proposals);
       store.automationRuns.unshift(...result.runs);

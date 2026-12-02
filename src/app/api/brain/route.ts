@@ -94,7 +94,7 @@ export async function POST(req: Request) {
         updated_at: new Date().toISOString(),
       };
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().notes.unshift(note);
+        getDemoStore(ctx).notes.unshift(note);
       } else {
         const { error } = await ctx.supabase.from("notes").insert(note);
         if (error) throw error;
@@ -117,7 +117,7 @@ export async function POST(req: Request) {
 
     if (body.kind === "update_note") {
       if (ctx.isDemo || !ctx.supabase) {
-        const note = getDemoStore().notes.find((n) => n.id === body.id);
+        const note = getDemoStore(ctx).notes.find((n) => n.id === body.id);
         if (!note) throw new ApiError(404, "NOT_FOUND", "Note not found.");
         if (body.title !== undefined) note.title = body.title;
         if (body.content_md !== undefined) note.content_md = body.content_md;
@@ -148,7 +148,7 @@ export async function POST(req: Request) {
 
     if (body.kind === "delete_note") {
       if (ctx.isDemo || !ctx.supabase) {
-        const store = getDemoStore();
+        const store = getDemoStore(ctx);
         store.notes = store.notes.filter((n) => n.id !== body.id);
       } else {
         await ctx.supabase.from("notes").delete().eq("id", body.id).eq("user_id", ctx.userId);
@@ -168,7 +168,7 @@ export async function POST(req: Request) {
         created_at: new Date().toISOString(),
       };
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().bookmarks.unshift(bm);
+        getDemoStore(ctx).bookmarks.unshift(bm);
       } else {
         const { error } = await ctx.supabase.from("bookmarks").insert(bm);
         if (error) throw error;
@@ -178,7 +178,7 @@ export async function POST(req: Request) {
 
     if (body.kind === "delete_bookmark") {
       if (ctx.isDemo || !ctx.supabase) {
-        const store = getDemoStore();
+        const store = getDemoStore(ctx);
         store.bookmarks = store.bookmarks.filter((b) => b.id !== body.id);
       } else {
         await ctx.supabase.from("bookmarks").delete().eq("id", body.id).eq("user_id", ctx.userId);

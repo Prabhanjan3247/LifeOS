@@ -29,7 +29,7 @@ const PREVIEW_TABS = [
 type PreviewTabId = (typeof PREVIEW_TABS)[number]["id"];
 
 export function InteractiveLandingPreview() {
-  const [activeTab, setActiveTab] = React.useState<PreviewTabId>("academics");
+  const [activeTab, setActiveTab] = React.useState<PreviewTabId>("finance");
 
   return (
     <section
@@ -122,7 +122,7 @@ export function InteractiveLandingPreview() {
                 <strong>Actual Cumulative CGPA (8.85)</strong> or academic completion percentage.
               </p>
               <div className="rounded border border-border bg-card p-2.5 text-xs space-y-1">
-                <div className="font-medium">Examination Timetable (with Course Names)</div>
+                <div className="font-medium">Examination Timetable</div>
                 <div className="text-[11px] text-muted-foreground">
                   UE23CS301 Operating Systems — ISA 2 •{" "}
                   {new Intl.DateTimeFormat("en-IN", {
@@ -305,7 +305,7 @@ export function InteractiveLandingPreview() {
             <Badge variant="warning" className="text-[10px]">Staged Only</Badge>
           </div>
           <p className="text-[11px] text-muted-foreground">
-            One uploaded ticket creates three linked actions and an optional archived document:
+            One uploaded ticket proposes three linked actions and an optional archived document:
           </p>
           <div className="space-y-1.5 text-[11px]">
             <div className="rounded border border-border bg-card px-2.5 py-1.5">

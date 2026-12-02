@@ -5,6 +5,8 @@ import { getDemoStore } from "@/lib/data/demo-store";
 import { loadFullSnapshot, recordAuditLog } from "@/lib/data/repository";
 import type { ApprovalRequest } from "@/types/lifeos";
 
+export const dynamic = "force-dynamic";
+
 function toIcsUtcTimestamp(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "20260101T000000Z";
@@ -39,7 +41,7 @@ export async function GET() {
       "CALSCALE:GREGORIAN",
     ];
 
-    for (const ev of snap.calendarEvents) {
+    for (const ev of snap.calendarEvents.filter((e) => !e.is_cancelled)) {
       lines.push(
         "BEGIN:VEVENT",
         `UID:lifeos-ev-${ev.id}@lifeosly.vercel.app`,
@@ -139,7 +141,7 @@ export async function POST(req: Request) {
     };
 
     if (ctx.isDemo || !ctx.supabase) {
-      getDemoStore().approvalRequests.unshift(approval);
+      getDemoStore(ctx).approvalRequests.unshift(approval);
     } else {
       await ctx.supabase.from("approval_requests").insert(approval);
     }

@@ -124,8 +124,15 @@ export function parseExamTimetableDocument(rawText: string): {
     const timeMatch = line.match(
       /(\d{1,2}:\d{2}\s*(?:AM|PM)?)\s*[-–—to]+\s*(\d{1,2}:\d{2}\s*(?:AM|PM)?)/i
     );
-    const venueMatch = line.match(/\b(?:Room|Hall|Venue|Block|Seat)\s*[:\-]\s*([A-Za-z0-9\- ]{2,25})/i);
-    const typeMatch = line.match(/\b(ESA|ISA\s*1|ISA\s*2|Mid\s*Term|End\s*Sem|Lab\s*Exam|Makeup)\b/i);
+    const venueMatch = line.match(/\b(?:Room|Hall|Venue|Block)\s*[:\-]\s*([A-Za-z0-9\- ]{2,25})/i);
+    const seatMatch = line.match(/\b(?:Seat(?:\s*No\.?)?|Bench|Desk)\s*[:\-#]?\s*([A-Z0-9\-]{1,12})/i);
+    const venueLabel = [
+      venueMatch ? venueMatch[1].trim() : "",
+      seatMatch ? `Seat ${seatMatch[1].trim()}` : "",
+    ]
+      .filter(Boolean)
+      .join(" • ");
+    const typeMatch = line.match(/\b(ESA|ISA\s*1|ISA\s*2|Mid\s*Term|End\s*Sem|Lab\s*Exam|Makeup|Seating)\b/i);
 
     const examType = typeMatch ? typeMatch[1].toUpperCase() : "ESA";
     const startTime = timeMatch ? to24HourTime(timeMatch[1]) : "09:30";
@@ -157,7 +164,7 @@ export function parseExamTimetableDocument(rawText: string): {
       dateFormatCandidates: dateRes.candidates,
       startTime,
       endTime,
-      venue: venueMatch ? venueMatch[1].trim() : "",
+      venue: venueLabel,
       examType,
       diffStatus: dateRes.ambiguous ? "needs_date_clarification" : "new",
       confidence: dateRes.isoDate ? 0.9 : 0.65,

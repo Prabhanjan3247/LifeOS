@@ -121,7 +121,7 @@ export async function POST(req: Request) {
     });
 
     if (ctx.isDemo || !ctx.supabase) {
-      getDemoStore().approvalRequests.unshift(...createdApprovals);
+      getDemoStore(ctx).approvalRequests.unshift(...createdApprovals);
     } else if (createdApprovals.length > 0) {
       const { error } = await ctx.supabase.from("approval_requests").insert(createdApprovals);
       if (error) throw error;

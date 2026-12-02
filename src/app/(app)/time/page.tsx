@@ -59,6 +59,9 @@ function TimeContent() {
   const [plannerBusy, setPlannerBusy] = React.useState(false);
   const [calendarScope, setCalendarScope] = React.useState<"daily" | "weekly" | "monthly">("monthly");
   const [calendarOverlay, setCalendarOverlay] = React.useState<"all" | "academic" | "personal">("all");
+  const [categoryFilter, setCategoryFilter] = React.useState<string>("all");
+  const [upcomingOnly, setUpcomingOnly] = React.useState(false);
+  const [eventScope, setEventScope] = React.useState<"single" | "future" | "series">("single");
   const [anchorDate, setAnchorDate] = React.useState(() => new Date());
   const [draggedTaskId, setDraggedTaskId] = React.useState<string | null>(null);
 
@@ -102,7 +105,7 @@ function TimeContent() {
   const loadTime = React.useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/time");
+      const res = await fetch("/api/time", { cache: "no-store" });
       const json = await res.json();
       if (json.ok) {
         if (json.data.userId) {
@@ -122,7 +125,22 @@ function TimeContent() {
 
   React.useEffect(() => {
     void loadTime();
+    const onUpdated = () => void loadTime();
+    window.addEventListener("lifeos:data-updated", onUpdated);
+    return () => window.removeEventListener("lifeos:data-updated", onUpdated);
   }, [loadTime]);
+
+  React.useEffect(() => {
+    const action = searchParams.get("action");
+    if (action === "add_task") {
+      openNewTaskModal();
+    } else if (action === "add_event") {
+      setEditingEvent(null);
+      setEvTitle("");
+      setEvLocation("");
+      setEventModal(true);
+    }
+  }, [searchParams]);
 
   // Restore timer state scoped per user / demo session
   React.useEffect(() => {
@@ -401,6 +419,7 @@ function TimeContent() {
           ? {
               kind: "update_event",
               id: editingEvent.id,
+              scope: eventScope,
               title: evTitle,
               start_at: startIso,
               end_at: endIso,
@@ -460,11 +479,13 @@ function TimeContent() {
   const totalFocusMinutes = focusSessions.reduce((acc, s) => acc + s.duration_minutes, 0);
   const nowMs = Date.now();
 
-  // Chronological sorting + conflict detection + academic timetable overlay filter
+  // Chronological sorting + conflict detection + overlay + category + upcoming-only filters
   const sortedEvents = [...events]
     .filter((ev) => {
-      if (calendarOverlay === "academic") return ev.source === "smart_import";
-      if (calendarOverlay === "personal") return ev.source !== "smart_import";
+      if (calendarOverlay === "academic" && ev.source !== "smart_import") return false;
+      if (calendarOverlay === "personal" && ev.source === "smart_import") return false;
+      if (categoryFilter !== "all" && ev.category !== categoryFilter) return false;
+      if (upcomingOnly && new Date(ev.end_at).getTime() < nowMs) return false;
       return true;
     })
     .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
@@ -770,6 +791,28 @@ function TimeContent() {
                   <option value="academic">Academic Classes Only</option>
                   <option value="personal">Personal Events Only</option>
                 </Select>
+                <Select
+                  aria-label="Calendar Category Filter"
+                  value={categoryFilter}
+                  onChange={(e) => setCategoryFilter(e.target.value)}
+                  className="h-8 w-32 text-xs"
+                >
+                  <option value="all">All Categories</option>
+                  <option value="study">Study / Class</option>
+                  <option value="exam">Exam</option>
+                  <option value="deadline">Deadline</option>
+                  <option value="interview">Interview</option>
+                  <option value="travel">Travel</option>
+                  <option value="general">General</option>
+                </Select>
+                <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={upcomingOnly}
+                    onChange={(e) => setUpcomingOnly(e.target.checked)}
+                  />
+                  <span>Upcoming only</span>
+                </label>
               </div>
             </CardHeader>
 
@@ -1260,6 +1303,20 @@ function TimeContent() {
             <DialogTitle>{editingEvent ? "Edit Event" : "Schedule Calendar Event"}</DialogTitle>
           </DialogHeader>
           <form onSubmit={handleSaveEvent} className="space-y-3">
+            {editingEvent?.timetable_slot_key && (
+              <div>
+                <label htmlFor="ev-scope" className="text-xs font-medium">Series Update Scope</label>
+                <Select
+                  id="ev-scope"
+                  value={eventScope}
+                  onChange={(e) => setEventScope(e.target.value as "single" | "future" | "series")}
+                >
+                  <option value="single">This occurrence only</option>
+                  <option value="future">This &amp; future occurrences</option>
+                  <option value="series">Entire recurring series</option>
+                </Select>
+              </div>
+            )}
             <div>
               <label htmlFor="ev-title" className="text-xs font-medium">Event Title</label>
               <Input
@@ -1333,6 +1390,7 @@ function TimeContent() {
                       body: JSON.stringify({
                         kind: "update_event",
                         id: editingEvent.id,
+                        scope: eventScope,
                         is_cancelled: !editingEvent.is_cancelled,
                       }),
                     });

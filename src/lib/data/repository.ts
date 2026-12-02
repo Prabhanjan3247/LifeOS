@@ -43,7 +43,7 @@ import type {
 
 export async function getProfile(ctx: AuthContext): Promise<UserProfile> {
   if (ctx.isDemo || !ctx.supabase) {
-    return getDemoStore().profile;
+    return getDemoStore(ctx).profile;
   }
   const { data } = await ctx.supabase
     .from("profiles")
@@ -110,7 +110,7 @@ export async function recordAuditLog(
   };
 
   if (ctx.isDemo || !ctx.supabase) {
-    getDemoStore().auditLogs.unshift(payload);
+    getDemoStore(ctx).auditLogs.unshift(payload);
     return;
   }
 
@@ -131,7 +131,7 @@ export async function listTable<T>(
   orderBy?: { column: string; ascending?: boolean }
 ): Promise<T[]> {
   if (ctx.isDemo || !ctx.supabase) {
-    return demoSelector(getDemoStore());
+    return demoSelector(getDemoStore(ctx));
   }
   let query = ctx.supabase.from(table).select("*").eq("user_id", ctx.userId);
   if (orderBy) {
@@ -144,7 +144,7 @@ export async function listTable<T>(
 
 export async function loadFullSnapshot(ctx: AuthContext): Promise<UserDataSnapshot> {
   if (ctx.isDemo || !ctx.supabase) {
-    const s = getDemoStore();
+    const s = getDemoStore(ctx);
     return {
       profile: s.profile,
       transactions: s.transactions,

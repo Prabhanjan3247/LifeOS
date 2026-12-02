@@ -71,7 +71,7 @@ export async function POST(req: Request) {
 
     if (created.length > 0) {
       if (ctx.isDemo || !ctx.supabase) {
-        const store = getDemoStore();
+        const store = getDemoStore(ctx);
         store.transactions.unshift(...created);
         const acc = store.accounts.find((a) => a.id === body.account_id);
         if (acc) {

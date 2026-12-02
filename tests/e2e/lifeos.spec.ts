@@ -5,7 +5,7 @@ test.describe("LifeOS 2.0 Horizon end-to-end verification", () => {
     page,
     request,
   }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(150_000);
     const runtimeErrors: string[] = [];
     page.on("pageerror", (err) => runtimeErrors.push(`pageerror: ${err.message}`));
     page.on("console", (msg) => {
@@ -29,13 +29,16 @@ test.describe("LifeOS 2.0 Horizon end-to-end verification", () => {
     // Landing page & redesigned hero CTA
     await page.goto("/");
     await expect(page.getByRole("heading", { name: /Your entire life\. Connected\./i })).toBeVisible();
-    await expect(page.getByText(/AcademicOS Snapshot/i)).toBeVisible();
+    await expect(page.getByText(/FinanceOS Ledger & Spend Trend/i)).toBeVisible();
+    await expect(page.getByText(/Porcelain/i).first()).toBeVisible();
     await expect(page.getByText(/Academic Smart Import/i).first()).toBeVisible();
     await expect(page.getByText(/12 Light & Dark Themes/i)).toBeVisible();
     await expect(page.getByText(/\(\(ESA \+ Lab\)\/120\)/i)).toBeVisible();
+    await expect(page.getByText(/proposes three linked actions/i)).toBeVisible();
 
-    await page.getByRole("tab", { name: "FinanceOS" }).click();
-    await expect(page.getByText(/FinanceOS Ledger & Spend Trend/i)).toBeVisible();
+    await page.getByRole("tab", { name: "AcademicOS" }).click();
+    await expect(page.getByText(/AcademicOS Snapshot/i)).toBeVisible();
+    await expect(page.getByText(/Examination Timetable/i)).toBeVisible();
 
     // Auth mode URL-sync, 8-char password & legal links
     await page.getByRole("link", { name: /Get Started/i }).first().click();
@@ -221,15 +224,38 @@ test.describe("LifeOS 2.0 Horizon end-to-end verification", () => {
     await expect(page.getByText(/Weekly Class Timetable/i)).toBeVisible();
     await expect(page.getByText(/UE24EC342AB3/i).first()).toBeVisible();
 
-    // Time: flight 07:00 am IST + AI Daily Planner
+    // Priority 0 cross-module verification: Today Dashboard must immediately reflect imported classes
+    await nav.locator('a[href="/dashboard"]').click();
+    await expect(page).toHaveURL(/\/dashboard/);
+    await expect(page.getByText(/Today's Classes/i)).toBeVisible();
+    await expect(page.getByText(/Import your timetable in AcademicOS/i)).toHaveCount(0);
+
+    // Quick Action shortcut URL check: FinanceOS ?action=add opens Record Transaction modal
+    await page.goto("/finance?action=add");
+    await expect(page.getByText(/Record Transaction/i).first()).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // Time: imported class persists in Interactive Calendar + reload, flight 07:00 am IST + AI Daily Planner
     await nav.getByRole("link", { name: "Calendar & Tasks" }).click();
     await expect(page).toHaveURL(/\/time/);
     await page.getByRole("button", { name: /Interactive Calendar/i }).click();
+    await expect(page.getByText(/UE24EC/i).first()).toBeVisible();
+    await page.reload();
+    await page.getByRole("button", { name: /Interactive Calendar/i }).click();
+    await expect(page.getByText(/UE24EC/i).first()).toBeVisible();
     await expect(page.getByText(/IndiGo Flight BLR -> DEL/i).first()).toBeVisible();
     await expect(page.getByText(/07:00 am/i).first()).toBeVisible();
     await page.getByRole("button", { name: /AI Daily Planner/i }).click();
     await page.getByRole("button", { name: /Generate Today's Plan/i }).click();
     await expect(page.getByText(/Stage to Inbox for Approval/i)).toBeVisible();
+
+    // Global Search stays synced without transient false empty states
+    await page.keyboard.press("Control+k");
+    const cmdInput = page.getByPlaceholder(/Search records, classes, or jump to modules/i);
+    await expect(cmdInput).toBeVisible();
+    await cmdInput.fill("UE24EC");
+    await expect(page.getByText(/AcademicOS Class/i).first()).toBeVisible({ timeout: 10_000 });
+    await page.keyboard.press("Escape");
 
     // LifeAI: empty-conversation suggestions, greeting fast-path, historical, context follow-up, Weekly Review
     await nav.getByRole("link", { name: "LifeAI" }).click();

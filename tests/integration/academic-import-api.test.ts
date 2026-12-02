@@ -20,8 +20,13 @@ import { POST as demoAuthPost } from "@/app/api/auth/demo/route";
 import { POST as importPost } from "@/app/api/academics/import/route";
 import { GET as academicsGet } from "@/app/api/academics/route";
 import { POST as automationsPost } from "@/app/api/automations/route";
-import { POST as timePost } from "@/app/api/time/route";
+import { GET as dashboardGet } from "@/app/api/dashboard/route";
+import { GET as notificationsGet } from "@/app/api/notifications/route";
+import { GET as searchGet } from "@/app/api/search/route";
+import { GET as timeGet, POST as timePost } from "@/app/api/time/route";
+import { GET as icsGet } from "@/app/api/time/ics/route";
 import { runDeterministicLifeAiQuery } from "@/lib/ai/tools";
+import { DEMO_SESSION_COOKIE_NAME, DEMO_SYNC_COOKIE_NAME } from "@/lib/auth/constants";
 import { requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore, resetDemoStore } from "@/lib/data/demo-store";
 import { loadFullSnapshot } from "@/lib/data/repository";
@@ -346,12 +351,13 @@ describe("Academic Smart Import API Idempotency, Partial Protection & Safe Undo"
     ).json();
     expect(updatedImport.ok).toBe(true);
     expect(updatedImport.data.summary.classesUpdated).toBe(1);
+    const activeStore = getDemoStore(mockCookies.get(DEMO_SESSION_COOKIE_NAME));
     expect(
-      store.calendarEvents.filter((e) => e.source !== "smart_import").length
+      activeStore.calendarEvents.filter((e) => e.source !== "smart_import").length
     ).toBe(personalEventCountBefore);
 
     const nowIso = new Date().toISOString();
-    const wedClass = store.calendarEvents.find(
+    const wedClass = activeStore.calendarEvents.find(
       (e) =>
         e.timetable_slot_key === "sem-5:Wednesday:08:00-09:00" &&
         e.start_at >= nowIso
@@ -372,7 +378,7 @@ describe("Academic Smart Import API Idempotency, Partial Protection & Safe Undo"
       })
     );
     expect(cancelRes.status).toBe(200);
-    expect(store.calendarEvents.find((e) => e.id === wedClass!.id)?.is_cancelled).toBe(true);
+    expect(activeStore.calendarEvents.find((e) => e.id === wedClass!.id)?.is_cancelled).toBe(true);
 
     const ctx = await requireAuthContext("ai:post");
     const snap = await loadFullSnapshot(ctx);
@@ -389,5 +395,182 @@ describe("Academic Smart Import API Idempotency, Partial Protection & Safe Undo"
       })
     );
     expect(unauthGet.status).toBe(401);
+  });
+
+  it("persists imported timetable across cold serverless containers via compressed demo sync cookie and supports replace_future, holidays & series scopes", async () => {
+    const store = getDemoStore();
+    const semId = store.semesters[0].id;
+    const today = new Date();
+    const endDay = new Date(today.getTime() + 28 * 86400_000);
+    const startStr = today.toISOString().slice(0, 10);
+    const endStr = endDay.toISOString().slice(0, 10);
+
+    // Ensure one weekday falls within [startStr..endStr] by committing both Monday (1) and Thursday (4)
+    const commitRes = await (
+      await importPost(
+        new Request("http://localhost/api/academics/import", {
+          method: "POST",
+          body: JSON.stringify({
+            kind: "commit",
+            userAuthorizedImport: true,
+            targetSemesterId: semId,
+            semesterStart: startStr,
+            semesterEnd: endStr,
+            importMode: "merge",
+            docTypes: ["my_courses", "timetable"],
+            courses: [
+              {
+                courseCode: "UE24CS401",
+                courseTitle: "Distributed Systems",
+                courseType: "CC",
+                enrollmentStatus: "Enrolled",
+                credits: 4,
+                gradingScheme: "standard",
+                hasLab: false,
+                include: true,
+              },
+            ],
+            timetableSlots: [
+              {
+                slotKey: "sem-5:Monday:09:00-10:00",
+                weekday: "Monday",
+                weekdayIndex: 1,
+                startTime: "09:00",
+                endTime: "10:00",
+                courseCode: "UE24CS401",
+                courseTitle: "Distributed Systems",
+                classType: "lecture",
+                facultyNames: ["Dr. Rao"],
+                location: "MRD-201",
+                include: true,
+              },
+              {
+                slotKey: "sem-5:Thursday:11:30-12:30",
+                weekday: "Thursday",
+                weekdayIndex: 4,
+                startTime: "11:30",
+                endTime: "12:30",
+                courseCode: "UE24CS401",
+                courseTitle: "Distributed Systems",
+                classType: "lab",
+                facultyNames: ["Prof. Anita"],
+                location: "Lab-3",
+                include: true,
+              },
+            ],
+          }),
+        })
+      )
+    ).json();
+
+    expect(commitRes.ok).toBe(true);
+    expect(commitRes.data.summary.classesDetected).toBe(2);
+    expect(commitRes.data.summary.classesScheduled).toBe(2);
+    expect(commitRes.data.summary.weeklyOccurrences).toBe(2);
+    expect(commitRes.data.summary.totalOccurrences).toBeGreaterThanOrEqual(4);
+
+    // Sync cookie must be set and bounded safely under 3800 chars
+    const sid = mockCookies.get(DEMO_SESSION_COOKIE_NAME);
+    const syncCookie = mockCookies.get(DEMO_SYNC_COOKIE_NAME);
+    expect(sid).toBeTruthy();
+    expect(syncCookie).toBeTruthy();
+    expect((syncCookie || "").length).toBeLessThan(3800);
+
+    // Simulate a cold Vercel serverless container (wipe in-memory demo stores, retain only HTTP cookies)
+    resetDemoStore(sid);
+    resetDemoStore();
+
+    const [dashJson, acadJson, timeJson, searchJson, notifJson, icsText] = await Promise.all([
+      (await dashboardGet()).json(),
+      (await academicsGet()).json(),
+      (await timeGet()).json(),
+      (await searchGet(new Request("http://localhost/api/search?q=UE24CS401"))).json(),
+      (await notificationsGet()).json(),
+      (await icsGet()).text(),
+    ]);
+
+    expect(dashJson.ok).toBe(true);
+    expect(dashJson.data.timetableSnapshot.hasTimetableImported).toBe(true);
+    expect(dashJson.data.timetableSnapshot.totalOccurrences).toBeGreaterThanOrEqual(4);
+    expect(acadJson.data.timetableSnapshot.totalOccurrences).toBe(
+      dashJson.data.timetableSnapshot.totalOccurrences
+    );
+    expect(timeJson.data.timetableSnapshot.totalOccurrences).toBe(
+      dashJson.data.timetableSnapshot.totalOccurrences
+    );
+    expect(notifJson.ok).toBe(true);
+    expect(icsText).toContain("UE24CS401");
+
+    const groupedClass = searchJson.data.results.find(
+      (r: { module: string; title: string }) =>
+        r.module === "AcademicOS Class" && /UE24CS401/i.test(r.title)
+    );
+    expect(groupedClass).toBeDefined();
+
+    // Update series location across all occurrences
+    const targetSlot = acadJson.data.timetableSnapshot.weeklySlots[0];
+    expect(targetSlot).toBeDefined();
+    const seriesUpdateRes = await timePost(
+      new Request("http://localhost/api/time", {
+        method: "POST",
+        body: JSON.stringify({
+          kind: "update_event",
+          id: targetSlot.representativeEvent.id,
+          scope: "series",
+          location: "B-Block 402",
+        }),
+      })
+    );
+    expect(seriesUpdateRes.status).toBe(200);
+    const afterSeriesTime = await (await timeGet()).json();
+    const matchingSeriesEvents = afterSeriesTime.data.calendarEvents.filter(
+      (e: { timetable_slot_key?: string | null }) =>
+        e.timetable_slot_key === targetSlot.slotKey
+    );
+    expect(matchingSeriesEvents.length).toBeGreaterThan(0);
+    expect(
+      matchingSeriesEvents.every((e: { location?: string }) => e.location === "B-Block 402")
+    ).toBe(true);
+
+    // Replace future slots cleanly when re-importing with importMode: "replace_future"
+    const replaceRes = await (
+      await importPost(
+        new Request("http://localhost/api/academics/import", {
+          method: "POST",
+          body: JSON.stringify({
+            kind: "commit",
+            userAuthorizedImport: true,
+            targetSemesterId: semId,
+            semesterStart: startStr,
+            semesterEnd: endStr,
+            importMode: "replace_future",
+            docTypes: ["timetable"],
+            courses: [],
+            timetableSlots: [
+              {
+                slotKey: "sem-5:Wednesday:14:00-15:00",
+                weekday: "Wednesday",
+                weekdayIndex: 3,
+                startTime: "14:00",
+                endTime: "15:00",
+                courseCode: "UE24CS401",
+                courseTitle: "Distributed Systems",
+                classType: "lecture",
+                facultyNames: ["Dr. Rao"],
+                location: "MRD-201",
+                include: true,
+              },
+            ],
+          }),
+        })
+      )
+    ).json();
+    expect(replaceRes.ok).toBe(true);
+    const postReplaceTime = await (await timeGet()).json();
+    const hasWed = postReplaceTime.data.calendarEvents.some(
+      (e: { timetable_slot_key?: string | null }) =>
+        e.timetable_slot_key === "sem-5:Wednesday:14:00-15:00"
+    );
+    expect(hasWed).toBe(true);
   });
 });

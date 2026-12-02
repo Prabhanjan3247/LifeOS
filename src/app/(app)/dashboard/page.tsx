@@ -155,9 +155,8 @@ export default function DashboardPage() {
   const [customizing, setCustomizing] = React.useState(false);
 
   const loadDashboard = React.useCallback(async () => {
-    setLoading(true);
     try {
-      const res = await fetch("/api/dashboard");
+      const res = await fetch("/api/dashboard", { cache: "no-store" });
       const json = await res.json();
       if (json.ok) setData(json.data);
     } finally {
@@ -167,6 +166,9 @@ export default function DashboardPage() {
 
   React.useEffect(() => {
     void loadDashboard();
+    const onUpdated = () => void loadDashboard();
+    window.addEventListener("lifeos:data-updated", onUpdated);
+    return () => window.removeEventListener("lifeos:data-updated", onUpdated);
   }, [loadDashboard]);
 
   async function saveWidgets(widgets: string[]) {
@@ -309,11 +311,11 @@ export default function DashboardPage() {
       {/* Quick Actions Strip */}
       <div className="flex flex-wrap gap-2">
         {[
-          { label: "Add Expense", href: "/finance" },
-          { label: "Add Task", href: "/time" },
-          { label: "Add Note", href: "/brain" },
-          { label: "Log Attendance", href: "/academics" },
-          { label: "Upload Document", href: "/vault" },
+          { label: "Add Expense", href: "/finance?action=add" },
+          { label: "Add Task", href: "/time?action=add_task" },
+          { label: "Add Note", href: "/brain?action=add" },
+          { label: "Log Attendance", href: "/academics?tab=attendance" },
+          { label: "Upload Document", href: "/vault?action=upload" },
           { label: "Plan My Day", href: "/time?tab=planner" },
           { label: "Weekly Review", href: "/ai?prompt=weekly-review" },
         ].map((qa) => (
@@ -503,6 +505,13 @@ export default function DashboardPage() {
                     </Link>
                   </CardHeader>
                   <CardContent className="space-y-2.5 text-xs">
+                    {timetableInsights.currentClass && (
+                      <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-[11px]">
+                        <span className="font-semibold text-emerald-700 dark:text-emerald-300">LIVE NOW:</span>{" "}
+                        {timetableInsights.currentClass.title} (until{" "}
+                        {formatTimeInTz(timetableInsights.currentClass.end_at, timezone, locale)})
+                      </div>
+                    )}
                     {timetableInsights.todaysClasses.length > 0 ? (
                       <div className="space-y-1.5">
                         {timetableInsights.todaysClasses.slice(0, 4).map((cls) => {
@@ -521,12 +530,17 @@ export default function DashboardPage() {
                             </div>
                           );
                         })}
-                        {timetableInsights.nextClass && (
-                          <div className="text-[11px] text-muted-foreground">
-                            Next up: <strong>{timetableInsights.nextClass.title}</strong> at{" "}
-                            {formatTimeInTz(timetableInsights.nextClass.start_at, timezone, locale)}
-                          </div>
-                        )}
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
+                          <span>
+                            {timetableInsights.remainingClassesToday.length} remaining today
+                          </span>
+                          {timetableInsights.nextClass && (
+                            <span>
+                              Next: <strong>{timetableInsights.nextClass.title}</strong> (
+                              {formatTimeInTz(timetableInsights.nextClass.start_at, timezone, locale)})
+                            </span>
+                          )}
+                        </div>
                       </div>
                     ) : (
                       <div className="rounded-lg border border-dashed border-border p-3 text-center space-y-1.5">

@@ -52,7 +52,7 @@ function VaultContent() {
   const loadDocs = React.useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/vault");
+      const res = await fetch("/api/vault", { cache: "no-store" });
       const json = await res.json();
       if (json.ok) {
         setDocs(json.data.documents || []);
@@ -67,6 +67,27 @@ function VaultContent() {
   React.useEffect(() => {
     void loadDocs();
   }, [loadDocs]);
+
+  React.useEffect(() => {
+    const onDataUpdated = () => {
+      void loadDocs();
+    };
+    window.addEventListener("lifeos:data-updated", onDataUpdated);
+    return () => window.removeEventListener("lifeos:data-updated", onDataUpdated);
+  }, [loadDocs]);
+
+  const actionHandledRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const action = new URLSearchParams(window.location.search).get("action");
+    if (action === "upload" && actionHandledRef.current !== "upload") {
+      actionHandledRef.current = "upload";
+      const input = document.querySelector<HTMLInputElement>('input[aria-label="Upload file to VaultOS"]');
+      input?.scrollIntoView({ behavior: "smooth", block: "center" });
+      input?.focus();
+      toast.info("Choose or drop a file below to store it securely in VaultOS.");
+    }
+  }, []);
 
   async function handleFileUpload(file: File) {
     const allowedExt = /\.(pdf|png|jpg|jpeg|webp|txt|csv|md)$/i;

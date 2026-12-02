@@ -13,11 +13,14 @@ import {
   validateSemesterDateRange,
   validateTimetableSlotInput,
 } from "@/lib/academic-import/validation";
-import { requireAuthContext } from "@/lib/auth/session";
+import { persistDemoSyncCookie, requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore } from "@/lib/data/demo-store";
 import { getProfile, listTable, recordAuditLog } from "@/lib/data/repository";
+import { isTimetableClassEvent } from "@/lib/data/timetable";
 import { getSuggestedTemplateForCourse } from "@/lib/domain/academic";
 import { formatDateKeyInTz, zonedDateTimeToUtcIso } from "@/lib/utils";
+
+export const dynamic = "force-dynamic";
 import type {
   AcademicImportHistoryItem,
   Assessment,
@@ -145,8 +148,11 @@ const CommitRequestSchema = z.object({
   createSemesterName: z.string().max(80).optional(),
   semesterStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   semesterEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  importMode: z.enum(["merge", "replace_future"]).default("merge"),
   confirmedRemovedSlotKeys: z.array(z.string()).default([]),
   electiveConflictsCount: z.number().int().min(0).optional(),
+  skippedElectivesCount: z.number().int().min(0).optional(),
+  classesDetectedCount: z.number().int().min(0).optional(),
   docTypes: z.array(z.string()).default([]),
   courses: z.array(CommitCourseSchema).default([]),
   timetableSlots: z.array(CommitTimetableSlotSchema).default([]),
@@ -264,7 +270,7 @@ export async function POST(req: Request) {
       const skippedDueToManualEdit: string[] = [];
 
       if (ctx.isDemo || !ctx.supabase) {
-        const store = getDemoStore();
+        const store = getDemoStore(ctx);
         // Revert newly created events, tasks, snapshots, courses, assessments safely
         if (snap.createdEventIds?.length) {
           const evSet = new Set(snap.createdEventIds);
@@ -347,6 +353,7 @@ export async function POST(req: Request) {
         entity_id: entry.id,
       });
 
+      await persistDemoSyncCookie(ctx);
       return ok({ undone: true, skippedDueToManualEdit });
     }
 
@@ -378,7 +385,7 @@ export async function POST(req: Request) {
           is_current: semesters.length === 0,
         };
         if (ctx.isDemo || !ctx.supabase) {
-          getDemoStore().semesters.push(newSem);
+          getDemoStore(ctx).semesters.push(newSem);
         } else {
           await ctx.supabase.from("semesters").insert(newSem);
         }
@@ -500,10 +507,17 @@ export async function POST(req: Request) {
       resultsImported: 0,
       timetableEventsCreated: 0,
       timetableEventsRemoved: 0,
+      classesDetected: body.classesDetectedCount ?? body.timetableSlots.length,
+      classesScheduled: body.timetableSlots.filter((s) => s.include).length,
       classesImported: 0,
       classesUpdated: 0,
+      unmatchedCourses: body.timetableSlots.filter((s) => !s.include).length,
+      skippedElectives: body.skippedElectivesCount ?? 0,
       electiveConflicts: body.electiveConflictsCount ?? 0,
       skippedSlots: body.timetableSlots.filter((s) => !s.include).length,
+      duplicatesSkipped: 0,
+      weeklyOccurrences: 0,
+      totalOccurrences: 0,
       verifiedPersistedEvents: 0,
       examsCreated: 0,
       unchangedSkipped: 0,
@@ -590,7 +604,7 @@ export async function POST(req: Request) {
         }));
 
         if (ctx.isDemo || !ctx.supabase) {
-          const store = getDemoStore();
+          const store = getDemoStore(ctx);
           store.courses.push(createdCourse);
           store.assessments.push(...createdAss);
         } else {
@@ -657,7 +671,7 @@ export async function POST(req: Request) {
       };
 
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().courseAttendanceSnapshots.push(snapRow);
+        getDemoStore(ctx).courseAttendanceSnapshots.push(snapRow);
       } else {
         assertDbOk(
           await ctx.supabase.from("course_attendance_snapshots").insert(snapRow),
@@ -749,7 +763,7 @@ export async function POST(req: Request) {
           source: "smart_import",
         };
         if (ctx.isDemo || !ctx.supabase) {
-          getDemoStore().assessments.push(newAss);
+          getDemoStore(ctx).assessments.push(newAss);
         } else {
           await ctx.supabase.from("assessments").insert(newAss);
         }
@@ -794,6 +808,42 @@ export async function POST(req: Request) {
         }
       }
 
+      // If user explicitly chose "Replace future timetable slots", remove future non-cancelled
+      // imported class slots NOT in the incoming activeSlots (preserving historical/past/personal events).
+      if (body.importMode === "replace_future") {
+        const incomingKeySet = new Set(activeSlots.map((s) => s.slotKey));
+        const nowIso = new Date().toISOString();
+        const replaceFutureIds = workingCalendarEvents
+          .filter(
+            (e) =>
+              isTimetableClassEvent(e) &&
+              e.timetable_slot_key &&
+              !incomingKeySet.has(e.timetable_slot_key) &&
+              e.start_at >= nowIso &&
+              !e.is_cancelled
+          )
+          .map((e) => e.id);
+        if (replaceFutureIds.length > 0) {
+          const rfSet = new Set(replaceFutureIds);
+          if (ctx.isDemo || !ctx.supabase) {
+            getDemoStore(ctx).calendarEvents = getDemoStore(ctx).calendarEvents.filter(
+              (e) => !rfSet.has(e.id)
+            );
+          } else {
+            assertDbOk(
+              await ctx.supabase
+                .from("calendar_events")
+                .delete()
+                .in("id", replaceFutureIds)
+                .eq("user_id", ctx.userId),
+              "Replace future timetable slots"
+            );
+          }
+          workingCalendarEvents = workingCalendarEvents.filter((e) => !rfSet.has(e.id));
+          summary.timetableEventsRemoved += replaceFutureIds.length;
+        }
+      }
+
       // Remove only explicitly confirmed removed slots
       if (body.confirmedRemovedSlotKeys.length > 0) {
         const remSet = new Set(body.confirmedRemovedSlotKeys);
@@ -811,7 +861,7 @@ export async function POST(req: Request) {
         if (toDeleteIds.length > 0) {
           const delSet = new Set(toDeleteIds);
           if (ctx.isDemo || !ctx.supabase) {
-            getDemoStore().calendarEvents = getDemoStore().calendarEvents.filter(
+            getDemoStore(ctx).calendarEvents = getDemoStore(ctx).calendarEvents.filter(
               (e) => !delSet.has(e.id)
             );
           } else {
@@ -888,7 +938,7 @@ export async function POST(req: Request) {
           if (replaceIds.length > 0) {
             const repSet = new Set(replaceIds);
             if (ctx.isDemo || !ctx.supabase) {
-              getDemoStore().calendarEvents = getDemoStore().calendarEvents.filter(
+              getDemoStore(ctx).calendarEvents = getDemoStore(ctx).calendarEvents.filter(
                 (e) => !repSet.has(e.id)
               );
             } else {
@@ -922,7 +972,7 @@ export async function POST(req: Request) {
 
         if (freshEvents.length > 0) {
           if (ctx.isDemo || !ctx.supabase) {
-            getDemoStore().calendarEvents.push(...freshEvents);
+            getDemoStore(ctx).calendarEvents.push(...freshEvents);
           } else {
             for (let i = 0; i < freshEvents.length; i += 100) {
               const chunk = freshEvents.slice(i, i + 100);
@@ -979,7 +1029,7 @@ export async function POST(req: Request) {
       };
 
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().calendarEvents.push(examEvent);
+        getDemoStore(ctx).calendarEvents.push(examEvent);
       } else {
         assertDbOk(await ctx.supabase.from("calendar_events").insert(examEvent), "Insert exam event");
       }
@@ -999,7 +1049,7 @@ export async function POST(req: Request) {
           created_at: new Date().toISOString(),
         };
         if (ctx.isDemo || !ctx.supabase) {
-          getDemoStore().tasks.push(revTask);
+          getDemoStore(ctx).tasks.push(revTask);
         } else {
           assertDbOk(await ctx.supabase.from("tasks").insert(revTask), "Insert revision task");
         }
@@ -1013,9 +1063,15 @@ export async function POST(req: Request) {
       "calendar_events",
       (s) => s.calendarEvents
     );
-    summary.verifiedPersistedEvents = verifiedCalendarEvents.filter(
-      (e) => e.source === "smart_import" && !e.is_cancelled
-    ).length;
+    const activeImportedClasses = verifiedCalendarEvents.filter(
+      (e) => isTimetableClassEvent(e) && !e.is_cancelled
+    );
+    summary.verifiedPersistedEvents = activeImportedClasses.length;
+    summary.totalOccurrences = activeImportedClasses.length;
+    summary.weeklyOccurrences = new Set(
+      activeImportedClasses.map((e) => e.timetable_slot_key || e.id)
+    ).size;
+    summary.duplicatesSkipped = summary.unchangedSkipped;
 
     const historyRow: AcademicImportHistoryItem = {
       id: crypto.randomUUID(),
@@ -1029,13 +1085,15 @@ export async function POST(req: Request) {
     };
 
     if (ctx.isDemo || !ctx.supabase) {
-      getDemoStore().academicImportHistory.unshift(historyRow);
+      getDemoStore(ctx).academicImportHistory.unshift(historyRow);
     } else {
       assertDbOk(
         await ctx.supabase.from("academic_import_history").insert(historyRow),
         "Insert import history"
       );
     }
+
+    await persistDemoSyncCookie(ctx);
 
     try {
       revalidatePath("/academics");

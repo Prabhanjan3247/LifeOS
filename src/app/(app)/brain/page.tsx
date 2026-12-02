@@ -144,6 +144,29 @@ function BrainContent() {
     void loadBrain();
   }
 
+  const loadBrainRef = React.useRef(loadBrain);
+  loadBrainRef.current = loadBrain;
+  const openNewNoteRef = React.useRef(openNewNoteModal);
+  openNewNoteRef.current = openNewNoteModal;
+
+  React.useEffect(() => {
+    const onDataUpdated = () => {
+      void loadBrainRef.current();
+    };
+    window.addEventListener("lifeos:data-updated", onDataUpdated);
+    return () => window.removeEventListener("lifeos:data-updated", onDataUpdated);
+  }, []);
+
+  const actionHandledRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const action = new URLSearchParams(window.location.search).get("action");
+    if (action === "add" && actionHandledRef.current !== "add") {
+      actionHandledRef.current = "add";
+      openNewNoteRef.current();
+    }
+  }, []);
+
   if (loading) return <Skeleton className="h-72" />;
 
   return (

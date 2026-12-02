@@ -112,6 +112,10 @@ body {
 }
 
 /* Theme-aware clean scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
 *::-webkit-scrollbar {
   width: 8px;
   height: 8px;

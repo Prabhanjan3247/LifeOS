@@ -72,7 +72,7 @@ export async function GET() {
     const ctx = await requireAuthContext("timeline:get");
     const snap = await loadFullSnapshot(ctx);
     const rawLinks = ctx.isDemo || !ctx.supabase
-      ? getDemoStore().entityLinks
+      ? getDemoStore(ctx).entityLinks
       : (
           await ctx.supabase
             .from("entity_links")
@@ -81,7 +81,7 @@ export async function GET() {
             .order("created_at", { ascending: false })
         ).data ?? [];
     const rawLogs = ctx.isDemo || !ctx.supabase
-      ? getDemoStore().auditLogs
+      ? getDemoStore(ctx).auditLogs
       : (
           await ctx.supabase
             .from("audit_logs")
@@ -137,7 +137,7 @@ export async function POST(req: Request) {
       created_at: new Date().toISOString(),
     };
     if (ctx.isDemo || !ctx.supabase) {
-      getDemoStore().entityLinks.unshift(link);
+      getDemoStore(ctx).entityLinks.unshift(link);
     } else {
       const { error } = await ctx.supabase.from("entity_links").insert(link);
       if (error) throw error;

@@ -12,7 +12,15 @@ export class ApiError extends Error {
 }
 
 export function ok<T>(data: T, status: number = 200) {
-  return NextResponse.json({ ok: true, data }, { status });
+  return NextResponse.json(
+    { ok: true, data },
+    {
+      status,
+      headers: {
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+      },
+    }
+  );
 }
 
 export function handleApiError(err: unknown) {

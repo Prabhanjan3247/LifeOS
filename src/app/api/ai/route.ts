@@ -1,4 +1,6 @@
 import { z } from "zod";
+
+export const dynamic = "force-dynamic";
 import { ApiError, handleApiError, ok } from "@/lib/api/http";
 import {
   getUserAiConfigSummary,
@@ -112,7 +114,7 @@ async function persistProposals(
   }));
 
   if (ctx.isDemo || !ctx.supabase) {
-    getDemoStore().approvalRequests.unshift(...created);
+    getDemoStore(ctx).approvalRequests.unshift(...created);
   } else {
     await ctx.supabase.from("approval_requests").insert(created);
   }
@@ -130,7 +132,7 @@ async function persistMessagesAndTouchConversation(
 ) {
   const rows = userMsg ? [userMsg, assistantMsg] : [assistantMsg];
   if (ctx.isDemo || !ctx.supabase) {
-    const store = getDemoStore();
+    const store = getDemoStore(ctx);
     store.aiMessages.push(...rows);
     const conv = store.aiConversations.find((c) => c.id === targetConvId);
     if (conv) conv.updated_at = assistantMsg.created_at;
@@ -188,7 +190,7 @@ export async function GET(req: Request) {
     let messages: AiMessage[] = [];
     if (activeConvId) {
       if (ctx.isDemo || !ctx.supabase) {
-        messages = getDemoStore().aiMessages.filter((m) => m.conversation_id === activeConvId);
+        messages = getDemoStore(ctx).aiMessages.filter((m) => m.conversation_id === activeConvId);
       } else {
         const { data } = await ctx.supabase
           .from("ai_messages")
@@ -254,7 +256,7 @@ export async function POST(req: Request) {
       targetConvId = conv.id;
       createdConversation = conv;
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().aiConversations.unshift(conv);
+        getDemoStore(ctx).aiConversations.unshift(conv);
       } else {
         await ctx.supabase.from("ai_conversations").insert(conv);
       }
@@ -263,7 +265,7 @@ export async function POST(req: Request) {
     let recentUserTurns: string[] = [];
     let recentChatTurns: Array<{ role: "user" | "assistant"; content: string }> = [];
     if (ctx.isDemo || !ctx.supabase) {
-      const convMsgs = getDemoStore().aiMessages.filter((m) => m.conversation_id === targetConvId);
+      const convMsgs = getDemoStore(ctx).aiMessages.filter((m) => m.conversation_id === targetConvId);
       recentUserTurns = convMsgs
         .filter((m) => m.role === "user")
         .slice(-4)
@@ -599,7 +601,7 @@ export async function PATCH(req: Request) {
     const cleanTitle = title.trim();
 
     if (ctx.isDemo || !ctx.supabase) {
-      const conv = getDemoStore().aiConversations.find((c) => c.id === conversationId);
+      const conv = getDemoStore(ctx).aiConversations.find((c) => c.id === conversationId);
       if (!conv) throw new ApiError(404, "NOT_FOUND", "Conversation not found.");
       conv.title = cleanTitle;
       conv.updated_at = new Date().toISOString();
@@ -630,7 +632,7 @@ export async function DELETE(req: Request) {
     }
 
     if (ctx.isDemo || !ctx.supabase) {
-      const store = getDemoStore();
+      const store = getDemoStore(ctx);
       store.aiConversations = store.aiConversations.filter((c) => c.id !== conversationId);
       store.aiMessages = store.aiMessages.filter((m) => m.conversation_id !== conversationId);
     } else {

@@ -1,7 +1,10 @@
 import { handleApiError, ok } from "@/lib/api/http";
 import { requireAuthContext } from "@/lib/auth/session";
 import { loadFullSnapshot } from "@/lib/data/repository";
-import { formatCurrencyMinor } from "@/lib/utils";
+import { isTimetableClassEvent } from "@/lib/data/timetable";
+import { formatCurrencyMinor, formatDateKeyInTz, formatTimeInTz } from "@/lib/utils";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
   try {
@@ -50,16 +53,74 @@ export async function GET(req: Request) {
       }
     }
 
+    const tz = snapshot.profile.timezone || "Asia/Kolkata";
+    const nowMs = Date.now();
+    const classSeriesMatches = new Map<
+      string,
+      {
+        rep: (typeof snapshot.calendarEvents)[number];
+        upcomingCount: number;
+        totalCount: number;
+      }
+    >();
+
     for (const ev of snapshot.calendarEvents) {
-      if (ev.title.toLowerCase().includes(q) || ev.location.toLowerCase().includes(q)) {
+      if (ev.is_cancelled) continue;
+      const matches =
+        ev.title.toLowerCase().includes(q) ||
+        ev.location.toLowerCase().includes(q) ||
+        (ev.course_code || "").toLowerCase().includes(q) ||
+        ev.description.toLowerCase().includes(q);
+      if (!matches) continue;
+
+      if (isTimetableClassEvent(ev)) {
+        const seriesKey = ev.timetable_slot_key || `${ev.course_code || ev.title}`;
+        const existing = classSeriesMatches.get(seriesKey);
+        const isUpcoming = new Date(ev.end_at).getTime() >= nowMs;
+        if (!existing) {
+          classSeriesMatches.set(seriesKey, {
+            rep: ev,
+            upcomingCount: isUpcoming ? 1 : 0,
+            totalCount: 1,
+          });
+        } else {
+          existing.totalCount += 1;
+          if (isUpcoming) existing.upcomingCount += 1;
+          const prevUpcoming = new Date(existing.rep.end_at).getTime() >= nowMs;
+          if (!prevUpcoming && isUpcoming) {
+            existing.rep = ev;
+          }
+        }
+      } else {
+        const isUpcoming = new Date(ev.end_at).getTime() >= nowMs;
         results.push({
           id: ev.id,
           module: "TimeOS",
           title: ev.title,
-          subtitle: `Event • ${ev.start_at.slice(0, 10)}`,
+          subtitle: `${isUpcoming ? "Upcoming" : "Past"} • ${formatDateKeyInTz(ev.start_at, tz)} ${formatTimeInTz(ev.start_at, tz, locale)}`,
           href: `/time?tab=calendar&eventId=${encodeURIComponent(ev.id)}`,
         });
       }
+    }
+
+    // Emit grouped recurring class series sorted upcoming-first
+    const sortedSeries = Array.from(classSeriesMatches.values()).sort((a, b) => {
+      const aUp = new Date(a.rep.end_at).getTime() >= nowMs ? 0 : 1;
+      const bUp = new Date(b.rep.end_at).getTime() >= nowMs ? 0 : 1;
+      if (aUp !== bUp) return aUp - bUp;
+      return new Date(a.rep.start_at).getTime() - new Date(b.rep.start_at).getTime();
+    });
+    for (const grp of sortedSeries) {
+      const weekday = grp.rep.recurrence_rule?.replace("WEEKLY:", "") || "Weekly";
+      const nextDate = formatDateKeyInTz(grp.rep.start_at, tz);
+      const timeLabel = formatTimeInTz(grp.rep.start_at, tz, locale);
+      results.push({
+        id: grp.rep.id,
+        module: "AcademicOS Class",
+        title: grp.rep.title,
+        subtitle: `${weekday} • ${timeLabel} • Next: ${nextDate} (${grp.upcomingCount} upcoming / ${grp.totalCount} total)`,
+        href: `/time?tab=calendar&eventId=${encodeURIComponent(grp.rep.id)}`,
+      });
     }
 
     for (const course of snapshot.courses) {

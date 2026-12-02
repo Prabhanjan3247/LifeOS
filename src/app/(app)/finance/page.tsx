@@ -197,7 +197,9 @@ function FinanceContent() {
   const loadFinance = React.useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/finance?month=${encodeURIComponent(monthKey)}`);
+      const res = await fetch(`/api/finance?month=${encodeURIComponent(monthKey)}`, {
+        cache: "no-store",
+      });
       const json = await res.json();
       if (json.ok) {
         setData(json.data);
@@ -213,6 +215,24 @@ function FinanceContent() {
   React.useEffect(() => {
     void loadFinance();
   }, [loadFinance]);
+
+  React.useEffect(() => {
+    const onDataUpdated = () => {
+      void loadFinance();
+    };
+    window.addEventListener("lifeos:data-updated", onDataUpdated);
+    return () => window.removeEventListener("lifeos:data-updated", onDataUpdated);
+  }, [loadFinance]);
+
+  const actionHandledRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const action = new URLSearchParams(window.location.search).get("action");
+    if (action === "add" && actionHandledRef.current !== "add") {
+      actionHandledRef.current = "add";
+      setTxModalOpen(true);
+    }
+  }, [setTxModalOpen]);
 
   function openNewTransactionModal() {
     setEditingTx(null);

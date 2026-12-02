@@ -217,8 +217,12 @@ export interface AcademicImportPreviewResponse {
   summary: {
     coursesCount: number;
     timetableSlotsCount: number;
+    classesDetected?: number;
+    classesScheduled?: number;
     unmatchedTimetableCount: number;
     electiveConflictsCount?: number;
+    skippedElectivesCount?: number;
+    duplicatesCount?: number;
     attendanceCount: number;
     resultsCount: number;
     examsCount: number;

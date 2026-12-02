@@ -1,4 +1,5 @@
-import { DEMO_USER_ID } from "@/lib/auth/session";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { DEMO_USER_ID } from "@/lib/auth/constants";
 import {
   computeAttendanceStats,
   DEFAULT_PES_GRADE_BOUNDARIES,
@@ -1111,16 +1112,88 @@ function createInitialDemoState(): DemoStoreState {
 
 const globalForDemo = globalThis as unknown as {
   __lifeosDemoStore?: DemoStoreState;
+  __lifeosDemoSessions?: Map<string, { state: DemoStoreState; syncCookie: string }>;
+  __lifeosDemoBaseline?: DemoStoreState;
 };
 
-export function getDemoStore(): DemoStoreState {
+export const demoStoreAls = new AsyncLocalStorage<DemoStoreState>();
+
+export function getDemoBaseline(): DemoStoreState {
+  if (!globalForDemo.__lifeosDemoBaseline) {
+    globalForDemo.__lifeosDemoBaseline = createInitialDemoState();
+  }
+  return globalForDemo.__lifeosDemoBaseline;
+}
+
+export function getDemoSessionStore(
+  sessionId: string = "default",
+  syncCookie: string = "",
+  hydrateFn?: (encoded: string, target: DemoStoreState) => boolean
+): DemoStoreState {
+  if (!globalForDemo.__lifeosDemoSessions) {
+    globalForDemo.__lifeosDemoSessions = new Map();
+  }
+  const existing = globalForDemo.__lifeosDemoSessions.get(sessionId);
+  if (!existing || (syncCookie && existing.syncCookie !== syncCookie)) {
+    const fresh =
+      sessionId === "default"
+        ? (globalForDemo.__lifeosDemoStore ?? createInitialDemoState())
+        : createInitialDemoState();
+    if (sessionId === "default") {
+      globalForDemo.__lifeosDemoStore = fresh;
+    }
+    if (syncCookie && hydrateFn) {
+      hydrateFn(syncCookie, fresh);
+    }
+    globalForDemo.__lifeosDemoSessions.set(sessionId, { state: fresh, syncCookie });
+    // Prune oldest session if map grows very large
+    if (globalForDemo.__lifeosDemoSessions.size > 200) {
+      const firstKey = globalForDemo.__lifeosDemoSessions.keys().next().value;
+      if (firstKey && firstKey !== sessionId) {
+        globalForDemo.__lifeosDemoSessions.delete(firstKey);
+      }
+    }
+    return fresh;
+  }
+  return existing.state;
+}
+
+export function setDemoSessionSyncCookie(sessionId: string, syncCookie: string) {
+  const entry = globalForDemo.__lifeosDemoSessions?.get(sessionId);
+  if (entry) {
+    entry.syncCookie = syncCookie;
+  }
+}
+
+export function getDemoStore(
+  ctxOrSid?: string | { demoStore?: DemoStoreState; demoSessionId?: string } | null
+): DemoStoreState {
+  if (ctxOrSid && typeof ctxOrSid === "object") {
+    if (ctxOrSid.demoStore) return ctxOrSid.demoStore;
+    if (ctxOrSid.demoSessionId && globalForDemo.__lifeosDemoSessions?.has(ctxOrSid.demoSessionId)) {
+      return globalForDemo.__lifeosDemoSessions.get(ctxOrSid.demoSessionId)!.state;
+    }
+  } else if (typeof ctxOrSid === "string" && globalForDemo.__lifeosDemoSessions?.has(ctxOrSid)) {
+    return globalForDemo.__lifeosDemoSessions.get(ctxOrSid)!.state;
+  }
+  const alsStore = demoStoreAls.getStore();
+  if (alsStore) return alsStore;
   if (!globalForDemo.__lifeosDemoStore) {
     globalForDemo.__lifeosDemoStore = createInitialDemoState();
   }
   return globalForDemo.__lifeosDemoStore;
 }
 
-export function resetDemoStore(): DemoStoreState {
-  globalForDemo.__lifeosDemoStore = createInitialDemoState();
-  return globalForDemo.__lifeosDemoStore;
+export function resetDemoStore(sessionId?: string): DemoStoreState {
+  const fresh = createInitialDemoState();
+  if (sessionId && globalForDemo.__lifeosDemoSessions) {
+    globalForDemo.__lifeosDemoSessions.set(sessionId, { state: fresh, syncCookie: "" });
+  } else {
+    globalForDemo.__lifeosDemoSessions?.clear();
+  }
+  globalForDemo.__lifeosDemoStore = fresh;
+  if (demoStoreAls.getStore()) {
+    Object.assign(demoStoreAls.getStore()!, fresh);
+  }
+  return fresh;
 }

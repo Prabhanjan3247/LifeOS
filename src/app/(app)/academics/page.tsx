@@ -158,7 +158,10 @@ function AcademicsContent() {
   const [boundariesEdit, setBoundariesEdit] = React.useState<GradeBoundary[]>([]);
 
   const loadAcademics = React.useCallback(async () => {
-    const [res, timeRes] = await Promise.all([fetch("/api/academics"), fetch("/api/time")]);
+    const [res, timeRes] = await Promise.all([
+      fetch("/api/academics", { cache: "no-store" }),
+      fetch("/api/time", { cache: "no-store" }),
+    ]);
     const json = await res.json();
     if (json.ok) {
       const d = json.data as AcademicsData;
@@ -179,6 +182,9 @@ function AcademicsContent() {
 
   React.useEffect(() => {
     void loadAcademics();
+    const onUpdated = () => void loadAcademics();
+    window.addEventListener("lifeos:data-updated", onUpdated);
+    return () => window.removeEventListener("lifeos:data-updated", onUpdated);
   }, [loadAcademics]);
 
   async function handleLogAttendance(courseId: string, status: "present" | "absent") {
@@ -1189,7 +1195,27 @@ function AcademicsContent() {
           <TimetableInsightsPanel
             events={calendarEvents}
             courses={semCourses}
+            assessments={data.assessments}
             timezone={userTimezone}
+            onHolidayException={async (dateYmd, reason) => {
+              const res = await fetch("/api/time", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  kind: "holiday_exception",
+                  date: dateYmd,
+                  reason,
+                }),
+              });
+              const json = await res.json();
+              if (res.ok && json.ok) {
+                toast.success(`Marked holiday (${dateYmd}) — ${json.data.affected} class(es) exempted.`);
+                window.dispatchEvent(new Event("lifeos:data-updated"));
+                void loadAcademics();
+              } else {
+                toast.error("Failed to apply holiday exception");
+              }
+            }}
             onUpdateClassSlot={async (eventId, updates) => {
               const res = await fetch("/api/time", {
                 method: "POST",
@@ -1202,6 +1228,7 @@ function AcademicsContent() {
               });
               if (res.ok) {
                 toast.success(updates.is_cancelled ? "Class marked cancelled" : "Class slot updated");
+                window.dispatchEvent(new Event("lifeos:data-updated"));
                 void loadAcademics();
               } else {
                 toast.error("Failed to update class slot");

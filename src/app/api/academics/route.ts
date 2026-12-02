@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { ApiError, handleApiError, ok } from "@/lib/api/http";
-import { requireAuthContext } from "@/lib/auth/session";
+import { persistDemoSyncCookie, requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore } from "@/lib/data/demo-store";
 import { listTable } from "@/lib/data/repository";
+import { getAuthoritativeTimetableSnapshot } from "@/lib/data/timetable";
 import {
   computeActualAndProjectedCgpa,
   computeAttendanceStats,
@@ -15,11 +16,14 @@ import {
 import type {
   Assessment,
   AttendanceRecord,
+  CalendarEvent,
   Course,
   CourseAttendanceSnapshot,
   GradingScheme,
   Semester,
 } from "@/types/lifeos";
+
+export const dynamic = "force-dynamic";
 
 const CreateSemesterSchema = z.object({
   kind: z.literal("semester"),
@@ -147,7 +151,7 @@ const AcademicsPostSchema = z.discriminatedUnion("kind", [
 export async function GET() {
   try {
     const ctx = await requireAuthContext("academics:get");
-    const [gradingSchemes, semesters, courses, assessments, attendanceRecords, snapshots] =
+    const [gradingSchemes, semesters, courses, assessments, attendanceRecords, snapshots, calendarEvents] =
       await Promise.all([
         listTable<GradingScheme>(ctx, "grading_schemes", (s) => s.gradingSchemes),
         listTable<Semester>(ctx, "semesters", (s) => s.semesters, { column: "term_number", ascending: false }),
@@ -162,6 +166,10 @@ export async function GET() {
           (s) => s.courseAttendanceSnapshots ?? [],
           { column: "effective_date", ascending: false }
         ).catch(() => []),
+        listTable<CalendarEvent>(ctx, "calendar_events", (s) => s.calendarEvents, {
+          column: "start_at",
+          ascending: true,
+        }),
       ]);
 
     const activeScheme = gradingSchemes.find((g) => g.is_default) ??
@@ -221,6 +229,8 @@ export async function GET() {
       ),
     }));
 
+    const timetableSnapshot = getAuthoritativeTimetableSnapshot(calendarEvents, "Asia/Kolkata");
+
     return ok({
       gradingScheme: activeScheme,
       gradingSchemes,
@@ -228,6 +238,8 @@ export async function GET() {
       courses,
       assessments,
       attendanceRecords,
+      calendarEvents,
+      timetableSnapshot,
       semesterSgpas,
       cgpa: actualCgpa ?? projectedCgpa,
       actualCgpa,
@@ -256,7 +268,8 @@ export async function POST(req: Request) {
         recorded_credits: body.recorded_credits ?? null,
       };
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().semesters.push(sem);
+        getDemoStore(ctx).semesters.push(sem);
+        await persistDemoSyncCookie(ctx);
       } else {
         const { error } = await ctx.supabase.from("semesters").insert(sem);
         if (error) throw error;
@@ -266,13 +279,14 @@ export async function POST(req: Request) {
 
     if (body.kind === "update_semester") {
       if (ctx.isDemo || !ctx.supabase) {
-        const sem = getDemoStore().semesters.find((s) => s.id === body.id);
+        const sem = getDemoStore(ctx).semesters.find((s) => s.id === body.id);
         if (!sem) throw new ApiError(404, "NOT_FOUND", "Semester not found.");
         if (body.name !== undefined) sem.name = body.name;
         if (body.term_number !== undefined) sem.term_number = body.term_number;
         if (body.is_current !== undefined) sem.is_current = body.is_current;
         if (body.recorded_sgpa !== undefined) sem.recorded_sgpa = body.recorded_sgpa;
         if (body.recorded_credits !== undefined) sem.recorded_credits = body.recorded_credits;
+        await persistDemoSyncCookie(ctx);
         return ok({ semester: sem });
       }
       const updates: Record<string, unknown> = {};
@@ -294,7 +308,7 @@ export async function POST(req: Request) {
 
     if (body.kind === "update_course") {
       if (ctx.isDemo || !ctx.supabase) {
-        const c = getDemoStore().courses.find((x) => x.id === body.id);
+        const c = getDemoStore(ctx).courses.find((x) => x.id === body.id);
         if (!c) throw new ApiError(404, "NOT_FOUND", "Course not found.");
         if (body.code !== undefined) c.code = body.code;
         if (body.title !== undefined) c.title = body.title;
@@ -303,6 +317,7 @@ export async function POST(req: Request) {
         if (body.instructor !== undefined) c.instructor = body.instructor;
         if (body.min_attendance_pct !== undefined) c.min_attendance_pct = body.min_attendance_pct;
         if (body.target_grade !== undefined) c.target_grade = body.target_grade;
+        await persistDemoSyncCookie(ctx);
         return ok({ course: c });
       }
       const updates: Record<string, unknown> = {};
@@ -362,9 +377,10 @@ export async function POST(req: Request) {
         : [];
 
       if (ctx.isDemo || !ctx.supabase) {
-        const store = getDemoStore();
+        const store = getDemoStore(ctx);
         store.courses.push(course);
         store.assessments.push(...templateAssessments);
+        await persistDemoSyncCookie(ctx);
       } else {
         const { error } = await ctx.supabase.from("courses").insert(course);
         if (error) throw error;
@@ -394,7 +410,8 @@ export async function POST(req: Request) {
         status: body.obtained_marks !== null ? "completed" : "upcoming",
       };
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().assessments.push(assessment);
+        getDemoStore(ctx).assessments.push(assessment);
+        await persistDemoSyncCookie(ctx);
       } else {
         const { error } = await ctx.supabase.from("assessments").insert(assessment);
         if (error) throw error;
@@ -404,7 +421,7 @@ export async function POST(req: Request) {
 
     if (body.kind === "update_assessment") {
       if (ctx.isDemo || !ctx.supabase) {
-        const a = getDemoStore().assessments.find((x) => x.id === body.id);
+        const a = getDemoStore(ctx).assessments.find((x) => x.id === body.id);
         if (!a) throw new ApiError(404, "NOT_FOUND", "Assessment not found.");
         const nextMax = body.max_marks ?? a.max_marks;
         if (body.obtained_marks !== undefined && body.obtained_marks !== null && body.obtained_marks > nextMax) {
@@ -418,6 +435,7 @@ export async function POST(req: Request) {
           a.obtained_marks = body.obtained_marks;
           a.status = body.obtained_marks !== null ? "completed" : "upcoming";
         }
+        await persistDemoSyncCookie(ctx);
         return ok({ assessment: a });
       }
       const updates: Record<string, unknown> = {};
@@ -450,7 +468,8 @@ export async function POST(req: Request) {
         topic: body.topic,
       };
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().attendanceRecords.unshift(rec);
+        getDemoStore(ctx).attendanceRecords.unshift(rec);
+        await persistDemoSyncCookie(ctx);
       } else {
         const { error } = await ctx.supabase.from("attendance_records").insert(rec);
         if (error) throw error;
@@ -479,7 +498,8 @@ export async function POST(req: Request) {
       ];
       if (records.length > 0) {
         if (ctx.isDemo || !ctx.supabase) {
-          getDemoStore().attendanceRecords.unshift(...records);
+          getDemoStore(ctx).attendanceRecords.unshift(...records);
+          await persistDemoSyncCookie(ctx);
         } else {
           const { error } = await ctx.supabase.from("attendance_records").insert(records);
           if (error) throw error;
@@ -490,9 +510,10 @@ export async function POST(req: Request) {
 
     if (body.kind === "update_attendance") {
       if (ctx.isDemo || !ctx.supabase) {
-        const store = getDemoStore();
+        const store = getDemoStore(ctx);
         if (body.delete) {
           store.attendanceRecords = store.attendanceRecords.filter((r) => r.id !== body.id);
+          await persistDemoSyncCookie(ctx);
           return ok({ deleted: true });
         }
         const rec = store.attendanceRecords.find((r) => r.id === body.id);
@@ -500,6 +521,7 @@ export async function POST(req: Request) {
         if (body.status) rec.status = body.status;
         if (body.session_date) rec.session_date = body.session_date;
         if (body.topic !== undefined) rec.topic = body.topic;
+        await persistDemoSyncCookie(ctx);
         return ok({ attendanceRecord: rec });
       }
       if (body.delete) {
@@ -527,8 +549,9 @@ export async function POST(req: Request) {
 
     if (body.kind === "update_boundaries") {
       if (ctx.isDemo || !ctx.supabase) {
-        const scheme = getDemoStore().gradingSchemes[0];
+        const scheme = getDemoStore(ctx).gradingSchemes[0];
         if (scheme) scheme.grade_boundaries = body.grade_boundaries;
+        await persistDemoSyncCookie(ctx);
         return ok({ gradingScheme: scheme });
       }
       const { data: existing } = await ctx.supabase
@@ -551,11 +574,12 @@ export async function POST(req: Request) {
 
     // toggle_unit
     if (ctx.isDemo || !ctx.supabase) {
-      const c = getDemoStore().courses.find((x) => x.id === body.course_id);
+      const c = getDemoStore(ctx).courses.find((x) => x.id === body.course_id);
       if (!c) throw new ApiError(404, "NOT_FOUND", "Course not found.");
       c.syllabus_units = c.syllabus_units.map((u) =>
         u.unit === body.unit ? { ...u, completed: !u.completed } : u
       );
+      await persistDemoSyncCookie(ctx);
       return ok({ course: c });
     }
     const { data: course } = await ctx.supabase

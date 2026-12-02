@@ -23,6 +23,7 @@ import type {
   TimetableGridColumnMeta,
 } from "@/lib/academic-import/types";
 import { zonedDateTimeToUtcIso } from "@/lib/utils";
+import { deterministicUuidFromSeed } from "@/lib/data/timetable";
 import type {
   Assessment,
   CalendarEvent,
@@ -470,6 +471,18 @@ export function buildAcademicImportPreview(
   const unmatchedTimetableCount = finalSlots.filter(
     (s) => s.diffStatus === "unmatched"
   ).length;
+  const classesScheduled = finalSlots.filter((s) =>
+    s.candidates.some((c) => c.selectedForSchedule)
+  ).length;
+  const skippedElectivesCount = finalSlots.reduce(
+    (acc, s) =>
+      acc + s.candidates.filter((c) => c.matchStatus === "elective_rejected").length,
+    0
+  );
+  const duplicatesCount =
+    coursesList.filter((c) => c.diffStatus === "unchanged").length +
+    finalSlots.filter((s) => s.diffStatus === "unchanged").length +
+    attendanceList.filter((a) => a.diffStatus === "unchanged").length;
 
   return {
     semesterNumber: resolvedSemesterNumber,
@@ -491,8 +504,12 @@ export function buildAcademicImportPreview(
     summary: {
       coursesCount: coursesList.length,
       timetableSlotsCount: finalSlots.length,
+      classesDetected: finalSlots.length,
+      classesScheduled,
       unmatchedTimetableCount,
       electiveConflictsCount: electiveConflicts.length,
+      skippedElectivesCount,
+      duplicatesCount,
       attendanceCount: attendanceList.length,
       resultsCount: allResults.length,
       examsCount: allExams.length,
@@ -550,7 +567,7 @@ export function expandWeeklyTimetableEvents(options: {
     const endAt = zonedDateTimeToUtcIso(ymd, slot.endTime, timezone);
 
     events.push({
-      id: crypto.randomUUID(),
+      id: deterministicUuidFromSeed(`tt|${userId}|${slot.slotKey}|${ymd}`),
       user_id: userId,
       title: `${courseCode} — ${courseTitle}`,
       description: [

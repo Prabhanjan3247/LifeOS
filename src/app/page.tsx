@@ -25,7 +25,7 @@ import { getOptionalAuthContext } from "@/lib/auth/session";
 const MODULES = [
   {
     name: "FinanceOS",
-    desc: "Integer-exact expense ledger across UPI, bank, and card accounts with budgets, goals, and statement imports.",
+    desc: "Exact rupee-and-paise ledger across UPI, bank, cash, and card accounts with budgets, goals, and statement imports.",
     icon: Wallet,
   },
   {
@@ -45,7 +45,7 @@ const MODULES = [
   },
   {
     name: "VaultOS",
-    desc: "Private document manager (up to 25 MB/file) with short-lived signed links, expiry alerts, and OCR.",
+    desc: "Private document manager (PDF, PNG, JPEG, WebP, TXT, CSV, MD; up to 25 MB/file and 1 GB workspace storage) with short-lived signed links, expiry alerts, and OCR.",
     icon: FileText,
   },
   {
@@ -68,7 +68,7 @@ const MODULES = [
 const FAQS = [
   {
     q: "Does LifeAI require an API key?",
-    a: "No. Deterministic financial math, academic calculators, attendance recovery, and core LifeAI queries run locally with zero keys. You can optionally add your own Google Gemini key in Settings.",
+    a: "No. Deterministic financial math, academic calculators, attendance recovery, and core LifeAI queries run deterministically on our server with zero external AI calls or API keys. You can optionally add your own Google Gemini key in Settings.",
   },
   {
     q: "How are BYOK Gemini keys protected?",
@@ -80,15 +80,15 @@ const FAQS = [
   },
   {
     q: "How does Academic Smart Import work without portal logins?",
-    a: "Upload screenshots of My Courses, Class Timetable, My Attendance, or Results directly in AcademicOS -> Smart Import. On-device OCR parses tables, filters electives against your registered subjects, calculates exact attended/conducted percentages, and never asks for university credentials or contacts PESU Academy servers.",
+    a: "Upload screenshots of My Courses, Class Timetable, My Attendance, or Results directly in AcademicOS → Smart Import. On-device OCR parses tables, filters electives against your registered subjects, calculates exact attended/conducted percentages, and never asks for university credentials or contacts PESU Academy servers.",
   },
   {
     q: "Can I customize themes and colors?",
-    a: "Yes. Settings -> Appearance includes 5 Light themes (Horizon, Porcelain, Ivory, Mint, Arctic), 7 Dark themes (Obsidian, Midnight, Nordic, Graphite, Emerald Noir, Mocha, AMOLED), 12 independent accent presets, custom HEX picker, scheduled switching, and density controls.",
+    a: "Yes. Settings → Appearance includes 5 Light themes (Horizon, Porcelain, Ivory, Mint, Arctic), 7 Dark themes (Obsidian, Midnight, Nordic, Graphite, Emerald Noir, Mocha, AMOLED), 12 independent accent presets, custom HEX picker, scheduled switching, and density controls.",
   },
   {
     q: "Is /demo isolated from real user accounts?",
-    a: "Yes. /demo runs in a cookie-scoped sample sandbox completely isolated from Supabase production tables and personal user accounts.",
+    a: "Yes. /demo runs in a cookie-scoped sample sandbox completely isolated from production user databases and personal user accounts.",
   },
 ];
 
@@ -194,15 +194,19 @@ export default async function LandingPage() {
               <Badge variant="outline" className="text-[10px]">Zero Flash SSR</Badge>
             </div>
             <p className="text-xs leading-relaxed text-muted-foreground">
-              Switch live between <strong>5 Light themes</strong> (Horizon Light, Porcelain, Ivory, Mint, Arctic) and <strong>7 Dark themes</strong> (Obsidian, Midnight, Nordic, Graphite, Emerald Noir, Mocha, AMOLED) with 12 accent presets, custom HEX picker, WCAG contrast checks, and comfortable/compact density.
+              Switch live between <strong>5 Light themes</strong> (Horizon, Porcelain, Ivory, Mint, Arctic) and <strong>7 Dark themes</strong> (Obsidian, Midnight, Nordic, Graphite, Emerald Noir, Mocha, AMOLED) with 12 accent presets, custom HEX picker, WCAG contrast checks, and comfortable/compact density.
             </p>
             <div className="flex flex-wrap gap-1.5 pt-1">
               {[
                 { name: "Horizon", bg: "#F5F7FB", fg: "#635BEB" },
+                { name: "Porcelain", bg: "#FAFBFD", fg: "#4F46E5" },
                 { name: "Ivory", bg: "#FAF8F4", fg: "#A16207" },
                 { name: "Mint", bg: "#F3FAF7", fg: "#059669" },
+                { name: "Arctic", bg: "#F2F8FC", fg: "#0284C7" },
                 { name: "Obsidian", bg: "#09090B", fg: "#A78BFA" },
+                { name: "Midnight", bg: "#0D1322", fg: "#60A5FA" },
                 { name: "Nordic", bg: "#111820", fg: "#5EEAD4" },
+                { name: "Graphite", bg: "#141619", fg: "#94A3B8" },
                 { name: "Emerald Noir", bg: "#0C1411", fg: "#34D399" },
                 { name: "Mocha", bg: "#181514", fg: "#D6AD86" },
                 { name: "AMOLED", bg: "#000000", fg: "#A78BFA" },
@@ -322,8 +326,9 @@ export default async function LandingPage() {
               <div>
                 <h2 className="text-sm font-semibold">Privacy, AI Transparency &amp; Data Ownership</h2>
                 <p className="text-xs text-muted-foreground mt-1">
-                  Core financial, academic, and LifeAI calculations run deterministically on our server. Export your
-                  database workspace as JSON or delete your account anytime in Settings.
+                  Core financial, academic, and LifeAI calculations run deterministically on our server. Optional
+                  Gemini BYOK is disabled by default and keys are stored via AES-256-GCM encryption or session-only
+                  HTTP-only cookies. Export your database workspace as JSON or delete your account anytime in Settings.
                 </p>
               </div>
             </div>
@@ -332,16 +337,10 @@ export default async function LandingPage() {
                 <Link href="/demo">Try Demo</Link>
               </Button>
               <Button variant="outline" size="sm" asChild>
-                <a
-                  href="https://github.com/Prabhanjan3247/LifeOS"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  GitHub
-                </a>
+                <Link href="/login">Sign In</Link>
               </Button>
               <Button size="sm" asChild>
-                <Link href="/login">Sign In</Link>
+                <Link href="/login?mode=signup">Get Started</Link>
               </Button>
             </div>
           </div>
@@ -355,6 +354,14 @@ export default async function LandingPage() {
                 Terms of Service
               </Link>
               <a
+                href="https://github.com/Prabhanjan3247/LifeOS"
+                target="_blank"
+                rel="noreferrer"
+                className="hover:text-foreground underline"
+              >
+                GitHub
+              </a>
+              <a
                 href="https://github.com/Prabhanjan3247/LifeOS/issues"
                 target="_blank"
                 rel="noreferrer"
@@ -362,9 +369,6 @@ export default async function LandingPage() {
               >
                 Report an Issue
               </a>
-              <Link href="/login?mode=signup" className="hover:text-foreground underline">
-                Get Started
-              </Link>
             </div>
           </div>
         </footer>

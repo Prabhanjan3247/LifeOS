@@ -1,6 +1,7 @@
 import { handleApiError, ok } from "@/lib/api/http";
 import { requireAuthContext } from "@/lib/auth/session";
 import { loadDashboardBundle } from "@/lib/data/repository";
+import { getAuthoritativeTimetableSnapshot } from "@/lib/data/timetable";
 import {
   computeActualAndProjectedCgpa,
   computeAttendanceStats,
@@ -9,6 +10,8 @@ import {
 import { computeDailySpendingSeries, computeMonthlySummary } from "@/lib/domain/finance";
 import { computeHabitStreak } from "@/lib/domain/habits";
 import { formatCurrencyMinor, formatDateKeyInTz, getCurrentMonthKey, humanizeAuditAction } from "@/lib/utils";
+
+export const dynamic = "force-dynamic";
 
 function resolveEntityTarget(
   entityType: string,
@@ -161,6 +164,8 @@ export async function GET() {
       };
     });
 
+    const timetableSnapshot = getAuthoritativeTimetableSnapshot(bundle.calendarEvents, tz);
+
     return ok({
       isDemo: ctx.isDemo,
       profile: bundle.profile,
@@ -177,6 +182,7 @@ export async function GET() {
       upcomingTasks: upcomingTasks.slice(0, 6),
       upcomingEvents,
       allCalendarEvents: bundle.calendarEvents,
+      timetableSnapshot,
       attendanceWarnings: bundle.courses
         .map((c) => {
           const recs = bundle.attendanceRecords.filter((r) => r.course_id === c.id);

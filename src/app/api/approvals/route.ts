@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ApiError, handleApiError, ok } from "@/lib/api/http";
-import { requireAuthContext } from "@/lib/auth/session";
+import { persistDemoSyncCookie, requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore } from "@/lib/data/demo-store";
 import { getProfile, listTable, recordAuditLog } from "@/lib/data/repository";
 import { parseUserDateTimeToUtcIso } from "@/lib/utils";
@@ -47,7 +47,7 @@ export async function POST(req: Request) {
 
     let approval: ApprovalRequest | undefined;
     if (ctx.isDemo || !ctx.supabase) {
-      approval = getDemoStore().approvalRequests.find((a) => a.id === id);
+      approval = getDemoStore(ctx).approvalRequests.find((a) => a.id === id);
     } else {
       const { data } = await ctx.supabase
         .from("approval_requests")
@@ -62,7 +62,7 @@ export async function POST(req: Request) {
 
     if (decision === "discard") {
       if (ctx.isDemo || !ctx.supabase) {
-        const store = getDemoStore();
+        const store = getDemoStore(ctx);
         store.approvalRequests = store.approvalRequests.filter((a) => a.id !== id);
       } else {
         await ctx.supabase
@@ -153,7 +153,7 @@ export async function POST(req: Request) {
         const existingDocs = await listTable<VaultDocument>(ctx, "documents", (s) => s.documents);
         if (!existingDocs.some((d) => d.id === stagedDoc.id)) {
           if (ctx.isDemo || !ctx.supabase) {
-            getDemoStore().documents.unshift(stagedDoc);
+            getDemoStore(ctx).documents.unshift(stagedDoc);
           } else {
             await ctx.supabase.from("documents").insert(stagedDoc);
           }
@@ -199,7 +199,7 @@ export async function POST(req: Request) {
           created_at: new Date().toISOString(),
         };
         if (ctx.isDemo || !ctx.supabase) {
-          const store = getDemoStore();
+          const store = getDemoStore(ctx);
           store.transactions.unshift(tx);
           const acc = store.accounts.find((a) => a.id === targetAccountId);
           if (acc) acc.balance_minor += tx.type === "income" ? tx.amount_minor : -tx.amount_minor;
@@ -237,7 +237,7 @@ export async function POST(req: Request) {
           created_at: new Date().toISOString(),
         };
         if (ctx.isDemo || !ctx.supabase) {
-          getDemoStore().tasks.unshift(task);
+          getDemoStore(ctx).tasks.unshift(task);
         } else {
           const { error } = await ctx.supabase.from("tasks").insert(task);
           if (error) throw error;
@@ -257,8 +257,8 @@ export async function POST(req: Request) {
           category: (p.category as CalendarEvent["category"]) || "general",
         };
         if (ctx.isDemo || !ctx.supabase) {
-          getDemoStore().calendarEvents.push(ev);
-          getDemoStore().calendarEvents.sort(
+          getDemoStore(ctx).calendarEvents.push(ev);
+          getDemoStore(ctx).calendarEvents.sort(
             (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime()
           );
         } else {
@@ -281,7 +281,7 @@ export async function POST(req: Request) {
           auto_create_transaction: false,
         };
         if (ctx.isDemo || !ctx.supabase) {
-          getDemoStore().subscriptions.push(sub);
+          getDemoStore(ctx).subscriptions.push(sub);
         } else {
           const { error } = await ctx.supabase.from("subscriptions").insert(sub);
           if (error) throw error;
@@ -305,7 +305,7 @@ export async function POST(req: Request) {
           created_at: new Date().toISOString(),
         };
         if (ctx.isDemo || !ctx.supabase) {
-          getDemoStore().jobApplications.unshift(job);
+          getDemoStore(ctx).jobApplications.unshift(job);
         } else {
           const { error } = await ctx.supabase.from("job_applications").insert(job);
           if (error) throw error;
@@ -325,7 +325,7 @@ export async function POST(req: Request) {
           updated_at: new Date().toISOString(),
         };
         if (ctx.isDemo || !ctx.supabase) {
-          getDemoStore().notes.unshift(note);
+          getDemoStore(ctx).notes.unshift(note);
         } else {
           const { error } = await ctx.supabase.from("knowledge_notes").insert(note);
           if (error) throw error;
@@ -357,7 +357,7 @@ export async function POST(req: Request) {
         });
         if (events.length > 0) {
           if (ctx.isDemo || !ctx.supabase) {
-            const store = getDemoStore();
+            const store = getDemoStore(ctx);
             store.calendarEvents.push(...events);
             store.calendarEvents.sort(
               (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime()
@@ -389,7 +389,7 @@ export async function POST(req: Request) {
           notes: String(p.notes || "Approved via LifeAI"),
         };
         if (ctx.isDemo || !ctx.supabase) {
-          const store = getDemoStore();
+          const store = getDemoStore(ctx);
           const idx = store.habitLogs.findIndex(
             (l) => l.habit_id === habitId && l.log_date === logDate
           );
@@ -421,7 +421,7 @@ export async function POST(req: Request) {
             ...(Array.isArray(updates.tags) ? { tags: updates.tags as string[] } : {}),
           };
           if (ctx.isDemo || !ctx.supabase) {
-            const target = getDemoStore().tasks.find((t) => t.id === entityId);
+            const target = getDemoStore(ctx).tasks.find((t) => t.id === entityId);
             if (target) Object.assign(target, patch);
           } else {
             const { error } = await ctx.supabase
@@ -441,7 +441,7 @@ export async function POST(req: Request) {
             updated_at: new Date().toISOString(),
           };
           if (ctx.isDemo || !ctx.supabase) {
-            const target = getDemoStore().notes.find((n) => n.id === entityId);
+            const target = getDemoStore(ctx).notes.find((n) => n.id === entityId);
             if (target) Object.assign(target, patch);
           } else {
             const { error } = await ctx.supabase
@@ -458,7 +458,7 @@ export async function POST(req: Request) {
             ...(typeof updates.title === "string" ? { title: updates.title } : {}),
           };
           if (ctx.isDemo || !ctx.supabase) {
-            const target = getDemoStore().calendarEvents.find((ev) => ev.id === entityId);
+            const target = getDemoStore(ctx).calendarEvents.find((ev) => ev.id === entityId);
             if (target) Object.assign(target, patch);
           } else {
             const { error } = await ctx.supabase
@@ -488,7 +488,7 @@ export async function POST(req: Request) {
           created_at: new Date().toISOString(),
         };
         if (ctx.isDemo || !ctx.supabase) {
-          getDemoStore().entityLinks.unshift(link);
+          getDemoStore(ctx).entityLinks.unshift(link);
         } else {
           await ctx.supabase.from("entity_links").insert(link);
         }
@@ -519,6 +519,7 @@ export async function POST(req: Request) {
         metadata: { source: approval.source },
       });
 
+      await persistDemoSyncCookie(ctx);
       return ok({ approval, executedResult });
     } catch (execErr) {
       await rollbackClaim();

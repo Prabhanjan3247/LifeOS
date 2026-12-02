@@ -5,15 +5,21 @@ import {
   AlertTriangle,
   Ban,
   Calendar,
+  CalendarOff,
   CheckCircle2,
   Clock,
   Pencil,
+  Radio,
   Sparkles,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import { Input, Select } from "@/components/ui/input";
+import {
+  extractFacultyFromDescription,
+  getAuthoritativeTimetableSnapshot,
+} from "@/lib/data/timetable";
 import { getCourseAccentColor } from "@/lib/domain/academic";
 import {
   formatDateKeyInTz,
@@ -21,185 +27,28 @@ import {
   toDateTimeLocalInput,
   zonedDateTimeToUtcIso,
 } from "@/lib/utils";
-import type { CalendarEvent, Course } from "@/types/lifeos";
+import type { Assessment, CalendarEvent, Course } from "@/types/lifeos";
 
-export function extractFacultyFromEventDescription(description?: string): string {
-  if (!description) return "";
-  const facLine = description
-    .split("\n")
-    .find((l) => /^faculty\s*:/i.test(l.trim()));
-  if (!facLine) return "";
-  return facLine.replace(/^faculty\s*:\s*/i, "").trim();
-}
+export const extractFacultyFromEventDescription = extractFacultyFromDescription;
+export const computeTimetableInsights = getAuthoritativeTimetableSnapshot;
 
 function getHm24InTz(isoDate: string, timezone: string): string {
   const local = toDateTimeLocalInput(isoDate, timezone);
   return local.length >= 16 ? local.slice(11, 16) : isoDate.slice(11, 16);
 }
 
-export function computeTimetableInsights(
-  events: CalendarEvent[],
-  timezone: string = "Asia/Kolkata",
-  now: Date = new Date()
-) {
-  const todayKey = formatDateKeyInTz(now, timezone);
-  const nowMs = now.getTime();
-
-  const allImportedEvents = events.filter(
-    (e) => e.source === "smart_import" && Boolean(e.timetable_slot_key)
-  );
-  const hasTimetableImported = allImportedEvents.length > 0;
-
-  const activeEvents = events.filter((e) => !e.is_cancelled);
-  const importedClasses = activeEvents.filter(
-    (e) => e.source === "smart_import" && Boolean(e.timetable_slot_key)
-  );
-
-  const todaysEvents = activeEvents
-    .filter((e) => formatDateKeyInTz(e.start_at, timezone) === todayKey)
-    .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
-
-  const todaysClasses = todaysEvents.filter(
-    (e) => e.source === "smart_import" && Boolean(e.timetable_slot_key)
-  );
-
-  const nextClass =
-    todaysClasses.find((c) => new Date(c.start_at).getTime() > nowMs) ??
-    importedClasses
-      .filter((c) => new Date(c.start_at).getTime() > nowMs)
-      .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime())[0] ??
-    null;
-
-  const upcomingLabs = importedClasses
-    .filter(
-      (c) =>
-        new Date(c.end_at).getTime() >= nowMs &&
-        (/\blab(?:oratory)?\b|\bproject\b/i.test(c.title) || /\(LAB\)/i.test(c.description || ""))
-    )
-    .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime())
-    .slice(0, 4);
-
-  // Free periods between 08:00 and 16:30 among today's classes
-  const freePeriods: Array<{ start: string; end: string; minutes: number }> = [];
-  if (todaysClasses.length > 0) {
-    for (let i = 0; i + 1 < todaysClasses.length; i += 1) {
-      const gapStart = new Date(todaysClasses[i].end_at);
-      const gapEnd = new Date(todaysClasses[i + 1].start_at);
-      const diffMins = Math.round((gapEnd.getTime() - gapStart.getTime()) / 60_000);
-      if (diffMins >= 25) {
-        freePeriods.push({
-          start: formatTimeInTz(gapStart.toISOString(), timezone),
-          end: formatTimeInTz(gapEnd.toISOString(), timezone),
-          minutes: diffMins,
-        });
-      }
-    }
-  }
-
-  // Conflict detection on same-day overlapping active events
-  const conflicts: Array<{ a: string; b: string; day: string }> = [];
-  const next14DaysMs = nowMs + 14 * 86_400_000;
-  const horizonEvents = activeEvents
-    .filter((e) => {
-      const s = new Date(e.start_at).getTime();
-      return s >= nowMs - 86_400_000 && s <= next14DaysMs;
-    })
-    .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
-
-  for (let i = 0; i + 1 < horizonEvents.length; i += 1) {
-    const a = horizonEvents[i];
-    const b = horizonEvents[i + 1];
-    if (new Date(a.end_at).getTime() > new Date(b.start_at).getTime()) {
-      conflicts.push({
-        a: a.title,
-        b: b.title,
-        day: formatDateKeyInTz(a.start_at, timezone),
-      });
-    }
-  }
-
-  // Weekly unique timetable slots
-  const weekUnique = new Map<
-    string,
-    {
-      slotKey: string;
-      weekday: string;
-      courseCode: string;
-      title: string;
-      faculty: string;
-      startTime: string;
-      endTime: string;
-      startTime24: string;
-      endTime24: string;
-      location: string;
-      representativeEvent: CalendarEvent;
-    }
-  >();
-  for (const ev of importedClasses) {
-    const key = ev.timetable_slot_key || ev.id;
-    const isUpcoming = new Date(ev.end_at).getTime() >= nowMs;
-    const prev = weekUnique.get(key);
-    if (prev && !isUpcoming) continue;
-    if (prev && new Date(prev.representativeEvent.end_at).getTime() >= nowMs) continue;
-
-    const parts = key.split(":");
-    const weekdayFromSlotKey =
-      parts.find((p) =>
-        /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)$/i.test(p)
-      ) ?? ev.recurrence_rule?.replace("WEEKLY:", "");
-    const weekday =
-      weekdayFromSlotKey ||
-      new Intl.DateTimeFormat("en-US", { timeZone: timezone, weekday: "long" }).format(
-        new Date(ev.start_at)
-      );
-
-    weekUnique.set(key, {
-      slotKey: key,
-      weekday,
-      courseCode: ev.course_code || "",
-      title: ev.title,
-      faculty: extractFacultyFromEventDescription(ev.description),
-      startTime: formatTimeInTz(ev.start_at, timezone),
-      endTime: formatTimeInTz(ev.end_at, timezone),
-      startTime24: getHm24InTz(ev.start_at, timezone),
-      endTime24: getHm24InTz(ev.end_at, timezone),
-      location: ev.location || "",
-      representativeEvent: ev,
-    });
-  }
-
-  // Next 7 days count
-  const weekEndMs = nowMs + 7 * 86_400_000;
-  const weeklyClassCount = importedClasses.filter((c) => {
-    const ms = new Date(c.start_at).getTime();
-    return ms >= nowMs - 3600_000 && ms <= weekEndMs;
-  }).length;
-
-  return {
-    todayKey,
-    hasTimetableImported,
-    todaysClasses,
-    nextClass,
-    upcomingLabs,
-    freePeriods,
-    conflicts,
-    dailyClassCount: todaysClasses.length,
-    weeklyClassCount,
-    weeklySlots: Array.from(weekUnique.values()).sort((a, b) =>
-      a.startTime24.localeCompare(b.startTime24)
-    ),
-  };
-}
-
 export function TimetableInsightsPanel({
   events,
   courses = [],
+  assessments = [],
   timezone = "Asia/Kolkata",
   onMarkClassAttendance,
   onUpdateClassSlot,
+  onHolidayException,
 }: {
   events: CalendarEvent[];
   courses?: Course[];
+  assessments?: Assessment[];
   timezone?: string;
   onMarkClassAttendance?: (
     courseId: string,
@@ -209,6 +58,7 @@ export function TimetableInsightsPanel({
   onUpdateClassSlot?: (
     eventId: string,
     updates: {
+      scope?: "single" | "future" | "series";
       title?: string;
       start_at?: string;
       end_at?: string;
@@ -217,15 +67,23 @@ export function TimetableInsightsPanel({
       is_cancelled?: boolean;
     }
   ) => Promise<void>;
+  onHolidayException?: (dateYmd: string, reason: string) => Promise<void>;
 }) {
   const insights = React.useMemo(
-    () => computeTimetableInsights(events, timezone),
+    () => getAuthoritativeTimetableSnapshot(events, timezone),
     [events, timezone]
   );
 
   const [courseFilter, setCourseFilter] = React.useState<string>("all");
+  const [holidayDate, setHolidayDate] = React.useState<string>(() =>
+    formatDateKeyInTz(new Date(), timezone)
+  );
+  const [holidayReason, setHolidayReason] = React.useState("University Holiday");
+  const [savingHoliday, setSavingHoliday] = React.useState(false);
+
   const [editingSlot, setEditingSlot] = React.useState<{
     event: CalendarEvent;
+    scope: "single" | "future" | "series";
     title: string;
     dateYmd: string;
     startHm: string;
@@ -248,6 +106,23 @@ export function TimetableInsightsPanel({
   }, [insights.nextClass]);
 
   const weekdaysOrder = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+  // Map courses that have an upcoming exam within 14 days
+  const upcomingExamByCourseCode = React.useMemo(() => {
+    const map = new Map<string, string>();
+    const nowMs = Date.now();
+    const limitMs = nowMs + 14 * 86_400_000;
+    for (const a of assessments) {
+      if (!a.due_at || a.status === "completed") continue;
+      const ms = new Date(a.due_at).getTime();
+      if (ms < nowMs || ms > limitMs) continue;
+      const c = courses.find((x) => x.id === a.course_id);
+      if (c) {
+        map.set(c.code.toUpperCase(), `${a.title} (${formatDateKeyInTz(a.due_at, timezone)})`);
+      }
+    }
+    return map;
+  }, [assessments, courses, timezone]);
 
   const filteredWeeklySlots = React.useMemo(() => {
     if (courseFilter === "all") return insights.weeklySlots;
@@ -287,12 +162,13 @@ export function TimetableInsightsPanel({
   function openSlotEditor(ev: CalendarEvent) {
     setEditingSlot({
       event: ev,
+      scope: "single",
       title: ev.title,
       dateYmd: formatDateKeyInTz(ev.start_at, timezone),
       startHm: getHm24InTz(ev.start_at, timezone),
       endHm: getHm24InTz(ev.end_at, timezone),
       location: ev.location || "",
-      faculty: extractFacultyFromEventDescription(ev.description),
+      faculty: extractFacultyFromDescription(ev.description),
     });
   }
 
@@ -310,6 +186,7 @@ export function TimetableInsightsPanel({
         baseDesc.push(`Faculty: ${editingSlot.faculty.trim()}`);
       }
       await onUpdateClassSlot(editingSlot.event.id, {
+        scope: editingSlot.scope,
         title: editingSlot.title.trim(),
         start_at: startIso,
         end_at: endIso,
@@ -335,23 +212,41 @@ export function TimetableInsightsPanel({
               ? "No timetable imported yet"
               : insights.dailyClassCount === 0
                 ? "No classes today"
-                : `${insights.weeklyClassCount} class(es) scheduled this week`}
+                : `${insights.remainingClassesToday.length} remaining today • ${insights.weeklyClassCount} this week`}
           </div>
         </div>
 
         <div className="rounded-xl border border-border bg-card p-3 space-y-1">
           <div className="text-muted-foreground flex items-center gap-1">
-            <Clock className="h-3.5 w-3.5 text-sky-500" /> Next Class
+            {insights.currentClass ? (
+              <Radio className="h-3.5 w-3.5 text-emerald-500 animate-pulse" />
+            ) : (
+              <Clock className="h-3.5 w-3.5 text-sky-500" />
+            )}
+            {insights.currentClass ? "Current Class (Live Now)" : "Next Class"}
           </div>
-          {insights.nextClass ? (
+          {insights.currentClass ? (
+            <>
+              <div className="font-semibold line-clamp-1">{insights.currentClass.title}</div>
+              <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                {formatTimeInTz(insights.currentClass.start_at, timezone)}–
+                {formatTimeInTz(insights.currentClass.end_at, timezone)} • Ongoing
+              </div>
+              {insights.nextClass && insights.nextClass.id !== insights.currentClass.id && (
+                <div className="text-[10px] text-muted-foreground truncate">
+                  Next: {insights.nextClass.title} ({nextCountdown})
+                </div>
+              )}
+            </>
+          ) : insights.nextClass ? (
             <>
               <div className="font-semibold line-clamp-1">{insights.nextClass.title}</div>
               <div className="text-[11px] text-primary font-medium">
                 {formatTimeInTz(insights.nextClass.start_at, timezone)} • {nextCountdown}
               </div>
-              {extractFacultyFromEventDescription(insights.nextClass.description) && (
+              {extractFacultyFromDescription(insights.nextClass.description) && (
                 <div className="text-[10px] text-muted-foreground truncate">
-                  {extractFacultyFromEventDescription(insights.nextClass.description)}
+                  {extractFacultyFromDescription(insights.nextClass.description)}
                 </div>
               )}
             </>
@@ -421,15 +316,25 @@ export function TimetableInsightsPanel({
                   c.code.toUpperCase() === cls.course_code.toUpperCase()
               );
               const accent = getCourseAccentColor(cls.course_code || cls.title);
-              const faculty = extractFacultyFromEventDescription(cls.description);
+              const faculty = extractFacultyFromDescription(cls.description);
+              const isCurrent = insights.currentClass?.id === cls.id;
               return (
                 <div
                   key={cls.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2"
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 ${
+                    isCurrent ? "border-emerald-500/60 bg-emerald-500/5" : "border-border"
+                  }`}
                   style={{ borderLeftWidth: "4px", borderLeftColor: accent }}
                 >
                   <div>
-                    <div className="font-semibold">{cls.title}</div>
+                    <div className="flex items-center gap-2 font-semibold">
+                      <span>{cls.title}</span>
+                      {isCurrent && (
+                        <Badge variant="success" className="text-[10px]">
+                          LIVE NOW
+                        </Badge>
+                      )}
+                    </div>
                     <div className="text-[11px] text-muted-foreground">
                       {formatTimeInTz(cls.start_at, timezone)}–{formatTimeInTz(cls.end_at, timezone)}
                       {faculty ? ` • ${faculty}` : ""}
@@ -505,13 +410,51 @@ export function TimetableInsightsPanel({
 
       {insights.weeklySlots.length > 0 && (
         <Card>
-          <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <CardTitle className="text-base">Weekly Class Timetable</CardTitle>
-              <CardDescription>
-                Complete weekly grid, course-wise schedule filter, and editable class slots
-              </CardDescription>
+          <CardHeader className="flex flex-col gap-3">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <CardTitle className="text-base">Weekly Class Timetable</CardTitle>
+                <CardDescription>
+                  Weekdays as columns, time slots as rows ({insights.totalOccurrences} scheduled occurrences)
+                </CardDescription>
+              </div>
+              {onHolidayException && (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <Input
+                    type="date"
+                    aria-label="Holiday Exception Date"
+                    value={holidayDate}
+                    onChange={(e) => setHolidayDate(e.target.value)}
+                    className="h-7 w-34 text-[11px]"
+                  />
+                  <Input
+                    aria-label="Holiday Reason"
+                    placeholder="Holiday reason"
+                    value={holidayReason}
+                    onChange={(e) => setHolidayReason(e.target.value)}
+                    className="h-7 w-36 text-[11px]"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={savingHoliday}
+                    onClick={async () => {
+                      setSavingHoliday(true);
+                      try {
+                        await onHolidayException(holidayDate, holidayReason || "Holiday");
+                      } finally {
+                        setSavingHoliday(false);
+                      }
+                    }}
+                    className="h-7 text-[11px]"
+                  >
+                    <CalendarOff className="h-3.5 w-3.5" /> Mark Holiday
+                  </Button>
+                </div>
+              )}
             </div>
+
             {uniqueCourseCodes.length > 0 && (
               <div className="flex flex-wrap gap-1.5 text-[11px]">
                 <Button
@@ -541,57 +484,65 @@ export function TimetableInsightsPanel({
             )}
           </CardHeader>
           <CardContent className="space-y-4 text-xs">
-            {/* Complete Weekly Grid Table */}
+            {/* Complete Weekly Grid Table: Weekdays as Columns, Time Slots as Rows (Priority 4) */}
             {distinctPeriods.length > 0 && (
               <div className="overflow-x-auto rounded-xl border border-border">
-                <table className="w-full min-w-[680px] text-left text-[11px]">
+                <table className="w-full min-w-[720px] text-left text-[11px]">
                   <thead className="bg-muted/50 text-muted-foreground">
                     <tr>
-                      <th className="p-2 font-semibold">Day</th>
-                      {distinctPeriods.map((p) => (
-                        <th key={`${p.startTime24}-${p.endTime24}`} className="p-2 font-semibold">
-                          {p.label}
+                      <th className="p-2 font-semibold w-32">Time Slot</th>
+                      {weekdaysOrder.map((day) => (
+                        <th key={day} className="p-2 font-semibold border-l border-border/50">
+                          {day}
                         </th>
                       ))}
                     </tr>
                   </thead>
                   <tbody>
-                    {weekdaysOrder.map((day) => {
-                      const daySlots = filteredWeeklySlots.filter(
-                        (s) => s.weekday.toLowerCase() === day.toLowerCase()
-                      );
-                      return (
-                        <tr key={day} className="border-t border-border">
-                          <td className="p-2 font-semibold whitespace-nowrap bg-muted/20">{day}</td>
-                          {distinctPeriods.map((p) => {
-                            const match = daySlots.find(
-                              (s) =>
-                                s.startTime24 === p.startTime24 && s.endTime24 === p.endTime24
-                            );
-                            if (!match) {
-                              return (
-                                <td
-                                  key={`${day}-${p.startTime24}`}
-                                  className="p-2 text-center text-[10px] text-muted-foreground/60 border-l border-border/50"
-                                >
-                                  Free
-                                </td>
-                              );
-                            }
-                            const accent = getCourseAccentColor(match.courseCode || match.title);
+                    {distinctPeriods.map((p) => (
+                      <tr key={`${p.startTime24}-${p.endTime24}`} className="border-t border-border">
+                        <td className="p-2 font-mono font-semibold whitespace-nowrap bg-muted/20">
+                          {p.label}
+                        </td>
+                        {weekdaysOrder.map((day) => {
+                          const match = filteredWeeklySlots.find(
+                            (s) =>
+                              s.weekday.toLowerCase() === day.toLowerCase() &&
+                              s.startTime24 === p.startTime24 &&
+                              s.endTime24 === p.endTime24
+                          );
+                          if (!match) {
                             return (
                               <td
                                 key={`${day}-${p.startTime24}`}
-                                className="p-1.5 border-l border-border/50 align-top"
+                                className="p-2 text-center text-[10px] text-muted-foreground/60 border-l border-border/50"
                               >
-                                <div
-                                  className="rounded-lg border border-border bg-card p-1.5 space-y-0.5"
-                                  style={{ borderLeftWidth: "3px", borderLeftColor: accent }}
-                                >
-                                  <div className="flex items-center justify-between gap-1">
-                                    <span className="font-mono font-semibold text-[10px]">
-                                      {match.courseCode}
-                                    </span>
+                                Free Period
+                              </td>
+                            );
+                          }
+                          const accent = getCourseAccentColor(match.courseCode || match.title);
+                          const examHint = match.courseCode
+                            ? upcomingExamByCourseCode.get(match.courseCode.toUpperCase())
+                            : undefined;
+                          const typeLabel = match.classType === "lab" ? "Lab" : match.classType === "elective" ? "Elective" : "Theory";
+                          return (
+                            <td
+                              key={`${day}-${p.startTime24}`}
+                              className="p-1.5 border-l border-border/50 align-top"
+                            >
+                              <div
+                                className="rounded-lg border border-border bg-card p-1.5 space-y-0.5"
+                                style={{ borderLeftWidth: "3px", borderLeftColor: accent }}
+                              >
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="font-mono font-semibold text-[10px]">
+                                    {match.courseCode}
+                                  </span>
+                                  <div className="flex items-center gap-1">
+                                    <Badge variant="outline" className="px-1 py-0 text-[9px]">
+                                      {typeLabel}
+                                    </Badge>
                                     {onUpdateClassSlot && (
                                       <button
                                         type="button"
@@ -603,32 +554,37 @@ export function TimetableInsightsPanel({
                                       </button>
                                     )}
                                   </div>
-                                  <div className="line-clamp-2 font-medium leading-tight">
-                                    {match.title.replace(`${match.courseCode} — `, "")}
-                                  </div>
-                                  {match.faculty && (
-                                    <div className="truncate text-[10px] text-muted-foreground">
-                                      {match.faculty}
-                                    </div>
-                                  )}
-                                  {match.location && (
-                                    <div className="text-[10px] text-muted-foreground">
-                                      {match.location}
-                                    </div>
-                                  )}
                                 </div>
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      );
-                    })}
+                                <div className="line-clamp-2 font-medium leading-tight">
+                                  {match.title.replace(`${match.courseCode} — `, "")}
+                                </div>
+                                {match.faculty && (
+                                  <div className="truncate text-[10px] text-muted-foreground">
+                                    {match.faculty}
+                                  </div>
+                                )}
+                                {match.location && (
+                                  <div className="text-[10px] text-muted-foreground">
+                                    {match.location}
+                                  </div>
+                                )}
+                                {examHint && (
+                                  <div className="rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-medium text-amber-800 dark:text-amber-300 truncate">
+                                    Exam: {examHint}
+                                  </div>
+                                )}
+                              </div>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
             )}
 
-            {/* Day-by-Day Cards with Quick Edit & Cancel */}
+            {/* Day-by-Day Summary Cards with Quick Edit */}
             <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
               {weekdaysOrder.map((day) => {
                 const daySlots = filteredWeeklySlots.filter(
@@ -657,7 +613,7 @@ export function TimetableInsightsPanel({
                             </span>
                             <div className="flex items-center gap-1">
                               <Badge variant="secondary" className="text-[10px]">
-                                Imported Class
+                                {slot.classType === "lab" ? "Lab" : "Theory"} ({slot.occurrenceCount}w)
                               </Badge>
                               {onUpdateClassSlot && (
                                 <Button
@@ -690,7 +646,7 @@ export function TimetableInsightsPanel({
         </Card>
       )}
 
-      {/* Editable Class Slot Modal */}
+      {/* Editable Class Slot & Recurring Series Modal */}
       {editingSlot && onUpdateClassSlot && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
@@ -712,6 +668,26 @@ export function TimetableInsightsPanel({
                 ✕
               </button>
             </div>
+            {editingSlot.event.timetable_slot_key && (
+              <label className="block space-y-1">
+                <span className="text-[11px] text-muted-foreground">Apply Change Scope</span>
+                <Select
+                  aria-label="Apply Change Scope"
+                  value={editingSlot.scope}
+                  onChange={(e) =>
+                    setEditingSlot((prev) =>
+                      prev
+                        ? { ...prev, scope: e.target.value as "single" | "future" | "series" }
+                        : null
+                    )
+                  }
+                >
+                  <option value="single">This occurrence only</option>
+                  <option value="future">This &amp; future occurrences</option>
+                  <option value="series">Entire recurring series</option>
+                </Select>
+              </label>
+            )}
             <label className="block space-y-1">
               <span className="text-[11px] text-muted-foreground">Class Title</span>
               <Input
@@ -786,7 +762,10 @@ export function TimetableInsightsPanel({
                 onClick={async () => {
                   setSavingEdit(true);
                   try {
-                    await onUpdateClassSlot(editingSlot.event.id, { is_cancelled: true });
+                    await onUpdateClassSlot(editingSlot.event.id, {
+                      scope: editingSlot.scope,
+                      is_cancelled: true,
+                    });
                     setEditingSlot(null);
                   } finally {
                     setSavingEdit(false);

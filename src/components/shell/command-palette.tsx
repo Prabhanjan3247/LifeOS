@@ -13,6 +13,7 @@ import {
   GraduationCap,
   LayoutDashboard,
   Link2,
+  Loader2,
   Plus,
   Search,
   Settings,
@@ -59,6 +60,8 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const router = useRouter();
   const [query, setQuery] = React.useState("");
+  const [settledQuery, setSettledQuery] = React.useState("");
+  const [searching, setSearching] = React.useState(false);
   const [results, setResults] = React.useState<SearchResult[]>([]);
 
   React.useEffect(() => {
@@ -73,26 +76,45 @@ export function CommandPalette({
   }, [open, onOpenChange]);
 
   React.useEffect(() => {
-    if (!query.trim()) {
+    const trimmed = query.trim();
+    if (!trimmed) {
       setResults([]);
+      setSettledQuery("");
+      setSearching(false);
       return;
     }
+
+    const controller = new AbortController();
+    setSearching(true);
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch(`/api/search?q=${encodeURIComponent(query.trim())}`);
+        const res = await fetch(`/api/search?q=${encodeURIComponent(trimmed)}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
         const json = await res.json();
-        if (json.ok) setResults(json.data.results || []);
+        if (json.ok) {
+          setResults(json.data.results || []);
+        }
       } catch {
-        // ignore transient search errors
+        // ignore abort or transient errors
+      } finally {
+        setSettledQuery(trimmed);
+        setSearching(false);
       }
     }, 180);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [query]);
 
   function navigate(href: string) {
     onOpenChange(false);
     router.push(href);
   }
+
+  const isLoadingQuery = Boolean(query.trim()) && (searching || query.trim() !== settledQuery);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -104,15 +126,24 @@ export function CommandPalette({
             <Command.Input
               value={query}
               onValueChange={setQuery}
-              placeholder="Search records, jump to modules, or run an action..."
+              placeholder="Search records, classes, or jump to modules..."
               className="flex h-11 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
             />
+            {isLoadingQuery && (
+              <Loader2 className="ml-2 h-4 w-4 animate-spin text-muted-foreground" />
+            )}
           </div>
 
           <Command.List className="max-h-80 overflow-y-auto p-2 space-y-2">
-            <Command.Empty className="py-6 text-center text-xs text-muted-foreground">
-              No matching commands or records.
-            </Command.Empty>
+            {isLoadingQuery ? (
+              <div className="py-6 text-center text-xs text-muted-foreground">
+                Searching workspace...
+              </div>
+            ) : (
+              <Command.Empty className="py-6 text-center text-xs text-muted-foreground">
+                No matching commands or records.
+              </Command.Empty>
+            )}
 
             <Command.Group heading="Quick Actions" className="text-[11px] font-medium text-muted-foreground px-2">
               <Command.Item
@@ -123,7 +154,7 @@ export function CommandPalette({
                 className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-sm text-foreground aria-selected:bg-muted"
               >
                 <Plus className="h-4 w-4 text-indigo-500" />
-                Quick Add Transaction / Task / Note
+                Quick Add Transaction / Task / Event / Note
               </Command.Item>
               <Command.Item
                 onSelect={() => {
@@ -142,15 +173,15 @@ export function CommandPalette({
                 {results.map((r) => (
                   <Command.Item
                     key={`${r.module}-${r.id}`}
-                    value={`${r.title} ${r.subtitle} ${r.module}`}
+                    value={`${r.title} ${r.subtitle} ${r.module} ${query}`}
                     onSelect={() => navigate(r.href)}
-                    className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-2 text-sm text-foreground aria-selected:bg-muted"
+                    className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-2 text-sm text-foreground aria-selected:bg-muted"
                   >
-                    <div>
-                      <div className="font-medium">{r.title}</div>
-                      <div className="text-xs text-muted-foreground">{r.subtitle}</div>
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">{r.title}</div>
+                      <div className="text-xs text-muted-foreground truncate">{r.subtitle}</div>
                     </div>
-                    <span className="text-[11px] text-indigo-500">{r.module}</span>
+                    <span className="text-[11px] text-primary shrink-0">{r.module}</span>
                   </Command.Item>
                 ))}
               </Command.Group>

@@ -125,7 +125,7 @@ export async function POST(req: Request) {
         is_active: true,
       };
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().habits.push(habit);
+        getDemoStore(ctx).habits.push(habit);
       } else {
         const { error } = await ctx.supabase.from("habits").insert(habit);
         if (error) throw error;
@@ -135,7 +135,7 @@ export async function POST(req: Request) {
 
     if (body.kind === "update_habit") {
       if (ctx.isDemo || !ctx.supabase) {
-        const habit = getDemoStore().habits.find((h) => h.id === body.id);
+        const habit = getDemoStore(ctx).habits.find((h) => h.id === body.id);
         if (!habit) throw new ApiError(404, "NOT_FOUND", "Habit not found.");
         if (body.name !== undefined) habit.name = body.name;
         if (body.frequency !== undefined) habit.frequency = body.frequency;
@@ -164,7 +164,7 @@ export async function POST(req: Request) {
 
     if (body.kind === "toggle_log") {
       if (ctx.isDemo || !ctx.supabase) {
-        const logs = getDemoStore().habitLogs;
+        const logs = getDemoStore(ctx).habitLogs;
         const existing = logs.find(
           (l) => l.habit_id === body.habit_id && l.log_date.slice(0, 10) === body.log_date
         );
@@ -228,7 +228,7 @@ export async function POST(req: Request) {
         status: "active",
       };
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().personalGoals.push(goal);
+        getDemoStore(ctx).personalGoals.push(goal);
       } else {
         const { error } = await ctx.supabase.from("personal_goals").insert(goal);
         if (error) throw error;
@@ -238,7 +238,7 @@ export async function POST(req: Request) {
 
     if (body.kind === "update_goal") {
       if (ctx.isDemo || !ctx.supabase) {
-        const g = getDemoStore().personalGoals.find((x) => x.id === body.id);
+        const g = getDemoStore(ctx).personalGoals.find((x) => x.id === body.id);
         if (!g) throw new ApiError(404, "NOT_FOUND", "Goal not found.");
         if (body.progress_pct !== undefined) g.progress_pct = body.progress_pct;
         if (body.status !== undefined) g.status = body.status;
@@ -269,7 +269,7 @@ export async function POST(req: Request) {
       reflection: body.reflection,
     };
     if (ctx.isDemo || !ctx.supabase) {
-      const store = getDemoStore();
+      const store = getDemoStore(ctx);
       const idx = store.routineJournals.findIndex((j) => j.entry_date === body.entry_date);
       if (idx >= 0) store.routineJournals[idx] = journal;
       else store.routineJournals.unshift(journal);

@@ -15,15 +15,15 @@ export const SYNTHETIC_ACADEMIC_SAMPLES: SyntheticAcademicSample[] = [
     title: "My Courses (Sample Sem-5)",
     docType: "my_courses",
     fileName: "sample-my-courses-sem5.txt",
-    description: "5 synthetic enrolled courses (CC & EC types, anonymized)",
+    description: "5 synthetic enrolled courses matching Sample Timetable (CC & EC, anonymized)",
     text: `My Courses
 Select Semester Sem-5
-Course Code | Course Title | Course Type | Status | Action
-UE24EC341A | Digital Communication | CC | Enrolled
-UE24EC342AB3 | Linear Integrated Circuits | EC | Enrolled
-UE24EC343AB1 | Verification of Digital Systems | EC | Enrolled
-UE24EC351A | Computer Communication Networks | CC | Enrolled
-UE24EC352A | Computer Organization and Design | CC | Enrolled`,
+Course Code | Course Title | Course Type | Status | Credits
+UE24EC341A | Digital Communication | CC | Enrolled | 4
+UE24EC342AB3 | Linear Integrated Circuits | EC | Enrolled | 4
+UE24EC343AB1 | Verification of Digital Systems | EC | Enrolled | 4
+UE24EC351A | Computer Communication Networks | CC | Enrolled | 5
+UE24EC352A | Computer Organization and Design | CC | Enrolled | 4`,
   },
   {
     id: "sample-timetable",

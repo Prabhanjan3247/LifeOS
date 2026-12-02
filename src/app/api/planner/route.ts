@@ -119,7 +119,7 @@ export async function GET() {
     const syllabusProgressPct =
       syllabusTotal > 0 ? Math.round((syllabusDone / syllabusTotal) * 100) : null;
 
-    const weeklyFocusMinutes = (ctx.isDemo ? getDemoStore().focusSessions : [])
+    const weeklyFocusMinutes = (ctx.isDemo ? getDemoStore(ctx).focusSessions : [])
       .filter((fs) => new Date(fs.started_at).getTime() >= Date.now() - 7 * 86400_000)
       .reduce((acc, fs) => acc + fs.duration_minutes, 0);
 
@@ -247,7 +247,7 @@ export async function POST(req: Request) {
           created_at: now.toISOString(),
         };
         if (ctx.isDemo || !ctx.supabase) {
-          getDemoStore().approvalRequests.unshift(approval);
+          getDemoStore(ctx).approvalRequests.unshift(approval);
         } else {
           await ctx.supabase.from("approval_requests").insert(approval);
         }
@@ -313,7 +313,7 @@ export async function POST(req: Request) {
           created_at: now.toISOString(),
         };
         if (ctx.isDemo || !ctx.supabase) {
-          getDemoStore().approvalRequests.unshift(approval);
+          getDemoStore(ctx).approvalRequests.unshift(approval);
         } else {
           await ctx.supabase.from("approval_requests").insert(approval);
         }
@@ -408,7 +408,7 @@ export async function POST(req: Request) {
         created_at: now.toISOString(),
       };
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().approvalRequests.unshift(approval);
+        getDemoStore(ctx).approvalRequests.unshift(approval);
       } else {
         await ctx.supabase.from("approval_requests").insert(approval);
       }

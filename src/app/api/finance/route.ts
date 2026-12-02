@@ -232,7 +232,7 @@ export async function POST(req: Request) {
         created_at: new Date().toISOString(),
       };
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().accounts.push(record);
+        getDemoStore(ctx).accounts.push(record);
       } else {
         const { error } = await ctx.supabase.from("financial_accounts").insert(record);
         if (error) throw error;
@@ -254,7 +254,7 @@ export async function POST(req: Request) {
       if (body.balance_minor !== undefined) updates.balance_minor = body.balance_minor;
 
       if (ctx.isDemo || !ctx.supabase) {
-        const acc = getDemoStore().accounts.find((a) => a.id === body.id);
+        const acc = getDemoStore(ctx).accounts.find((a) => a.id === body.id);
         if (!acc) throw new ApiError(404, "NOT_FOUND", "Account not found.");
         Object.assign(acc, updates);
         await recordAuditLog(ctx, {
@@ -291,7 +291,7 @@ export async function POST(req: Request) {
         is_system: false,
       };
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().categories.push(category);
+        getDemoStore(ctx).categories.push(category);
       } else {
         const { error } = await ctx.supabase.from("categories").insert(category);
         if (error) throw error;
@@ -366,7 +366,7 @@ export async function POST(req: Request) {
           : -body.amount_minor;
 
       if (ctx.isDemo || !ctx.supabase) {
-        const store = getDemoStore();
+        const store = getDemoStore(ctx);
         store.transactions.unshift(tx);
         if (tx.status === "cleared") {
           const fromAcc = store.accounts.find((a) => a.id === tx.account_id);
@@ -436,7 +436,7 @@ export async function POST(req: Request) {
         alert_threshold_pct: body.alert_threshold_pct,
       };
       if (ctx.isDemo || !ctx.supabase) {
-        const store = getDemoStore();
+        const store = getDemoStore(ctx);
         const idx = store.budgets.findIndex(
           (b) => b.month_key === body.month_key && b.category_id === body.category_id
         );
@@ -476,7 +476,7 @@ export async function POST(req: Request) {
         notes: body.notes,
       };
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().savingsGoals.push(goal);
+        getDemoStore(ctx).savingsGoals.push(goal);
       } else {
         const { error } = await ctx.supabase.from("savings_goals").insert(goal);
         if (error) throw error;
@@ -493,7 +493,7 @@ export async function POST(req: Request) {
       if (body.notes !== undefined) updates.notes = body.notes;
 
       if (ctx.isDemo || !ctx.supabase) {
-        const goal = getDemoStore().savingsGoals.find((g) => g.id === body.id);
+        const goal = getDemoStore(ctx).savingsGoals.find((g) => g.id === body.id);
         if (!goal) throw new ApiError(404, "NOT_FOUND", "Savings goal not found.");
         Object.assign(goal, updates);
         return ok({ goal });
@@ -511,7 +511,7 @@ export async function POST(req: Request) {
 
     if (body.kind === "contribute_goal") {
       if (ctx.isDemo || !ctx.supabase) {
-        const goal = getDemoStore().savingsGoals.find((g) => g.id === body.goal_id);
+        const goal = getDemoStore(ctx).savingsGoals.find((g) => g.id === body.goal_id);
         if (!goal) throw new ApiError(404, "NOT_FOUND", "Savings goal not found.");
         goal.current_minor += body.amount_minor;
         return ok({ goal });
@@ -537,7 +537,7 @@ export async function POST(req: Request) {
 
     if (body.kind === "toggle_subscription") {
       if (ctx.isDemo || !ctx.supabase) {
-        const sub = getDemoStore().subscriptions.find((s) => s.id === body.id);
+        const sub = getDemoStore(ctx).subscriptions.find((s) => s.id === body.id);
         if (!sub) throw new ApiError(404, "NOT_FOUND", "Subscription not found.");
         sub.is_active = body.is_active;
         return ok({ subscription: sub });
@@ -555,7 +555,7 @@ export async function POST(req: Request) {
 
     if (body.kind === "settle_split") {
       if (ctx.isDemo || !ctx.supabase) {
-        const tx = getDemoStore().transactions.find((t) => t.id === body.transaction_id);
+        const tx = getDemoStore(ctx).transactions.find((t) => t.id === body.transaction_id);
         if (!tx || !tx.split_metadata) throw new ApiError(404, "NOT_FOUND", "Shared transaction not found.");
         tx.split_metadata = {
           ...tx.split_metadata,
@@ -603,7 +603,7 @@ export async function POST(req: Request) {
       auto_create_transaction: false,
     };
     if (ctx.isDemo || !ctx.supabase) {
-      getDemoStore().subscriptions.push(sub);
+      getDemoStore(ctx).subscriptions.push(sub);
     } else {
       const { error } = await ctx.supabase.from("subscriptions").insert(sub);
       if (error) throw error;

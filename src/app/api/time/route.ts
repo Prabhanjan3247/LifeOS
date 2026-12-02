@@ -1,9 +1,13 @@
 import { z } from "zod";
 import { ApiError, handleApiError, ok } from "@/lib/api/http";
-import { requireAuthContext } from "@/lib/auth/session";
+import { persistDemoSyncCookie, requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore } from "@/lib/data/demo-store";
 import { getProfile, listTable, recordAuditLog } from "@/lib/data/repository";
+import { getAuthoritativeTimetableSnapshot, isTimetableClassEvent } from "@/lib/data/timetable";
+import { formatDateKeyInTz } from "@/lib/utils";
 import type { CalendarEvent, FocusSession, Project, TaskItem } from "@/types/lifeos";
+
+export const dynamic = "force-dynamic";
 
 const SubtaskSchema = z.object({
   id: z.string(),
@@ -69,6 +73,7 @@ const CreateEventSchema = z.object({
 const UpdateEventSchema = z.object({
   kind: z.literal("update_event"),
   id: z.string().min(1),
+  scope: z.enum(["single", "future", "series"]).default("single"),
   title: z.string().min(1).max(200).optional(),
   start_at: z.string().optional(),
   end_at: z.string().optional(),
@@ -79,6 +84,12 @@ const UpdateEventSchema = z.object({
     .enum(["general", "exam", "deadline", "interview", "travel", "study", "personal"])
     .optional(),
   delete: z.boolean().optional(),
+});
+
+const HolidayExceptionSchema = z.object({
+  kind: z.literal("holiday_exception"),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  reason: z.string().max(120).default("University Holiday"),
 });
 
 const CreateFocusSchema = z.object({
@@ -97,6 +108,7 @@ const TimePostSchema = z.discriminatedUnion("kind", [
   ToggleProjectMilestoneSchema,
   CreateEventSchema,
   UpdateEventSchema,
+  HolidayExceptionSchema,
   CreateFocusSchema,
 ]);
 
@@ -120,6 +132,11 @@ export async function GET() {
       (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime()
     );
 
+    const timetableSnapshot = getAuthoritativeTimetableSnapshot(
+      sortedEvents,
+      profile.timezone || "Asia/Kolkata"
+    );
+
     return ok({
       userId: ctx.userId,
       isDemo: ctx.isDemo,
@@ -128,6 +145,7 @@ export async function GET() {
       projects,
       tasks,
       calendarEvents: sortedEvents,
+      timetableSnapshot,
       focusSessions,
     });
   } catch (err) {
@@ -158,7 +176,7 @@ export async function POST(req: Request) {
         created_at: new Date().toISOString(),
       };
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().tasks.unshift(task);
+        getDemoStore(ctx).tasks.unshift(task);
       } else {
         const { error } = await ctx.supabase.from("tasks").insert(task);
         if (error) throw error;
@@ -174,7 +192,7 @@ export async function POST(req: Request) {
     if (body.kind === "update_task") {
       if (body.delete) {
         if (ctx.isDemo || !ctx.supabase) {
-          const store = getDemoStore();
+          const store = getDemoStore(ctx);
           store.tasks = store.tasks.filter((t) => t.id !== body.id);
         } else {
           await ctx.supabase.from("tasks").delete().eq("id", body.id).eq("user_id", ctx.userId);
@@ -194,7 +212,7 @@ export async function POST(req: Request) {
       if (body.subtasks !== undefined) updates.subtasks = body.subtasks;
 
       if (ctx.isDemo || !ctx.supabase) {
-        const task = getDemoStore().tasks.find((t) => t.id === body.id);
+        const task = getDemoStore(ctx).tasks.find((t) => t.id === body.id);
         if (!task) throw new ApiError(404, "NOT_FOUND", "Task not found.");
         Object.assign(task, updates);
         await recordAuditLog(ctx, {
@@ -233,7 +251,7 @@ export async function POST(req: Request) {
         milestones: body.milestones,
       };
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().projects.push(project);
+        getDemoStore(ctx).projects.push(project);
       } else {
         const { error } = await ctx.supabase.from("projects").insert(project);
         if (error) throw error;
@@ -243,7 +261,7 @@ export async function POST(req: Request) {
 
     if (body.kind === "toggle_milestone") {
       if (ctx.isDemo || !ctx.supabase) {
-        const proj = getDemoStore().projects.find((p) => p.id === body.project_id);
+        const proj = getDemoStore(ctx).projects.find((p) => p.id === body.project_id);
         if (!proj) throw new ApiError(404, "NOT_FOUND", "Project not found.");
         proj.milestones = (proj.milestones || []).map((m) =>
           m.id === body.milestone_id ? { ...m, done: !m.done } : m
@@ -296,10 +314,11 @@ export async function POST(req: Request) {
         category: body.category,
       };
       if (ctx.isDemo || !ctx.supabase) {
-        getDemoStore().calendarEvents.push(event);
-        getDemoStore().calendarEvents.sort(
+        getDemoStore(ctx).calendarEvents.push(event);
+        getDemoStore(ctx).calendarEvents.sort(
           (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime()
         );
+        await persistDemoSyncCookie(ctx);
       } else {
         const { error } = await ctx.supabase.from("calendar_events").insert(event);
         if (error) throw error;
@@ -307,12 +326,72 @@ export async function POST(req: Request) {
       return ok({ event, conflicts }, 201);
     }
 
+    if (body.kind === "holiday_exception") {
+      const profile = await getProfile(ctx);
+      const tz = profile.timezone || "Asia/Kolkata";
+      if (ctx.isDemo || !ctx.supabase) {
+        const store = getDemoStore(ctx);
+        let affected = 0;
+        for (const ev of store.calendarEvents) {
+          if (isTimetableClassEvent(ev) && !ev.is_cancelled && formatDateKeyInTz(ev.start_at, tz) === body.date) {
+            ev.is_cancelled = true;
+            ev.description = [ev.description, `Holiday Exception: ${body.reason}`].filter(Boolean).join("\n");
+            affected += 1;
+          }
+        }
+        await persistDemoSyncCookie(ctx);
+        return ok({ affected, date: body.date });
+      }
+      const eventsList = await listTable<CalendarEvent>(ctx, "calendar_events", (s) => s.calendarEvents);
+      const targetIds = eventsList
+        .filter((ev) => isTimetableClassEvent(ev) && !ev.is_cancelled && formatDateKeyInTz(ev.start_at, tz) === body.date)
+        .map((ev) => ev.id);
+      if (targetIds.length > 0) {
+        await ctx.supabase
+          .from("calendar_events")
+          .update({ is_cancelled: true })
+          .in("id", targetIds)
+          .eq("user_id", ctx.userId);
+      }
+      return ok({ affected: targetIds.length, date: body.date });
+    }
+
     if (body.kind === "update_event") {
       if (body.delete) {
         if (ctx.isDemo || !ctx.supabase) {
-          const store = getDemoStore();
-          store.calendarEvents = store.calendarEvents.filter((e) => e.id !== body.id);
+          const store = getDemoStore(ctx);
+          const anchor = store.calendarEvents.find((e) => e.id === body.id);
+          if (body.scope !== "single" && anchor?.timetable_slot_key) {
+            store.calendarEvents = store.calendarEvents.filter((e) => {
+              if (e.timetable_slot_key !== anchor.timetable_slot_key) return true;
+              if (body.scope === "future" && e.start_at < anchor.start_at) return true;
+              return false;
+            });
+          } else {
+            store.calendarEvents = store.calendarEvents.filter((e) => e.id !== body.id);
+          }
+          await persistDemoSyncCookie(ctx);
         } else {
+          if (body.scope !== "single") {
+            const { data: anchor } = await ctx.supabase
+              .from("calendar_events")
+              .select("*")
+              .eq("id", body.id)
+              .eq("user_id", ctx.userId)
+              .maybeSingle();
+            if (anchor?.timetable_slot_key) {
+              let q = ctx.supabase
+                .from("calendar_events")
+                .delete()
+                .eq("user_id", ctx.userId)
+                .eq("timetable_slot_key", anchor.timetable_slot_key);
+              if (body.scope === "future") {
+                q = q.gte("start_at", anchor.start_at);
+              }
+              await q;
+              return ok({ deleted: true });
+            }
+          }
           await ctx.supabase
             .from("calendar_events")
             .delete()
@@ -332,14 +411,61 @@ export async function POST(req: Request) {
       if (body.category !== undefined) updates.category = body.category;
 
       if (ctx.isDemo || !ctx.supabase) {
-        const ev = getDemoStore().calendarEvents.find((e) => e.id === body.id);
+        const store = getDemoStore(ctx);
+        const ev = store.calendarEvents.find((e) => e.id === body.id);
         if (!ev) throw new ApiError(404, "NOT_FOUND", "Event not found.");
-        Object.assign(ev, updates);
-        getDemoStore().calendarEvents.sort(
+
+        if (body.scope !== "single" && ev.timetable_slot_key) {
+          const anchorStartMs = new Date(ev.start_at).getTime();
+          const startDeltaMs = updates.start_at ? new Date(updates.start_at).getTime() - anchorStartMs : 0;
+          const endDeltaMs = updates.end_at ? new Date(updates.end_at).getTime() - new Date(ev.end_at).getTime() : 0;
+          for (const item of store.calendarEvents) {
+            if (item.timetable_slot_key !== ev.timetable_slot_key) continue;
+            if (body.scope === "future" && item.start_at < ev.start_at) continue;
+            if (updates.title !== undefined) item.title = updates.title;
+            if (updates.location !== undefined) item.location = updates.location;
+            if (updates.description !== undefined) item.description = updates.description;
+            if (updates.is_cancelled !== undefined) item.is_cancelled = updates.is_cancelled;
+            if (updates.category !== undefined) item.category = updates.category;
+            if (updates.start_at) item.start_at = new Date(new Date(item.start_at).getTime() + startDeltaMs).toISOString();
+            if (updates.end_at) item.end_at = new Date(new Date(item.end_at).getTime() + endDeltaMs).toISOString();
+          }
+        } else {
+          Object.assign(ev, updates);
+        }
+        store.calendarEvents.sort(
           (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime()
         );
+        await persistDemoSyncCookie(ctx);
         return ok({ event: ev });
       }
+
+      if (body.scope !== "single") {
+        const { data: anchor } = await ctx.supabase
+          .from("calendar_events")
+          .select("*")
+          .eq("id", body.id)
+          .eq("user_id", ctx.userId)
+          .maybeSingle();
+        if (anchor?.timetable_slot_key) {
+          const seriesUpdates: Partial<CalendarEvent> = {};
+          if (updates.title !== undefined) seriesUpdates.title = updates.title;
+          if (updates.location !== undefined) seriesUpdates.location = updates.location;
+          if (updates.description !== undefined) seriesUpdates.description = updates.description;
+          if (updates.is_cancelled !== undefined) seriesUpdates.is_cancelled = updates.is_cancelled;
+          if (updates.category !== undefined) seriesUpdates.category = updates.category;
+          let q = ctx.supabase
+            .from("calendar_events")
+            .update(seriesUpdates)
+            .eq("user_id", ctx.userId)
+            .eq("timetable_slot_key", anchor.timetable_slot_key);
+          if (body.scope === "future") {
+            q = q.gte("start_at", anchor.start_at);
+          }
+          await q;
+        }
+      }
+
       const { data, error } = await ctx.supabase
         .from("calendar_events")
         .update(updates)
@@ -366,7 +492,7 @@ export async function POST(req: Request) {
       notes: body.notes,
     };
     if (ctx.isDemo || !ctx.supabase) {
-      getDemoStore().focusSessions.unshift(session);
+      getDemoStore(ctx).focusSessions.unshift(session);
     } else {
       const { error } = await ctx.supabase.from("focus_sessions").insert(session);
       if (error) throw error;

@@ -137,7 +137,7 @@ export async function PATCH(req: Request) {
     const body = UpdateProfileSchema.parse(await req.json());
 
     if (ctx.isDemo || !ctx.supabase) {
-      const store = getDemoStore();
+      const store = getDemoStore(ctx);
       store.profile = { ...store.profile, ...body };
       await recordAuditLog(ctx, {
         action: "profile.updated",
