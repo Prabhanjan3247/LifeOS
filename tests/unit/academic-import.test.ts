@@ -6,7 +6,13 @@ import { parseExamTimetableDocument } from "@/lib/academic-import/exam-parser";
 import { buildAcademicImportPreview } from "@/lib/academic-import/reconcile";
 import { parseResultsDocument } from "@/lib/academic-import/results-parser";
 import { parseTimetableDocument } from "@/lib/academic-import/timetable-parser";
-import { computeAttendanceStats } from "@/lib/domain/academic";
+import { computeAttendanceStats, simulateFutureAttendance } from "@/lib/domain/academic";
+import {
+  detectTimetableSlotOverlaps,
+  validateAssessmentMarksInput,
+  validateAttendanceInput,
+  validateSemesterDateRange,
+} from "@/lib/academic-import/validation";
 import type { CourseAttendanceSnapshot } from "@/types/lifeos";
 
 const SYNTHETIC_MY_COURSES = `
@@ -223,5 +229,43 @@ describe("Academic Smart Import Parsers & Privacy-First Reconciliation", () => {
     expect(exams.exams[0].dateFormatCandidates).toEqual(["2026-05-04", "2026-04-05"]);
     expect(exams.exams[1].ambiguousDate).toBe(false);
     expect(exams.exams[1].examDate).toBe("2026-12-18");
+  });
+
+  it("enforces mandatory blocking validation on 22/21 attendance, 45.5/40 marks, overlapping slots & future simulator math", () => {
+    const invalidAtt = validateAttendanceInput({ attended: 22, conducted: 21 });
+    expect(invalidAtt.valid).toBe(false);
+    expect(invalidAtt.displayValue).toBe("Invalid attendance");
+    expect(invalidAtt.blockingError).toContain("cannot exceed conducted classes");
+
+    const zeroAtt = validateAttendanceInput({ attended: 0, conducted: 0, effectiveDate: "2026-12-01", effectiveDateConfirmed: true });
+    expect(zeroAtt.valid).toBe(true);
+    expect(zeroAtt.displayValue).toBe("N/A");
+
+    const invalidMarks = validateAssessmentMarksInput({
+      obtainedMarks: "45.5",
+      maxMarks: "40",
+      status: "published",
+      include: true,
+    });
+    expect(invalidMarks.valid).toBe(false);
+    expect(invalidMarks.blockingError).toContain("cannot exceed maximum marks");
+
+    const overlapIdx = detectTimetableSlotOverlaps([
+      { weekday: "Monday", startTime: "09:00", endTime: "10:00", include: true },
+      { weekday: "Monday", startTime: "09:30", endTime: "10:30", include: true },
+    ]);
+    expect(overlapIdx.size).toBe(2);
+
+    expect(validateSemesterDateRange("2026-12-20", "2026-12-01")).toContain("cannot be later");
+
+    const future = simulateFutureAttendance({
+      present: 13,
+      conducted: 19,
+      remainingScheduledClasses: 10,
+      plannedAbsences: 0,
+      minRequiredPct: 75,
+    });
+    expect(future.projectedPct).toBe(79.31);
+    expect(future.meetsTarget).toBe(true);
   });
 });

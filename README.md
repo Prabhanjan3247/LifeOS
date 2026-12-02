@@ -63,6 +63,7 @@ flowchart LR
    - `supabase/migrations/0004_lifeai_byok_and_usage.sql`
    - `supabase/migrations/0005_lifeos_v2_foundations.sql`
    - `supabase/migrations/0006_lifeos_v2_smart_import_and_themes.sql`
+   - `supabase/migrations/0007_lifeos_v2_2_automations.sql`
 4. **Run locally**:
    ```bash
    npm run dev

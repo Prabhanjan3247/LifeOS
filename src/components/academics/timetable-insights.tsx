@@ -3,9 +3,11 @@
 import * as React from "react";
 import { AlertTriangle, Calendar, CheckCircle2, Clock, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { getCourseAccentColor } from "@/lib/domain/academic";
 import { formatDateKeyInTz, formatTimeInTz } from "@/lib/utils";
-import type { CalendarEvent } from "@/types/lifeos";
+import type { CalendarEvent, Course } from "@/types/lifeos";
 
 export function computeTimetableInsights(
   events: CalendarEvent[],
@@ -131,10 +133,14 @@ export function computeTimetableInsights(
 
 export function TimetableInsightsPanel({
   events,
+  courses = [],
   timezone = "Asia/Kolkata",
+  onMarkClassAttendance,
 }: {
   events: CalendarEvent[];
+  courses?: Course[];
   timezone?: string;
+  onMarkClassAttendance?: (courseId: string, status: "present" | "absent" | "cancelled", topic: string) => void;
 }) {
   const insights = React.useMemo(
     () => computeTimetableInsights(events, timezone),
@@ -221,6 +227,89 @@ export function TimetableInsightsPanel({
         </div>
       </div>
 
+      {insights.todaysClasses.length > 0 && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm">Today&apos;s Scheduled Classes — Quick Attendance</CardTitle>
+            <CardDescription className="text-[11px]">
+              Scheduled classes are never counted automatically — mark Present, Absent, or Cancelled as they occur.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2 text-xs">
+            {insights.todaysClasses.map((cls) => {
+              const matchedCourse = courses.find(
+                (c) =>
+                  cls.course_code &&
+                  c.code.toUpperCase() === cls.course_code.toUpperCase()
+              );
+              const accent = getCourseAccentColor(cls.course_code || cls.title);
+              return (
+                <div
+                  key={cls.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2"
+                  style={{ borderLeftWidth: "4px", borderLeftColor: accent }}
+                >
+                  <div>
+                    <div className="font-semibold">{cls.title}</div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {formatTimeInTz(cls.start_at, timezone)}–{formatTimeInTz(cls.end_at, timezone)}
+                      {cls.location ? ` • ${cls.location}` : ""}
+                    </div>
+                  </div>
+                  {matchedCourse && onMarkClassAttendance && (
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[11px]"
+                        onClick={() => onMarkClassAttendance(matchedCourse.id, "present", cls.title)}
+                      >
+                        Present
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[11px]"
+                        onClick={() => onMarkClassAttendance(matchedCourse.id, "absent", cls.title)}
+                      >
+                        Absent
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 text-[11px]"
+                        onClick={() => onMarkClassAttendance(matchedCourse.id, "cancelled", cls.title)}
+                      >
+                        Cancelled
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </CardContent>
+        </Card>
+      )}
+
+      {insights.upcomingLabs.length > 0 && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm">Upcoming Laboratory Sessions</CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-2 sm:grid-cols-2 text-xs">
+            {insights.upcomingLabs.map((lab) => (
+              <div key={lab.id} className="rounded-lg border border-border bg-muted/20 px-3 py-2">
+                <div className="font-semibold">{lab.title}</div>
+                <div className="text-[11px] text-muted-foreground">
+                  {formatDateKeyInTz(lab.start_at, timezone)} • {formatTimeInTz(lab.start_at, timezone)}
+                  {lab.location ? ` @ ${lab.location}` : ""}
+                </div>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
       {insights.weeklySlots.length > 0 && (
         <Card>
           <CardHeader>
@@ -246,6 +335,10 @@ export function TimetableInsightsPanel({
                       <div
                         key={slot.slotKey}
                         className="rounded-lg border border-border bg-card px-2.5 py-2 space-y-0.5"
+                        style={{
+                          borderLeftWidth: "3px",
+                          borderLeftColor: getCourseAccentColor(slot.courseCode || slot.title),
+                        }}
                       >
                         <div className="flex items-center justify-between gap-1">
                           <span className="font-mono text-[11px] text-primary">

@@ -542,12 +542,19 @@ export default function LifeAiPage() {
       }
       const r = json.data.weeklyReview;
       const md = [
-        `### Weekly Life Review (${r.monthKey})`,
+        `### Weekly & Monthly Personal Analytics (${r.monthKey})`,
         ...r.highlights.map((h: string) => `- ${h}`),
-        `- **Weekly Focus Logged:** ${r.weeklyFocusMinutes} minutes`,
-        `- **Active Habits:** ${r.activeHabitsCount} active • Top streak **${r.topHabitStreak} days**`,
+        `- **Spending vs Previous Month (${r.prevMonthKey}):** ${r.monthlySpendFormatted} vs ${r.prevMonthSpendFormatted}`,
+        `- **Budget Adherence:** ${r.budgetUtilizationPct !== null ? `${r.budgetUtilizationPct}% used` : "No budget set"} (${r.remainingBudgetFormatted} remaining)`,
+        `- **Focus & Tasks:** ${r.weeklyFocusMinutes} focus minutes • ${r.completedTasksLast7Days}/${r.totalTasksCount} tasks completed (${r.overdueTasksCount} overdue)`,
+        `- **Habits & Wellness:** ${r.activeHabitsCount} active • Top streak **${r.topHabitStreak} days**${r.avgHabitConsistencyPct !== null ? ` • 30d consistency **${r.avgHabitConsistencyPct}%**` : ""}`,
+        r.avgAttendancePct !== null
+          ? `- **Academic Progress:** Avg attendance **${r.avgAttendancePct}%** • Syllabus completion **${r.syllabusProgressPct ?? 0}%**`
+          : "",
         `- **Career Applications Tracked:** ${r.careerApplicationsCount}`,
-      ].join("\n");
+      ]
+        .filter(Boolean)
+        .join("\n");
       setTurns((prev) => [
         ...prev,
         {
@@ -588,8 +595,8 @@ export default function LifeAiPage() {
               {aiConfig.providerAvailable
                 ? `Active: Gemini • ${aiConfig.selectedModel}`
                 : aiConfig.provider === "gemini"
-                  ? "Configured: Gemini • Active: Deterministic Fallback"
-                  : "Active: Deterministic Engine"}
+                  ? "Configured: Gemini • Active: Local Fallback"
+                  : "Active: Local Calculations"}
             </Badge>
           )}
           {aiConfig && aiConfig.tokenUsage.sessionTotalTokens > 0 && (
@@ -603,7 +610,7 @@ export default function LifeAiPage() {
           )}
           <Button size="sm" variant="outline" asChild>
             <Link href="/settings?section=lifeai#lifeai-configuration">
-              <Settings className="h-3.5 w-3.5" /> Configure BYOK
+              <Settings className="h-3.5 w-3.5" /> Connect Gemini
             </Link>
           </Button>
           <Button size="sm" variant="outline" onClick={() => void handleWeeklyLifeReview()} disabled={sending}>

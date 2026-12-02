@@ -23,6 +23,8 @@ import type {
   Course,
   CourseAttendanceSnapshot,
   AcademicImportHistoryItem,
+  AutomationRule,
+  AutomationRun,
   EntityLink,
   FinancialAccount,
   FocusSession,
@@ -81,6 +83,8 @@ export interface DemoStoreState {
   aiMessages: AiMessage[];
   notifications: NotificationItem[];
   auditLogs: AuditLogItem[];
+  automationRules: AutomationRule[];
+  automationRuns: AutomationRun[];
 }
 
 function dateOnlyDaysFromNow(days: number, timezone: string = "Asia/Kolkata"): string {
@@ -1066,6 +1070,42 @@ function createInitialDemoState(): DemoStoreState {
         created_at: daysFromNowIso(-6),
       },
     ],
+    automationRules: [
+      {
+        id: "auto-rule-att",
+        user_id: DEMO_USER_ID,
+        name: "Attendance falls below course threshold",
+        trigger_type: "attendance_below_threshold",
+        condition_config: { minPct: 75 },
+        action_type: "in_app_warning",
+        is_enabled: true,
+        last_triggered_at: null,
+        created_at: daysFromNowIso(-5),
+      },
+      {
+        id: "auto-rule-sub",
+        user_id: DEMO_USER_ID,
+        name: "Subscription renewal within 5 days",
+        trigger_type: "subscription_renewal_soon",
+        condition_config: { daysBefore: 5 },
+        action_type: "in_app_warning",
+        is_enabled: true,
+        last_triggered_at: null,
+        created_at: daysFromNowIso(-4),
+      },
+      {
+        id: "auto-rule-int",
+        user_id: DEMO_USER_ID,
+        name: "Interview stage -> Propose prep task",
+        trigger_type: "interview_scheduled",
+        condition_config: {},
+        action_type: "propose_interview_prep",
+        is_enabled: true,
+        last_triggered_at: null,
+        created_at: daysFromNowIso(-3),
+      },
+    ],
+    automationRuns: [],
   };
 }
 

@@ -151,6 +151,7 @@ export interface DocumentClassification {
   department: string;
   room: string;
   resultSource: "final" | "provisional";
+  resultSourceExplicit: boolean;
   sanitizedText: string;
   strippedHeaderLines: number;
 }
@@ -170,6 +171,9 @@ export interface ParsedDocumentPreview {
 export interface AcademicImportPreviewResponse {
   semesterNumber: number | null;
   semesterLabel: string;
+  detectedSemesterNumber: number | null;
+  targetSemesterNumber: number | null;
+  targetSemesterMismatch: boolean;
   hasEnrolledCoursesContext: boolean;
   enrolledCourseCodes: string[];
   documents: ParsedDocumentPreview[];

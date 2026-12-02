@@ -72,9 +72,11 @@ test.describe("LifeOS 2.0 Horizon end-to-end verification", () => {
     await page.getByRole("button", { name: "Save Transaction" }).click();
     await expect(page.getByText(/Transaction recorded/i)).toBeVisible();
 
-    // Academics: PES 40/40/10/100, DBMS Required ESA, what-if, N/A attendance & Study Copilot
+    // Academics: Compact Course Overview Table, Exam Mode, PES 40/40/10/100, DBMS Required ESA & Smart Import 2.0 validation
     await nav.getByRole("link", { name: "Academics" }).click();
     await expect(page).toHaveURL(/\/academics/);
+    await expect(page.getByText(/Course Overview Table/i)).toBeVisible();
+    await page.getByRole("button", { name: /Expand All/i }).click();
     await expect(page.getByText(/PES University 10-Point Scheme/i)).toBeVisible();
     await expect(page.getByText(/5-Cr Lab Scaling/i)).toBeVisible();
     await expect(page.getByText(/N\/A — No classes recorded/i).first()).toBeVisible();
@@ -84,20 +86,28 @@ test.describe("LifeOS 2.0 Horizon end-to-end verification", () => {
     await dbmsEsaInput.fill("80");
     await expect(page.getByText(/Unsaved simulation/i)).toBeVisible();
 
+    await page.getByRole("button", { name: /Exam Mode/i }).click();
+    await expect(page.getByText(/Next Exam Countdown/i)).toBeVisible();
+    await expect(page.getByRole("button", { name: /Conservative \(60%\)/i })).toBeVisible();
+
     await page.getByRole("button", { name: /Study Copilot/i }).click();
     await page.getByRole("button", { name: /Generate Study Deck/i }).click();
     await expect(page.getByText(/Practice Recall Questions/i)).toBeVisible();
 
-    // Academics Smart Import preview flow (anonymized synthetic table fallback)
+    // Academics Smart Import 2.0 synthetic fixtures & blocking 22/21 + 45.5/40 validation
     await page.getByRole("button", { name: /Smart Import \(Screenshots\)/i }).click();
-    await page.getByText(/Manual \/ OCR Fallback/i).click();
-    await page.getByPlaceholder(/Paste copied portal rows/i).fill(
-      "UE24EC341A | Digital Communication | CC | Enrolled\nUE24EC342AB3 | Linear Integrated Circuits | EC | Enrolled"
-    );
-    await page.getByRole("button", { name: /Add Text to Queue/i }).click();
-    await page.getByRole("button", { name: /document\(s\) selected for review/i }).click();
-    await expect(page.getByText(/Import Review & Verification/i)).toBeVisible();
-    await expect(page.getByText("UE24EC341A")).toBeVisible();
+    await page.getByRole("button", { name: /\+ My Attendance \(Sample Sem-5\)/i }).click();
+    await page.getByRole("button", { name: /\+ Results \(ISA Decimals \+ NA \+ Placeholder\)/i }).click();
+    await page.getByRole("button", { name: /Review Changes/i }).click();
+    await expect(page.getByText(/3\. My Attendance/i)).toBeVisible();
+
+    await page.getByLabel("Attended classes for UE24EC341A").fill("22");
+    await page.getByLabel("Conducted classes for UE24EC341A").fill("21");
+    await expect(page.getByText(/Invalid attendance/i).first()).toBeVisible();
+
+    await page.getByLabel("Marks obtained UE24EC351A ISA 1").fill("45.5");
+    await expect(page.getByText(/cannot exceed maximum marks \(40\)/i).first()).toBeVisible();
+    await expect(page.getByRole("button", { name: /Approve & Save Import/i })).toBeDisabled();
 
     // Time: flight 07:00 am IST + AI Daily Planner
     await nav.getByRole("link", { name: "Calendar & Tasks" }).click();
@@ -122,21 +132,34 @@ test.describe("LifeOS 2.0 Horizon end-to-end verification", () => {
     await expect(page.getByText(/Food & Dining \(2026-10\)/i)).toBeVisible();
 
     await page.getByRole("button", { name: /Weekly Review/i }).click();
-    await expect(page.getByText(/Weekly Life Review/i)).toBeVisible();
+    await expect(page.getByText(/Weekly & Monthly Personal Analytics/i)).toBeVisible();
 
-    // Settings Appearance 12-theme switcher + LifeAI BYOK UI & privacy default OFF
+    // Settings: Defaults to Profile, dedicated sections for Appearance (12 themes + Teal HEX sync), LifeAI Draft vs Saved & Automations
     await nav.getByRole("link", { name: "Settings" }).click();
     await expect(page).toHaveURL(/\/settings/);
+    await expect(page.getByText(/Profile & Regional Settings/i)).toBeVisible();
+
+    const settingsNav = page.getByRole("navigation", { name: "Settings Sections" });
+    await settingsNav.getByRole("button", { name: "Appearance" }).click();
     await page.getByTestId("theme-card-nordic").click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "nordic");
+    await page.getByRole("button", { name: "Teal accent" }).click();
+    await expect(page.getByText(/Active Accent:/i)).toContainText("#2DD4BF");
     await page.getByTestId("theme-card-horizon").click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "horizon");
-    await expect(page.getByText(/LifeAI Configuration \(BYOK\)/i)).toBeVisible();
+
+    await settingsNav.getByRole("button", { name: "LifeAI" }).click();
+    await expect(page.getByText(/LifeAI Configuration/i)).toBeVisible();
     await page.getByLabel("AI Provider").selectOption("gemini");
+    await expect(page.getByText(/Unsaved Configuration \(Draft\)/i)).toBeVisible();
     await expect(page.getByRole("link", { name: /Get API Key/i })).toBeVisible();
     await expect(page.getByRole("button", { name: /Test Connection/i })).toBeVisible();
     const externalToggle = page.getByLabel(/Allow LifeAI to send permitted queries/i);
     await expect(externalToggle).not.toBeChecked();
+
+    await settingsNav.getByRole("button", { name: "Automations" }).click();
+    await page.getByRole("button", { name: /Run Enabled Rules Now/i }).click();
+    await expect(page.getByText(/Recent Idempotent Executions/i)).toBeVisible();
 
     // Responsive overflow checks across 320px, 375px, 390px, 768px, 1024px, 1440px, and 1920px
     for (const width of [320, 375, 390, 768, 1024, 1440, 1920]) {

@@ -19,6 +19,7 @@ vi.mock("next/headers", () => ({
 import { POST as demoAuthPost } from "@/app/api/auth/demo/route";
 import { POST as importPost } from "@/app/api/academics/import/route";
 import { GET as academicsGet } from "@/app/api/academics/route";
+import { POST as automationsPost } from "@/app/api/automations/route";
 import { getDemoStore, resetDemoStore } from "@/lib/data/demo-store";
 
 describe("Academic Smart Import API Idempotency, Partial Protection & Safe Undo", () => {
@@ -201,5 +202,74 @@ describe("Academic Smart Import API Idempotency, Partial Protection & Safe Undo"
     expect(undoJson.ok).toBe(true);
     expect(undoJson.data.undone).toBe(true);
     expect(store.courses.some((c) => c.code === "UE24EC341A")).toBe(false);
+
+    // 7. Reject 22/21 attendance and 45.5/40 marks server-side!
+    const badAttRes = await importPost(
+      new Request("http://localhost/api/academics/import", {
+        method: "POST",
+        body: JSON.stringify({
+          kind: "commit",
+          userAuthorizedImport: true,
+          targetSemesterId: semId,
+          attendance: [
+            {
+              courseCode: "UE23CS302",
+              attended: 22,
+              conducted: 21,
+              effectiveDate: "2026-12-01",
+              include: true,
+            },
+          ],
+        }),
+      })
+    );
+    expect(badAttRes.status).toBe(400);
+
+    const badMarksRes = await importPost(
+      new Request("http://localhost/api/academics/import", {
+        method: "POST",
+        body: JSON.stringify({
+          kind: "commit",
+          userAuthorizedImport: true,
+          targetSemesterId: semId,
+          results: [
+            {
+              courseCode: "UE23CS302",
+              assessmentLabel: "ISA 1",
+              kind: "isa",
+              obtainedMarks: 45.5,
+              maxMarks: 40,
+              status: "published",
+              resultSource: "final",
+              include: true,
+            },
+          ],
+        }),
+      })
+    );
+    expect(badMarksRes.status).toBe(400);
+
+    // 8. Personal Automation rules evaluate idempotently (second evaluation triggers 0 duplicates!)
+    const eval1 = await (
+      await automationsPost(
+        new Request("http://localhost/api/automations", {
+          method: "POST",
+          body: JSON.stringify({ kind: "evaluate" }),
+        })
+      )
+    ).json();
+    expect(eval1.ok).toBe(true);
+    expect(eval1.data.executedRuns).toBeGreaterThan(0);
+
+    const eval2 = await (
+      await automationsPost(
+        new Request("http://localhost/api/automations", {
+          method: "POST",
+          body: JSON.stringify({ kind: "evaluate" }),
+        })
+      )
+    ).json();
+    expect(eval2.ok).toBe(true);
+    expect(eval2.data.executedRuns).toBe(0);
   });
 });

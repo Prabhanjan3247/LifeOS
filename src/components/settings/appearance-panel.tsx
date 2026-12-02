@@ -376,46 +376,66 @@ export function AppearancePanel() {
             })}
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-muted/30 p-3 text-xs">
-            <label className="flex items-center gap-2 font-medium">
-              Custom HEX Accent:
-              <input
-                type="color"
-                aria-label="Custom accent color picker"
-                value={isValidHexColor(hexDraft) ? hexDraft : tokens.accentHex}
-                onChange={(e) => {
-                  const val = e.target.value.toUpperCase();
-                  setHexDraft(val);
-                  setAppearance({ [activeAccentKey]: "custom", [activeCustomKey]: val }, true);
-                }}
-                className="h-7 w-9 cursor-pointer rounded border border-border bg-transparent p-0.5"
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/30 p-3 text-xs">
+            <div className="flex items-center gap-2">
+              <span
+                className="h-4 w-4 rounded-full border border-border shrink-0"
+                style={{ backgroundColor: tokens.accentHex }}
               />
-            </label>
-            <Input
-              aria-label="Custom HEX color input"
-              value={hexDraft}
-              onChange={(e) => setHexDraft(e.target.value.toUpperCase())}
-              placeholder="#635BEB"
-              className="h-8 w-28 font-mono text-xs"
-            />
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                if (!isValidHexColor(hexDraft)) {
-                  toast.error("Enter a valid 6-digit hex color like #635BEB");
-                  return;
-                }
-                setAppearance(
-                  { [activeAccentKey]: "custom", [activeCustomKey]: hexDraft.toUpperCase() },
-                  true
-                );
-                toast.success("Custom accent applied");
-              }}
-            >
-              Apply HEX
-            </Button>
+              <span>
+                Active Accent:{" "}
+                <strong className="font-mono">{tokens.accentHex}</strong>{" "}
+                <span className="text-muted-foreground">
+                  ({currentAccentSelection === "default"
+                    ? "Theme Default"
+                    : currentAccentSelection === "custom"
+                      ? "Custom Color"
+                      : `${ACCENT_PRESETS.find((p) => p.id === currentAccentSelection)?.name ?? currentAccentSelection} Preset`})
+                </span>
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-2 font-medium">
+                Custom HEX Draft:
+                <input
+                  type="color"
+                  aria-label="Custom accent color picker"
+                  value={isValidHexColor(hexDraft) ? hexDraft : tokens.accentHex}
+                  onChange={(e) => {
+                    const val = e.target.value.toUpperCase();
+                    setHexDraft(val);
+                    setAppearance({ [activeAccentKey]: "custom", [activeCustomKey]: val }, true);
+                  }}
+                  className="h-7 w-9 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                />
+              </label>
+              <Input
+                aria-label="Custom HEX color input"
+                value={hexDraft}
+                onChange={(e) => setHexDraft(e.target.value.toUpperCase())}
+                placeholder="#635BEB"
+                className="h-8 w-28 font-mono text-xs"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  if (!isValidHexColor(hexDraft)) {
+                    toast.error("Enter a valid 6-digit hex color like #635BEB");
+                    return;
+                  }
+                  setAppearance(
+                    { [activeAccentKey]: "custom", [activeCustomKey]: hexDraft.toUpperCase() },
+                    true
+                  );
+                  toast.success("Custom accent applied");
+                }}
+              >
+                Apply HEX
+              </Button>
+            </div>
           </div>
         </div>
 

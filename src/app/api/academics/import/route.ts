@@ -5,6 +5,13 @@ import {
   buildAcademicImportPreview,
   expandWeeklyTimetableEvents,
 } from "@/lib/academic-import/reconcile";
+import {
+  detectTimetableSlotOverlaps,
+  validateAssessmentMarksInput,
+  validateAttendanceInput,
+  validateSemesterDateRange,
+  validateTimetableSlotInput,
+} from "@/lib/academic-import/validation";
 import { requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore } from "@/lib/data/demo-store";
 import { getProfile, listTable, recordAuditLog } from "@/lib/data/repository";
@@ -83,6 +90,7 @@ const CommitAttendanceSchema = z.object({
   conducted: z.number().int().min(0),
   portalReportedPct: z.number().min(0).max(100).nullable().optional(),
   effectiveDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  confirmOlderOverwrite: z.boolean().optional(),
   include: z.boolean().default(true),
 });
 
@@ -116,6 +124,8 @@ const CommitExamSchema = z.object({
 const CommitRequestSchema = z.object({
   kind: z.literal("commit"),
   userAuthorizedImport: z.boolean(),
+  detectedSemesterNumber: z.number().int().min(1).max(12).nullable().optional(),
+  allowCrossSemesterImport: z.boolean().optional(),
   targetSemesterId: z.string().optional(),
   createSemesterNumber: z.number().int().min(1).max(12).optional(),
   createSemesterName: z.string().max(80).optional(),
@@ -367,6 +377,90 @@ export async function POST(req: Request) {
       throw new ApiError(400, "SEMESTER_REQUIRED", "Select or create a target semester first.");
     }
 
+    if (
+      body.detectedSemesterNumber !== null &&
+      body.detectedSemesterNumber !== undefined &&
+      body.detectedSemesterNumber !== targetSem.term_number &&
+      !body.allowCrossSemesterImport
+    ) {
+      throw new ApiError(
+        400,
+        "CROSS_SEMESTER_MISMATCH",
+        `Detected Semester ${body.detectedSemesterNumber} in screenshot does not match target ${targetSem.name} (Semester ${targetSem.term_number}). Confirm cross-semester import or switch target semester.`
+      );
+    }
+
+    // Strict upfront validation BEFORE any database mutations!
+    for (const att of body.attendance.filter((a) => a.include)) {
+      const check = validateAttendanceInput({
+        attended: att.attended,
+        conducted: att.conducted,
+        effectiveDate: att.effectiveDate,
+        effectiveDateConfirmed: true,
+      });
+      if (!check.valid && check.blockingError) {
+        throw new ApiError(400, "INVALID_ATTENDANCE", `${att.courseCode}: ${check.blockingError}`);
+      }
+    }
+
+    for (const r of body.results.filter((x) => x.include)) {
+      const matchedCourse = courses.find(
+        (c) =>
+          c.semester_id === targetSem!.id &&
+          normalizeCourseCode(c.code) === normalizeCourseCode(r.courseCode)
+      );
+      const matchedAss = matchedCourse
+        ? assessments.find(
+            (a) =>
+              a.course_id === matchedCourse.id &&
+              a.title.toLowerCase().includes(r.assessmentLabel.toLowerCase())
+          )
+        : undefined;
+      const effectiveMax = r.maxMarks ?? matchedAss?.max_marks ?? null;
+      const check = validateAssessmentMarksInput({
+        obtainedMarks: r.obtainedMarks,
+        maxMarks: effectiveMax,
+        status: r.status,
+        include: true,
+      });
+      if (!check.valid && check.blockingError) {
+        throw new ApiError(
+          400,
+          "INVALID_MARKS",
+          `${r.courseCode} ${r.assessmentLabel}: ${check.blockingError}`
+        );
+      }
+    }
+
+    const activeTimetableSlots = body.timetableSlots.filter((s) => s.include);
+    if (activeTimetableSlots.length > 0) {
+      if (!body.semesterStart || !body.semesterEnd) {
+        throw new ApiError(
+          400,
+          "SEMESTER_DATES_REQUIRED",
+          "Confirm Semester Start Date and End Date before creating weekly timetable events."
+        );
+      }
+      const dateErr = validateSemesterDateRange(body.semesterStart, body.semesterEnd);
+      if (dateErr) throw new ApiError(400, "INVALID_SEMESTER_DATES", dateErr);
+      for (const slot of activeTimetableSlots) {
+        const slotCheck = validateTimetableSlotInput(slot);
+        if (!slotCheck.valid && slotCheck.blockingError) {
+          throw new ApiError(400, "INVALID_TIMETABLE_SLOT", slotCheck.blockingError);
+        }
+      }
+      const overlaps = detectTimetableSlotOverlaps(activeTimetableSlots);
+      if (overlaps.size > 0) {
+        const firstIdx = Array.from(overlaps)[0];
+        const s = activeTimetableSlots[firstIdx];
+        throw new ApiError(
+          400,
+          "TIMETABLE_CONFLICT",
+          `Overlapping timetable slots detected on ${s.weekday} around ${s.startTime}–${s.endTime}.`
+        );
+      }
+    }
+
     const undoSnapshot: {
       createdCourseIds: string[];
       createdAssessmentIds: string[];
@@ -506,6 +600,14 @@ export async function POST(req: Request) {
       const latest = [...snapshots]
         .filter((s) => s.course_id === course.id)
         .sort((a, b) => b.effective_date.localeCompare(a.effective_date))[0];
+
+      if (latest && att.conducted < latest.conducted_classes && !att.confirmOlderOverwrite) {
+        summary.warnings.push(
+          `Preserved newer attendance baseline for ${att.courseCode} (${latest.attended_classes}/${latest.conducted_classes} vs uploaded ${att.attended}/${att.conducted}).`
+        );
+        summary.unchangedSkipped += 1;
+        continue;
+      }
 
       if (
         latest &&

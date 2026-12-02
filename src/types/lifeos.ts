@@ -565,3 +565,38 @@ export interface AuditLogItem {
   metadata: Record<string, unknown>;
   created_at: string;
 }
+
+export type AutomationTriggerType =
+  | "attendance_below_threshold"
+  | "budget_near_limit"
+  | "subscription_renewal_soon"
+  | "document_expiring_soon"
+  | "exam_upcoming"
+  | "interview_scheduled";
+
+export type AutomationActionType =
+  | "in_app_warning"
+  | "propose_revision_task"
+  | "propose_interview_prep";
+
+export interface AutomationRule {
+  id: string;
+  user_id: string;
+  name: string;
+  trigger_type: AutomationTriggerType;
+  condition_config: Record<string, unknown>;
+  action_type: AutomationActionType;
+  is_enabled: boolean;
+  last_triggered_at?: string | null;
+  created_at: string;
+}
+
+export interface AutomationRun {
+  id: string;
+  user_id: string;
+  rule_id: string;
+  evaluation_key: string;
+  status: "executed" | "skipped_duplicate" | "error";
+  message: string;
+  created_at: string;
+}

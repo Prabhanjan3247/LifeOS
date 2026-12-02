@@ -87,6 +87,8 @@ export function classifyAcademicDocument(
 
   const isProvisional =
     combined.includes("provisional results") || /\bprovisional\b/.test(combined);
+  const isExplicitFinal = combined.includes("final results");
+  const resultSourceExplicit = isProvisional || isExplicitFinal;
   const resultSource: "final" | "provisional" = isProvisional ? "provisional" : "final";
 
   let docType: DocumentClassification["docType"] = "unknown";
@@ -147,6 +149,7 @@ export function classifyAcademicDocument(
     department: deptMatch ? deptMatch[1].trim() : "",
     room: roomMatch ? roomMatch[1].trim() : "",
     resultSource,
+    resultSourceExplicit,
     sanitizedText,
     strippedHeaderLines,
   };

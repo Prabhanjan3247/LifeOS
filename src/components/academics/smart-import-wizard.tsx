@@ -19,12 +19,21 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  XCircle,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Select } from "@/components/ui/input";
 import { runOnDeviceAcademicOcr } from "@/lib/academic-import/ocr-client";
+import { SYNTHETIC_ACADEMIC_SAMPLES } from "@/lib/academic-import/samples";
+import {
+  detectTimetableSlotOverlaps,
+  validateAssessmentMarksInput,
+  validateAttendanceInput,
+  validateSemesterDateRange,
+  validateTimetableSlotInput,
+} from "@/lib/academic-import/validation";
 import type {
   AcademicImportDocType,
   AcademicImportInputDocument,
@@ -35,9 +44,11 @@ import type { AcademicImportHistoryItem, Semester } from "@/types/lifeos";
 interface QueuedFileItem extends AcademicImportInputDocument {
   previewObjectUrl?: string;
   extracting: boolean;
+  ocrFailed?: boolean;
   selected: boolean;
   detectedType: AcademicImportDocType;
   detectedSubtitle: string;
+  sourceFileObj?: File;
 }
 
 interface EditableCourseRow {
@@ -61,7 +72,7 @@ interface EditableTimetableRow {
   slotLabel: string;
   courseCode: string;
   courseTitle: string;
-  facultyNames: string[];
+  facultyText: string;
   location: string;
   matchState: string;
   alternatives: Array<{ courseCode: string; courseTitle: string; facultyNames: string[]; matchStatus: string }>;
@@ -74,7 +85,11 @@ interface EditableAttendanceRow {
   attended: string;
   conducted: string;
   portalReportedPct: number | null;
+  previousAttended: number | null;
+  previousConducted: number | null;
   effectiveDate: string;
+  effectiveDateConfirmed: boolean;
+  confirmOlderOverwrite: boolean;
   diffStatus?: string;
   warnings: string[];
   include: boolean;
@@ -86,7 +101,7 @@ interface EditableResultRow {
   assessmentLabel: string;
   kind: "isa" | "esa" | "assignment" | "lab" | "final_isa" | "grade" | "sgpa" | "cgpa";
   obtainedMarks: string;
-  maxMarks: number | null;
+  maxMarks: string;
   status: "published" | "unavailable" | "provisional" | "placeholder";
   resultSource: "final" | "provisional";
   rawValue: string;
@@ -115,6 +130,16 @@ interface EditableExamRow {
   include: boolean;
 }
 
+const WEEKDAY_INDEX: Record<EditableTimetableRow["weekday"], number> = {
+  Sunday: 0,
+  Monday: 1,
+  Tuesday: 2,
+  Wednesday: 3,
+  Thursday: 4,
+  Friday: 5,
+  Saturday: 6,
+};
+
 const DOC_TYPE_META: Record<
   AcademicImportDocType,
   { label: string; icon: React.ComponentType<{ className?: string }> }
@@ -126,6 +151,35 @@ const DOC_TYPE_META: Record<
   exam_timetable: { label: "Exam Timetable", icon: Calendar },
   unknown: { label: "Unclassified Document", icon: Upload },
 };
+
+function friendlyStatusLabel(
+  raw?: string
+): { label: string; variant: "success" | "warning" | "secondary" | "destructive" | "outline" } {
+  switch (raw) {
+    case "new":
+      return { label: "New record", variant: "success" };
+    case "updated":
+    case "changed":
+      return { label: "Updated record", variant: "warning" };
+    case "unchanged":
+      return { label: "Unchanged", variant: "secondary" };
+    case "conflict_final_protection":
+    case "older_or_reduced":
+    case "conflict":
+      return { label: "Conflict", variant: "destructive" };
+    case "unmatched":
+    case "needs_date_clarification":
+      return { label: "Missing information", variant: "warning" };
+    case "skipped_placeholder":
+    case "placeholder":
+    case "skipped":
+      return { label: "Skipped", variant: "outline" };
+    case "unavailable":
+      return { label: "Unavailable", variant: "outline" };
+    default:
+      return { label: "New record", variant: "secondary" };
+  }
+}
 
 export function SmartImportWizard({
   semesters,
@@ -142,6 +196,7 @@ export function SmartImportWizard({
   const [manualText, setManualText] = React.useState("");
   const [manualType, setManualType] = React.useState<AcademicImportDocType>("my_courses");
   const [isDragging, setIsDragging] = React.useState(false);
+  const cancelledFileIdsRef = React.useRef<Set<string>>(new Set());
 
   const [previewing, setPreviewing] = React.useState(false);
   const [preview, setPreview] = React.useState<AcademicImportPreviewResponse | null>(null);
@@ -152,7 +207,9 @@ export function SmartImportWizard({
   const [examsDraft, setExamsDraft] = React.useState<EditableExamRow[]>([]);
   const [confirmedRemovedSlots, setConfirmedRemovedSlots] = React.useState<string[]>([]);
 
-  // Bounded semester dates required before creating recurring weekly class events
+  const [allowCrossSemesterImport, setAllowCrossSemesterImport] = React.useState(false);
+  const [resultSourceConfirmed, setResultSourceConfirmed] = React.useState(true);
+
   const defaultSemObj = semesters.find((s) => s.id === targetSemId);
   const [semesterStart, setSemesterStart] = React.useState(
     defaultSemObj?.start_date || new Date().toISOString().slice(0, 10)
@@ -188,7 +245,6 @@ export function SmartImportWizard({
     void loadHistory();
   }, [loadHistory]);
 
-  // Global clipboard paste support when Smart Import tab is open
   React.useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const files = Array.from(e.clipboardData?.files ?? []);
@@ -201,6 +257,43 @@ export function SmartImportWizard({
     return () => window.removeEventListener("paste", onPaste);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stripPortalBanner]);
+
+  async function processSingleFileOcr(file: File, itemId: string) {
+    try {
+      const ocr = await runOnDeviceAcademicOcr(file, { stripPortalBanner });
+      if (cancelledFileIdsRef.current.has(itemId)) return;
+      setQueuedFiles((prev) =>
+        prev.map((q) =>
+          q.fileId === itemId
+            ? {
+                ...q,
+                extractedText: ocr.extractedText,
+                words: ocr.words,
+                overallConfidence: ocr.overallConfidence,
+                previewObjectUrl: ocr.previewObjectUrl,
+                extracting: false,
+                ocrFailed: false,
+                detectedSubtitle: `${ocr.overallConfidence}% OCR clarity • Ready for review`,
+              }
+            : q
+        )
+      );
+    } catch {
+      if (cancelledFileIdsRef.current.has(itemId)) return;
+      setQueuedFiles((prev) =>
+        prev.map((q) =>
+          q.fileId === itemId
+            ? {
+                ...q,
+                extracting: false,
+                ocrFailed: true,
+                detectedSubtitle: "OCR failed — retry or use manual pasted text fallback",
+              }
+            : q
+        )
+      );
+    }
+  }
 
   async function handleFilesAdded(files: File[]) {
     if (files.length === 0) return;
@@ -217,42 +310,12 @@ export function SmartImportWizard({
       selected: true,
       detectedType: "unknown",
       detectedSubtitle: "Running on-device OCR...",
+      sourceFileObj: f,
     }));
     setQueuedFiles((prev) => [...prev, ...placeholders]);
 
     for (let idx = 0; idx < files.length; idx += 1) {
-      const file = files[idx];
-      const itemId = placeholders[idx].fileId;
-      try {
-        const ocr = await runOnDeviceAcademicOcr(file, { stripPortalBanner });
-        setQueuedFiles((prev) =>
-          prev.map((q) =>
-            q.fileId === itemId
-              ? {
-                  ...q,
-                  extractedText: ocr.extractedText,
-                  words: ocr.words,
-                  overallConfidence: ocr.overallConfidence,
-                  previewObjectUrl: ocr.previewObjectUrl,
-                  extracting: false,
-                  detectedSubtitle: `${ocr.overallConfidence}% OCR clarity • Ready for review`,
-                }
-              : q
-          )
-        );
-      } catch {
-        setQueuedFiles((prev) =>
-          prev.map((q) =>
-            q.fileId === itemId
-              ? {
-                  ...q,
-                  extracting: false,
-                  detectedSubtitle: "OCR failed — edit text or enter manually",
-                }
-              : q
-          )
-        );
-      }
+      await processSingleFileOcr(files[idx], placeholders[idx].fileId);
     }
   }
 
@@ -277,6 +340,26 @@ export function SmartImportWizard({
     ]);
     setManualText("");
     toast.success("Added manual text snippet to review queue.");
+  }
+
+  function loadSyntheticSample(sampleId: string) {
+    const sample = SYNTHETIC_ACADEMIC_SAMPLES.find((s) => s.id === sampleId);
+    if (!sample) return;
+    setQueuedFiles((prev) => [
+      ...prev.filter((q) => q.fileName !== sample.fileName),
+      {
+        fileId: crypto.randomUUID(),
+        fileName: sample.fileName,
+        mimeType: "text/plain",
+        extractedText: sample.text,
+        forcedDocType: sample.docType,
+        extracting: false,
+        selected: true,
+        detectedType: sample.docType,
+        detectedSubtitle: `Sample Fixture • ${sample.description}`,
+      },
+    ]);
+    toast.success(`Loaded synthetic fixture: ${sample.title}`);
   }
 
   async function runBatchPreview() {
@@ -308,14 +391,18 @@ export function SmartImportWizard({
       });
       const json = await res.json();
       if (!json.ok) {
-        toast.error(json.error?.message || "Failed to parse screenshots.");
+        toast.error(json.error?.message || "Failed to parse documents.");
         return;
       }
 
       const prevData = json.data.preview as AcademicImportPreviewResponse;
       setPreview(prevData);
+      setAllowCrossSemesterImport(false);
+      const hasUnclearResultSource = prevData.documents.some(
+        (d) => d.classification.docType === "results" && !d.classification.resultSourceExplicit
+      );
+      setResultSourceConfirmed(!hasUnclearResultSource);
 
-      // Annotate queued file list with classified document types & summaries
       setQueuedFiles((prev) =>
         prev.map((q) => {
           const parsedDoc = prevData.documents.find((pd) => pd.fileId === q.fileId);
@@ -333,11 +420,7 @@ export function SmartImportWizard({
                     : docType === "exam_timetable"
                       ? `${parsedDoc.exams.length} exam entries`
                       : "Manual review needed";
-          return {
-            ...q,
-            detectedType: docType,
-            detectedSubtitle: countHint,
-          };
+          return { ...q, detectedType: docType, detectedSubtitle: countHint };
         })
       );
 
@@ -368,7 +451,7 @@ export function SmartImportWizard({
             slotLabel: slot.slotLabel,
             courseCode: primary?.courseCode || "",
             courseTitle: primary?.courseTitle || "",
-            facultyNames: primary?.facultyNames || [],
+            facultyText: (primary?.facultyNames || []).join(", "),
             location: primary?.location || "",
             matchState:
               primary?.matchStatus === "enrolled_match"
@@ -380,7 +463,6 @@ export function SmartImportWizard({
               facultyNames: c.facultyNames,
               matchStatus: c.matchStatus,
             })),
-            // NEVER auto-schedule unmatched courses unless user explicitly resolves & includes them
             include: primary?.matchStatus === "enrolled_match",
           };
         })
@@ -393,7 +475,11 @@ export function SmartImportWizard({
           attended: String(a.attended),
           conducted: String(a.conducted),
           portalReportedPct: a.portalReportedPct,
+          previousAttended: a.previousAttended ?? null,
+          previousConducted: a.previousConducted ?? null,
           effectiveDate: a.effectiveDate,
+          effectiveDateConfirmed: false,
+          confirmOlderOverwrite: false,
           diffStatus: a.diffStatus,
           warnings: a.warnings,
           include: a.isValid && a.diffStatus !== "older_or_reduced",
@@ -407,7 +493,7 @@ export function SmartImportWizard({
           assessmentLabel: r.assessmentLabel,
           kind: r.kind,
           obtainedMarks: r.obtainedMarks !== null ? String(r.obtainedMarks) : "",
-          maxMarks: r.maxMarks,
+          maxMarks: r.maxMarks !== null ? String(r.maxMarks) : "",
           status: r.status,
           resultSource: r.resultSource,
           rawValue: r.rawValue,
@@ -444,33 +530,133 @@ export function SmartImportWizard({
       );
 
       setConfirmedRemovedSlots([]);
-      toast.success("Extraction preview ready — verify before saving.");
+      toast.success("Extraction preview ready — verify changes before saving.");
     } finally {
       setPreviewing(false);
     }
   }
+
+  // Live validation across every editable draft row
+  const attendanceValidations = React.useMemo(
+    () =>
+      attendanceDraft.map((a) =>
+        validateAttendanceInput({
+          attended: a.attended,
+          conducted: a.conducted,
+          effectiveDate: a.effectiveDate,
+          effectiveDateConfirmed: a.effectiveDateConfirmed,
+        })
+      ),
+    [attendanceDraft]
+  );
+
+  const resultValidations = React.useMemo(
+    () =>
+      resultsDraft.map((r) =>
+        validateAssessmentMarksInput({
+          obtainedMarks: r.obtainedMarks,
+          maxMarks: r.maxMarks,
+          status: r.status,
+          include: r.include,
+        })
+      ),
+    [resultsDraft]
+  );
+
+  const timetableOverlaps = React.useMemo(
+    () => detectTimetableSlotOverlaps(timetableDraft),
+    [timetableDraft]
+  );
+
+  const timetableRowValidations = React.useMemo(
+    () =>
+      timetableDraft.map((t, i) => {
+        const res = validateTimetableSlotInput(t);
+        if (timetableOverlaps.has(i) && res.valid) {
+          return { valid: false, blockingError: "Overlaps with another selected class slot." };
+        }
+        return res;
+      }),
+    [timetableDraft, timetableOverlaps]
+  );
+
+  const hasIncludedTimetable = timetableDraft.some((t) => t.include);
+  const semesterDateError = hasIncludedTimetable
+    ? validateSemesterDateRange(semesterStart, semesterEnd)
+    : null;
+
+  const missingCreditsError = coursesDraft.some(
+    (c) => c.include && (!c.credits.trim() || Number(c.credits) <= 0 || Number(c.credits) > 20)
+  );
+
+  const unconfirmedAttendanceDate = attendanceDraft.some(
+    (a) => a.include && !a.effectiveDateConfirmed
+  );
+
+  const ambiguousExamDateError = examsDraft.some(
+    (ex) => ex.include && !/^\d{4}-\d{2}-\d{2}$/.test(ex.examDate)
+  );
+
+  const blockingErrorsList = React.useMemo(() => {
+    const errs: string[] = [];
+    if (preview?.targetSemesterMismatch && !allowCrossSemesterImport) {
+      errs.push(
+        `Target semester mismatch (detected Semester ${preview.detectedSemesterNumber} vs selected Semester ${preview.targetSemesterNumber}). Switch Target Semester or confirm cross-semester import.`
+      );
+    }
+    if (!resultSourceConfirmed && resultsDraft.some((r) => r.include)) {
+      errs.push("Confirm whether uploaded Results are Final or Provisional.");
+    }
+    if (missingCreditsError) {
+      errs.push("Enter valid credits (1–20) for all selected courses.");
+    }
+    attendanceDraft.forEach((a, i) => {
+      if (a.include && !attendanceValidations[i]?.valid) {
+        errs.push(`${a.courseCode}: ${attendanceValidations[i].blockingError}`);
+      }
+    });
+    if (unconfirmedAttendanceDate) {
+      errs.push("Confirm the effective capture date checkbox for each selected attendance row.");
+    }
+    resultsDraft.forEach((r, i) => {
+      if (r.include && !resultValidations[i]?.valid) {
+        errs.push(`${r.courseCode} ${r.assessmentLabel}: ${resultValidations[i].blockingError}`);
+      }
+    });
+    if (semesterDateError) errs.push(semesterDateError);
+    timetableDraft.forEach((t, i) => {
+      if (t.include && !timetableRowValidations[i]?.valid) {
+        errs.push(`${t.weekday} ${t.startTime}: ${timetableRowValidations[i].blockingError}`);
+      }
+    });
+    if (ambiguousExamDateError) {
+      errs.push("Confirm valid YYYY-MM-DD dates for all selected exam rows.");
+    }
+    return errs;
+  }, [
+    preview,
+    allowCrossSemesterImport,
+    resultSourceConfirmed,
+    missingCreditsError,
+    attendanceDraft,
+    attendanceValidations,
+    unconfirmedAttendanceDate,
+    resultsDraft,
+    resultValidations,
+    semesterDateError,
+    timetableDraft,
+    timetableRowValidations,
+    ambiguousExamDateError,
+  ]);
 
   async function handleCommitImport() {
     if (!userAuthorized) {
       toast.error("Please confirm authorization to import these personal records.");
       return;
     }
-
-    // Validate required credits on included courses (never guess missing credits!)
-    for (const c of coursesDraft.filter((x) => x.include)) {
-      const cr = Number(c.credits);
-      if (!Number.isFinite(cr) || cr <= 0 || cr > 20) {
-        toast.error(`Enter valid credits for ${c.courseCode} (${c.courseTitle}) before saving.`);
-        return;
-      }
-    }
-
-    // Validate ambiguous exam dates on included exams
-    for (const ex of examsDraft.filter((e) => e.include)) {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(ex.examDate)) {
-        toast.error(`Confirm an exact YYYY-MM-DD exam date for ${ex.courseCode}.`);
-        return;
-      }
+    if (blockingErrorsList.length > 0) {
+      toast.error(blockingErrorsList[0]);
+      return;
     }
 
     setCommitting(true);
@@ -481,6 +667,8 @@ export function SmartImportWizard({
         body: JSON.stringify({
           kind: "commit",
           userAuthorizedImport: userAuthorized,
+          detectedSemesterNumber: preview?.detectedSemesterNumber ?? null,
+          allowCrossSemesterImport,
           targetSemesterId: targetSemId || undefined,
           createSemesterNumber: preview?.semesterNumber ?? undefined,
           createSemesterName: preview?.semesterLabel || undefined,
@@ -491,8 +679,8 @@ export function SmartImportWizard({
           courses: coursesDraft
             .filter((c) => c.include)
             .map((c) => ({
-              courseCode: c.courseCode,
-              courseTitle: c.courseTitle,
+              courseCode: c.courseCode.trim(),
+              courseTitle: c.courseTitle.trim(),
               courseType: c.courseType,
               enrollmentStatus: c.enrollmentStatus,
               credits: Number(c.credits),
@@ -505,35 +693,39 @@ export function SmartImportWizard({
             .map((t) => ({
               slotKey: t.slotKey,
               weekday: t.weekday,
-              weekdayIndex: t.weekdayIndex,
+              weekdayIndex: WEEKDAY_INDEX[t.weekday],
               startTime: t.startTime,
               endTime: t.endTime,
-              courseCode: t.courseCode,
-              courseTitle: t.courseTitle || t.courseCode,
-              facultyNames: t.facultyNames,
-              location: t.location,
+              courseCode: t.courseCode.trim(),
+              courseTitle: t.courseTitle.trim() || t.courseCode.trim(),
+              facultyNames: t.facultyText
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean),
+              location: t.location.trim(),
               include: true,
             })),
           attendance: attendanceDraft
             .filter((a) => a.include)
             .map((a) => ({
-              courseCode: a.courseCode,
-              courseName: a.courseName,
-              attended: Math.max(0, Number(a.attended) || 0),
-              conducted: Math.max(0, Number(a.conducted) || 0),
+              courseCode: a.courseCode.trim(),
+              courseName: a.courseName.trim(),
+              attended: Number(a.attended),
+              conducted: Number(a.conducted),
               portalReportedPct: a.portalReportedPct,
               effectiveDate: a.effectiveDate,
+              confirmOlderOverwrite: a.confirmOlderOverwrite,
               include: true,
             })),
           results: resultsDraft
             .filter((r) => r.include && r.obtainedMarks.trim() !== "")
             .map((r) => ({
-              courseCode: r.courseCode,
-              courseName: r.courseName,
-              assessmentLabel: r.assessmentLabel,
+              courseCode: r.courseCode.trim(),
+              courseName: r.courseName.trim(),
+              assessmentLabel: r.assessmentLabel.trim(),
               kind: r.kind,
               obtainedMarks: Number(r.obtainedMarks),
-              maxMarks: r.maxMarks,
+              maxMarks: r.maxMarks ? Number(r.maxMarks) : null,
               status: r.status,
               resultSource: r.resultSource,
               confirmOverwriteFinal: r.confirmOverwriteFinal,
@@ -544,8 +736,8 @@ export function SmartImportWizard({
             .filter((ex) => ex.include && ex.examDate)
             .map((ex) => ({
               examTitle: ex.examTitle,
-              courseCode: ex.courseCode,
-              courseName: ex.courseName,
+              courseCode: ex.courseCode.trim(),
+              courseName: ex.courseName.trim(),
               examDate: ex.examDate,
               startTime: ex.startTime,
               endTime: ex.endTime,
@@ -589,6 +781,8 @@ export function SmartImportWizard({
     onImportCommitted();
   }
 
+  const imageRefs = queuedFiles.filter((q) => q.previewObjectUrl);
+
   return (
     <div className="space-y-4">
       <Card>
@@ -599,11 +793,11 @@ export function SmartImportWizard({
               Academic Smart Import
             </CardTitle>
             <CardDescription>
-              Import your university records from voluntarily uploaded PESU Academy screenshots — no portal login, scraping, or credentials ever requested.
+              Voluntarily upload PESU Academy screenshots to extract courses, timetable slots, attendance snapshots, and results — zero university logins or portal scraping.
             </CardDescription>
           </div>
           <Badge variant="success" className="gap-1">
-            <ShieldCheck className="h-3.5 w-3.5" /> Privacy first
+            <ShieldCheck className="h-3.5 w-3.5" /> On-device Privacy
           </Badge>
         </CardHeader>
 
@@ -656,22 +850,13 @@ export function SmartImportWizard({
             <Upload className="mx-auto mb-2 h-7 w-7 text-primary" />
             <p className="text-sm font-semibold">Drop screenshots or documents here</p>
             <p className="mt-1 text-xs text-muted-foreground">
-              PNG, JPG, JPEG, WebP, PDF, CSV, ICS • Supports multiple screenshots, drag &amp; drop, and Ctrl+V paste
+              PNG, JPG, JPEG, WebP, PDF, CSV, ICS • Supports multiple screenshots, drag &amp; drop, camera, and Ctrl+V paste
             </p>
             <div className="mt-4 flex flex-wrap justify-center gap-2">
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => fileInputRef.current?.click()}
-              >
+              <Button type="button" size="sm" onClick={() => fileInputRef.current?.click()}>
                 <Upload className="h-3.5 w-3.5" /> Select Files
               </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => cameraInputRef.current?.click()}
-              >
+              <Button type="button" size="sm" variant="outline" onClick={() => cameraInputRef.current?.click()}>
                 <Camera className="h-3.5 w-3.5" /> Camera
               </Button>
               <Button
@@ -709,7 +894,31 @@ export function SmartImportWizard({
             />
           </div>
 
-          {/* Detected Documents List */}
+          {/* Anonymized Synthetic Sample Library for Safe Testing */}
+          <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold">Synthetic Sample Library (Safe Testing)</span>
+              <span className="text-[11px] text-muted-foreground">
+                Load anonymized sample documents with zero personal info
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {SYNTHETIC_ACADEMIC_SAMPLES.map((s) => (
+                <Button
+                  key={s.id}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => loadSyntheticSample(s.id)}
+                  className="h-7 text-[11px]"
+                >
+                  + {s.title}
+                </Button>
+              ))}
+            </div>
+          </div>
+
+          {/* Detected Documents Queue */}
           {queuedFiles.length > 0 && (
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs font-semibold">
@@ -742,12 +951,47 @@ export function SmartImportWizard({
                         <Icon className="h-4 w-4 shrink-0 text-primary" />
                         <div className="min-w-0">
                           <div className="font-semibold truncate">
-                            {meta.label} <span className="font-normal text-muted-foreground">({q.fileName})</span>
+                            {meta.label}{" "}
+                            <span className="font-normal text-muted-foreground">({q.fileName})</span>
                           </div>
                           <div className="text-[11px] text-muted-foreground">{q.detectedSubtitle}</div>
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
+                        {q.extracting && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              cancelledFileIdsRef.current.add(q.fileId);
+                              setQueuedFiles((prev) => prev.filter((x) => x.fileId !== q.fileId));
+                            }}
+                            className="h-7 text-[11px]"
+                          >
+                            Cancel
+                          </Button>
+                        )}
+                        {q.ocrFailed && q.sourceFileObj && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setQueuedFiles((prev) =>
+                                prev.map((x) =>
+                                  x.fileId === q.fileId
+                                    ? { ...x, extracting: true, ocrFailed: false, detectedSubtitle: "Retrying OCR..." }
+                                    : x
+                                )
+                              );
+                              void processSingleFileOcr(q.sourceFileObj!, q.fileId);
+                            }}
+                            className="h-7 text-[11px]"
+                          >
+                            Retry OCR
+                          </Button>
+                        )}
                         {q.previewObjectUrl && (
                           <button
                             type="button"
@@ -782,7 +1026,7 @@ export function SmartImportWizard({
                           <option value="exam_timetable">Exam Timetable</option>
                         </Select>
                         <Badge variant={q.extracting ? "secondary" : "success"} className="text-[10px]">
-                          {q.extracting ? "OCR..." : q.selected ? "Selected" : "Skipped"}
+                          {q.extracting ? "Extracting..." : q.selected ? "Selected" : "Skipped"}
                         </Badge>
                         <button
                           type="button"
@@ -818,7 +1062,7 @@ export function SmartImportWizard({
                 onClick={() => void runBatchPreview()}
               >
                 {previewing ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
-                {queuedFiles.filter((q) => q.selected).length} document(s) selected for review
+                Review Changes ({queuedFiles.filter((q) => q.selected).length} selected)
               </Button>
             </div>
           )}
@@ -877,23 +1121,82 @@ export function SmartImportWizard({
         </Card>
       )}
 
-      {/* Guided Preview, Validation & Editable Diff Review */}
+      {/* Guided Preview, Strict Validation & Editable Diff Review */}
       {preview && (
         <Card>
           <CardHeader>
             <CardTitle className="text-base">
-              Import Review &amp; Verification ({preview.semesterLabel})
+              Review Changes ({preview.semesterLabel})
             </CardTitle>
             <CardDescription>
-              Courses resolve first, non-enrolled timetable electives are filtered, and NA/TAL/placeholder Final ISA values are never converted to 0 marks. Data source: user-provided screenshots.
+              Courses resolve first, non-enrolled timetable electives are filtered, invalid counts/marks are blocked immediately, and unreleased NA/TAL fields never become zeros. Data source: user-provided screenshots.
             </CardDescription>
           </CardHeader>
 
           <CardContent className="space-y-5 text-xs">
+            {/* Cross-Semester Safety Guard */}
+            {preview.targetSemesterMismatch && (
+              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 space-y-2 text-rose-800 dark:text-rose-200">
+                <div className="font-semibold flex items-center gap-1.5">
+                  <XCircle className="h-4 w-4" /> Semester Mismatch Blocked
+                </div>
+                <p>
+                  Screenshots indicate <strong>Semester {preview.detectedSemesterNumber}</strong>, while LifeOS Target Semester is{" "}
+                  <strong>Semester {preview.targetSemesterNumber}</strong>.
+                </p>
+                <label className="flex items-center gap-2 font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allowCrossSemesterImport}
+                    onChange={(e) => setAllowCrossSemesterImport(e.target.checked)}
+                  />
+                  <span>I understand and want to import into the selected Target Semester anyway</span>
+                </label>
+              </div>
+            )}
+
+            {/* Side-by-Side Source Image Reference Strip when screenshots were uploaded */}
+            {imageRefs.length > 0 && (
+              <details className="rounded-xl border border-border bg-muted/20 p-3">
+                <summary className="cursor-pointer font-semibold">
+                  Source Screenshot Reference ({imageRefs.length} image{imageRefs.length > 1 ? "s" : ""})
+                </summary>
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  {imageRefs.map((img) => (
+                    <div key={img.fileId} className="space-y-1 rounded-lg border border-border bg-card p-2">
+                      <div className="text-[11px] font-medium truncate">{img.fileName}</div>
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={img.previewObjectUrl}
+                        alt={`Source screenshot ${img.fileName}`}
+                        className="max-h-52 w-full rounded object-contain"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
+
+            {blockingErrorsList.length > 0 && (
+              <div
+                role="alert"
+                className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 space-y-1 text-rose-800 dark:text-rose-200"
+              >
+                <div className="font-semibold flex items-center gap-1.5">
+                  <XCircle className="h-3.5 w-3.5" /> Blocking Validation Errors ({blockingErrorsList.length})
+                </div>
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                  {blockingErrorsList.map((e, i) => (
+                    <li key={i}>{e}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             {preview.warnings.length > 0 && (
               <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 space-y-1 text-amber-800 dark:text-amber-200">
                 <div className="font-semibold flex items-center gap-1.5">
-                  <AlertTriangle className="h-3.5 w-3.5" /> Items Requiring Verification ({preview.warnings.length})
+                  <AlertTriangle className="h-3.5 w-3.5" /> Warnings ({preview.warnings.length})
                 </div>
                 <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
                   {preview.warnings.slice(0, 8).map((w, idx) => (
@@ -917,89 +1220,106 @@ export function SmartImportWizard({
                         <th className="p-2">Type</th>
                         <th className="p-2">Credits (Required)</th>
                         <th className="p-2">Grading Scheme</th>
-                        <th className="p-2">Diff</th>
+                        <th className="p-2">Status</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {coursesDraft.map((c, idx) => (
-                        <tr key={c.courseCode} className="border-t border-border">
-                          <td className="p-2">
-                            <input
-                              type="checkbox"
-                              checked={c.include}
-                              onChange={(e) =>
-                                setCoursesDraft((prev) =>
-                                  prev.map((x, i) => (i === idx ? { ...x, include: e.target.checked } : x))
-                                )
-                              }
-                            />
-                          </td>
-                          <td className="p-2 font-mono font-semibold">{c.courseCode}</td>
-                          <td className="p-2">
-                            <Input
-                              value={c.courseTitle}
-                              onChange={(e) =>
-                                setCoursesDraft((prev) =>
-                                  prev.map((x, i) =>
-                                    i === idx ? { ...x, courseTitle: e.target.value } : x
+                      {coursesDraft.map((c, idx) => {
+                        const badge = friendlyStatusLabel(c.credits ? c.diffStatus : "unmatched");
+                        return (
+                          <tr key={`${c.courseCode}-${idx}`} className="border-t border-border">
+                            <td className="p-2">
+                              <input
+                                type="checkbox"
+                                checked={c.include}
+                                onChange={(e) =>
+                                  setCoursesDraft((prev) =>
+                                    prev.map((x, i) => (i === idx ? { ...x, include: e.target.checked } : x))
                                   )
-                                )
-                              }
-                              className="h-7 text-xs min-w-[180px]"
-                            />
-                          </td>
-                          <td className="p-2">
-                            <Badge variant="outline">{c.courseType}</Badge>
-                          </td>
-                          <td className="p-2">
-                            <Input
-                              type="number"
-                              step="0.5"
-                              min="1"
-                              max="12"
-                              placeholder="Enter (e.g. 4)"
-                              value={c.credits}
-                              onChange={(e) =>
-                                setCoursesDraft((prev) =>
-                                  prev.map((x, i) => (i === idx ? { ...x, credits: e.target.value } : x))
-                                )
-                              }
-                              className={`h-7 w-24 text-xs ${!c.credits ? "border-amber-500" : ""}`}
-                            />
-                          </td>
-                          <td className="p-2">
-                            <Select
-                              value={c.gradingScheme}
-                              onChange={(e) => {
-                                const scheme = e.target.value as "standard" | "five_credit_lab";
-                                setCoursesDraft((prev) =>
-                                  prev.map((x, i) =>
-                                    i === idx
-                                      ? { ...x, gradingScheme: scheme, hasLab: scheme === "five_credit_lab" }
-                                      : x
+                                }
+                              />
+                            </td>
+                            <td className="p-2">
+                              <Input
+                                aria-label={`Course code ${idx + 1}`}
+                                value={c.courseCode}
+                                onChange={(e) =>
+                                  setCoursesDraft((prev) =>
+                                    prev.map((x, i) =>
+                                      i === idx ? { ...x, courseCode: e.target.value.toUpperCase() } : x
+                                    )
                                   )
-                                );
-                              }}
-                              className="h-7 text-xs"
-                            >
-                              <option value="standard">Standard PES (40/40/10/100)</option>
-                              <option value="five_credit_lab">5-Cr Lab ((ESA+Lab)/120×50)</option>
-                            </Select>
-                          </td>
-                          <td className="p-2">
-                            <Badge variant={c.diffStatus === "new" ? "success" : "secondary"}>
-                              {c.diffStatus}
-                            </Badge>
-                          </td>
-                        </tr>
-                      ))}
+                                }
+                                className="h-7 w-28 font-mono text-xs font-semibold"
+                              />
+                            </td>
+                            <td className="p-2">
+                              <Input
+                                aria-label={`Course title ${c.courseCode}`}
+                                value={c.courseTitle}
+                                onChange={(e) =>
+                                  setCoursesDraft((prev) =>
+                                    prev.map((x, i) =>
+                                      i === idx ? { ...x, courseTitle: e.target.value } : x
+                                    )
+                                  )
+                                }
+                                className="h-7 text-xs min-w-[180px]"
+                              />
+                            </td>
+                            <td className="p-2">
+                              <Badge variant="outline">{c.courseType}</Badge>
+                            </td>
+                            <td className="p-2">
+                              <Input
+                                aria-label={`Credits for ${c.courseCode}`}
+                                type="number"
+                                step="0.5"
+                                min="1"
+                                max="20"
+                                placeholder="Required"
+                                value={c.credits}
+                                onChange={(e) =>
+                                  setCoursesDraft((prev) =>
+                                    prev.map((x, i) => (i === idx ? { ...x, credits: e.target.value } : x))
+                                  )
+                                }
+                                className={`h-7 w-24 text-xs ${!c.credits ? "border-amber-500" : ""}`}
+                              />
+                            </td>
+                            <td className="p-2">
+                              <Select
+                                aria-label={`Grading scheme for ${c.courseCode}`}
+                                value={c.gradingScheme}
+                                onChange={(e) => {
+                                  const scheme = e.target.value as "standard" | "five_credit_lab";
+                                  setCoursesDraft((prev) =>
+                                    prev.map((x, i) =>
+                                      i === idx
+                                        ? { ...x, gradingScheme: scheme, hasLab: scheme === "five_credit_lab" }
+                                        : x
+                                    )
+                                  );
+                                }}
+                                className="h-7 text-xs"
+                              >
+                                <option value="standard">Standard PES (40/40/10/100)</option>
+                                <option value="five_credit_lab">5-Cr Lab ((ESA+Lab)/120×50)</option>
+                              </Select>
+                            </td>
+                            <td className="p-2">
+                              <Badge variant={badge.variant}>{badge.label}</Badge>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
               </div>
             )}
 
-            {/* 2. Timetable Preview & Elective Conflict Resolver */}
+            {/* 2. Timetable Preview & Full Inline Editing */}
             {timetableDraft.length > 0 && (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1033,85 +1353,170 @@ export function SmartImportWizard({
                     <thead className="bg-muted/50 text-muted-foreground">
                       <tr>
                         <th className="p-2">Schedule</th>
-                        <th className="p-2">Day &amp; Time</th>
-                        <th className="p-2">Assigned Subject (Elective Filter)</th>
+                        <th className="p-2">Weekday &amp; Time</th>
+                        <th className="p-2">Course Code &amp; Subject</th>
                         <th className="p-2">Faculty &amp; Room</th>
-                        <th className="p-2">Match</th>
+                        <th className="p-2">Status</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {timetableDraft.map((slot, idx) => (
-                        <tr key={slot.slotKey} className="border-t border-border">
-                          <td className="p-2">
-                            <input
-                              type="checkbox"
-                              checked={slot.include}
-                              onChange={(e) =>
-                                setTimetableDraft((prev) =>
-                                  prev.map((x, i) => (i === idx ? { ...x, include: e.target.checked } : x))
-                                )
-                              }
-                            />
-                          </td>
-                          <td className="p-2 whitespace-nowrap">
-                            <div className="font-medium">{slot.weekday}</div>
-                            <div className="font-mono text-[11px] text-muted-foreground">
-                              {slot.startTime}–{slot.endTime}
-                            </div>
-                          </td>
-                          <td className="p-2">
-                            {slot.alternatives.length > 1 ? (
+                      {timetableDraft.map((slot, idx) => {
+                        const rowVal = timetableRowValidations[idx];
+                        const statusInfo = !rowVal.valid
+                          ? { label: "Conflict", variant: "destructive" as const }
+                          : slot.matchState === "matched"
+                            ? { label: "New record", variant: "success" as const }
+                            : { label: "Missing information", variant: "warning" as const };
+                        return (
+                          <tr key={`${slot.slotKey}-${idx}`} className="border-t border-border">
+                            <td className="p-2">
+                              <input
+                                type="checkbox"
+                                checked={slot.include}
+                                onChange={(e) =>
+                                  setTimetableDraft((prev) =>
+                                    prev.map((x, i) => (i === idx ? { ...x, include: e.target.checked } : x))
+                                  )
+                                }
+                              />
+                            </td>
+                            <td className="p-2 space-y-1">
                               <Select
-                                value={slot.courseCode}
-                                onChange={(e) => {
-                                  const alt = slot.alternatives.find(
-                                    (a) => a.courseCode === e.target.value
-                                  );
+                                aria-label={`Weekday slot ${idx + 1}`}
+                                value={slot.weekday}
+                                onChange={(e) =>
                                   setTimetableDraft((prev) =>
                                     prev.map((x, i) =>
-                                      i === idx && alt
+                                      i === idx
                                         ? {
                                             ...x,
-                                            courseCode: alt.courseCode,
-                                            courseTitle: alt.courseTitle,
-                                            facultyNames: alt.facultyNames,
+                                            weekday: e.target.value as EditableTimetableRow["weekday"],
+                                            weekdayIndex: WEEKDAY_INDEX[e.target.value as EditableTimetableRow["weekday"]],
                                           }
                                         : x
                                     )
-                                  );
-                                }}
-                                className="h-7 text-xs"
+                                  )
+                                }
+                                className="h-7 w-28 text-xs"
                               >
-                                {slot.alternatives.map((alt) => (
-                                  <option key={alt.courseCode} value={alt.courseCode}>
-                                    {alt.courseCode} — {alt.courseTitle} ({alt.matchStatus})
-                                  </option>
+                                {["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((d) => (
+                                  <option key={d} value={d}>{d}</option>
                                 ))}
                               </Select>
-                            ) : (
-                              <div>
-                                <span className="font-mono font-semibold">{slot.courseCode}</span>{" "}
-                                <span>{slot.courseTitle}</span>
+                              <div className="flex items-center gap-1">
+                                <Input
+                                  type="time"
+                                  aria-label={`Start time ${idx + 1}`}
+                                  value={slot.startTime}
+                                  onChange={(e) =>
+                                    setTimetableDraft((prev) =>
+                                      prev.map((x, i) => (i === idx ? { ...x, startTime: e.target.value } : x))
+                                    )
+                                  }
+                                  className="h-7 w-24 text-[11px]"
+                                />
+                                <span>–</span>
+                                <Input
+                                  type="time"
+                                  aria-label={`End time ${idx + 1}`}
+                                  value={slot.endTime}
+                                  onChange={(e) =>
+                                    setTimetableDraft((prev) =>
+                                      prev.map((x, i) => (i === idx ? { ...x, endTime: e.target.value } : x))
+                                    )
+                                  }
+                                  className="h-7 w-24 text-[11px]"
+                                />
                               </div>
-                            )}
-                          </td>
-                          <td className="p-2 text-[11px] text-muted-foreground">
-                            {slot.facultyNames.join(", ") || "Faculty TBA"}
-                            {slot.location ? ` • ${slot.location}` : ""}
-                          </td>
-                          <td className="p-2">
-                            <Badge
-                              variant={
-                                slot.matchState === "matched"
-                                  ? "success"
-                                  : "warning"
-                              }
-                            >
-                              {slot.matchState === "matched" ? "Enrolled" : "Unmatched (Skipped)"}
-                            </Badge>
-                          </td>
-                        </tr>
-                      ))}
+                            </td>
+                            <td className="p-2 space-y-1">
+                              {slot.alternatives.length > 1 && (
+                                <Select
+                                  value={slot.courseCode}
+                                  onChange={(e) => {
+                                    const alt = slot.alternatives.find((a) => a.courseCode === e.target.value);
+                                    setTimetableDraft((prev) =>
+                                      prev.map((x, i) =>
+                                        i === idx && alt
+                                          ? {
+                                              ...x,
+                                              courseCode: alt.courseCode,
+                                              courseTitle: alt.courseTitle,
+                                              facultyText: alt.facultyNames.join(", "),
+                                            }
+                                          : x
+                                      )
+                                    );
+                                  }}
+                                  className="h-7 text-xs"
+                                >
+                                  {slot.alternatives.map((alt) => (
+                                    <option key={alt.courseCode} value={alt.courseCode}>
+                                      {alt.courseCode} — {alt.courseTitle} ({alt.matchStatus})
+                                    </option>
+                                  ))}
+                                </Select>
+                              )}
+                              <div className="flex gap-1">
+                                <Input
+                                  aria-label={`Slot course code ${idx + 1}`}
+                                  value={slot.courseCode}
+                                  onChange={(e) =>
+                                    setTimetableDraft((prev) =>
+                                      prev.map((x, i) =>
+                                        i === idx ? { ...x, courseCode: e.target.value.toUpperCase() } : x
+                                      )
+                                    )
+                                  }
+                                  className="h-7 w-28 font-mono text-xs"
+                                />
+                                <Input
+                                  aria-label={`Slot course title ${idx + 1}`}
+                                  value={slot.courseTitle}
+                                  onChange={(e) =>
+                                    setTimetableDraft((prev) =>
+                                      prev.map((x, i) => (i === idx ? { ...x, courseTitle: e.target.value } : x))
+                                    )
+                                  }
+                                  className="h-7 min-w-[140px] text-xs"
+                                />
+                              </div>
+                            </td>
+                            <td className="p-2 space-y-1">
+                              <Input
+                                aria-label={`Faculty for slot ${idx + 1}`}
+                                placeholder="Faculty names"
+                                value={slot.facultyText}
+                                onChange={(e) =>
+                                  setTimetableDraft((prev) =>
+                                    prev.map((x, i) => (i === idx ? { ...x, facultyText: e.target.value } : x))
+                                  )
+                                }
+                                className="h-7 text-xs"
+                              />
+                              <Input
+                                aria-label={`Room for slot ${idx + 1}`}
+                                placeholder="Classroom / Lab"
+                                value={slot.location}
+                                onChange={(e) =>
+                                  setTimetableDraft((prev) =>
+                                    prev.map((x, i) => (i === idx ? { ...x, location: e.target.value } : x))
+                                  )
+                                }
+                                className="h-7 text-xs"
+                              />
+                            </td>
+                            <td className="p-2 space-y-1">
+                              <Badge variant={statusInfo.variant}>{statusInfo.label}</Badge>
+                              {!rowVal.valid && rowVal.blockingError && (
+                                <div className="text-[10px] text-rose-600 dark:text-rose-400">
+                                  {rowVal.blockingError}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1146,7 +1551,7 @@ export function SmartImportWizard({
               </div>
             )}
 
-            {/* 3. Attendance Snapshot Preview */}
+            {/* 3. Attendance Snapshot Preview (Strict Validation + Side-by-Side Comparison + Effective Date Confirm) */}
             {attendanceDraft.length > 0 && (
               <div className="space-y-2">
                 <h3 className="font-semibold">3. My Attendance ({attendanceDraft.length})</h3>
@@ -1156,19 +1561,26 @@ export function SmartImportWizard({
                       <tr>
                         <th className="p-2">Apply</th>
                         <th className="p-2">Course</th>
-                        <th className="p-2">Attended / Conducted</th>
+                        <th className="p-2">Previous vs Proposed</th>
                         <th className="p-2">Exact % vs Portal</th>
-                        <th className="p-2">Effective Date</th>
+                        <th className="p-2">Effective Date (Confirm)</th>
                         <th className="p-2">Status</th>
                       </tr>
                     </thead>
                     <tbody>
                       {attendanceDraft.map((a, idx) => {
-                        const attNum = Number(a.attended) || 0;
-                        const condNum = Number(a.conducted) || 0;
-                        const exact = condNum > 0 ? ((attNum / condNum) * 100).toFixed(2) + "%" : "N/A";
+                        const val = attendanceValidations[idx];
+                        const statusInfo = !val.valid
+                          ? { label: "Invalid attendance", variant: "destructive" as const }
+                          : friendlyStatusLabel(a.diffStatus);
+                        const prevPct =
+                          a.previousAttended !== null &&
+                          a.previousConducted !== null &&
+                          a.previousConducted > 0
+                            ? `${((a.previousAttended / a.previousConducted) * 100).toFixed(2)}%`
+                            : null;
                         return (
-                          <tr key={a.courseCode} className="border-t border-border">
+                          <tr key={`${a.courseCode}-${idx}`} className="border-t border-border">
                             <td className="p-2">
                               <input
                                 type="checkbox"
@@ -1181,56 +1593,87 @@ export function SmartImportWizard({
                               />
                             </td>
                             <td className="p-2">
-                              <span className="font-mono font-semibold">{a.courseCode}</span>{" "}
-                              <span className="text-muted-foreground">{a.courseName}</span>
+                              <div className="font-mono font-semibold">{a.courseCode}</div>
+                              <div className="text-[11px] text-muted-foreground">{a.courseName}</div>
                             </td>
-                            <td className="p-2 flex items-center gap-1">
-                              <Input
-                                type="number"
-                                min="0"
-                                value={a.attended}
-                                onChange={(e) =>
-                                  setAttendanceDraft((prev) =>
-                                    prev.map((x, i) => (i === idx ? { ...x, attended: e.target.value } : x))
-                                  )
-                                }
-                                className="h-7 w-16 text-xs"
-                              />
-                              <span>/</span>
-                              <Input
-                                type="number"
-                                min="0"
-                                value={a.conducted}
-                                onChange={(e) =>
-                                  setAttendanceDraft((prev) =>
-                                    prev.map((x, i) => (i === idx ? { ...x, conducted: e.target.value } : x))
-                                  )
-                                }
-                                className="h-7 w-16 text-xs"
-                              />
+                            <td className="p-2 space-y-1">
+                              {a.previousAttended !== null && a.previousConducted !== null && (
+                                <div className="text-[11px] text-muted-foreground">
+                                  Previous: {a.previousAttended}/{a.previousConducted} ({prevPct})
+                                </div>
+                              )}
+                              <div className="flex items-center gap-1">
+                                <Input
+                                  aria-label={`Attended classes for ${a.courseCode}`}
+                                  type="number"
+                                  min="0"
+                                  value={a.attended}
+                                  onChange={(e) =>
+                                    setAttendanceDraft((prev) =>
+                                      prev.map((x, i) => (i === idx ? { ...x, attended: e.target.value } : x))
+                                    )
+                                  }
+                                  className={`h-7 w-16 text-xs ${!val.valid ? "border-rose-500" : ""}`}
+                                />
+                                <span>/</span>
+                                <Input
+                                  aria-label={`Conducted classes for ${a.courseCode}`}
+                                  type="number"
+                                  min="0"
+                                  value={a.conducted}
+                                  onChange={(e) =>
+                                    setAttendanceDraft((prev) =>
+                                      prev.map((x, i) => (i === idx ? { ...x, conducted: e.target.value } : x))
+                                    )
+                                  }
+                                  className={`h-7 w-16 text-xs ${!val.valid ? "border-rose-500" : ""}`}
+                                />
+                              </div>
+                              {!val.valid && val.blockingError && (
+                                <div className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                                  {val.blockingError}
+                                </div>
+                              )}
                             </td>
                             <td className="p-2 font-mono">
-                              <strong>{exact}</strong>
-                              {a.portalReportedPct !== null && (
+                              <strong className={!val.valid ? "text-rose-600 dark:text-rose-400" : ""}>
+                                {val.displayValue}
+                              </strong>
+                              {val.valid && a.portalReportedPct !== null && (
                                 <span className="text-muted-foreground"> (Portal: {a.portalReportedPct}%)</span>
                               )}
                             </td>
-                            <td className="p-2">
+                            <td className="p-2 space-y-1">
                               <Input
+                                aria-label={`Effective date for ${a.courseCode}`}
                                 type="date"
                                 value={a.effectiveDate}
                                 onChange={(e) =>
                                   setAttendanceDraft((prev) =>
-                                    prev.map((x, i) => (i === idx ? { ...x, effectiveDate: e.target.value } : x))
+                                    prev.map((x, i) =>
+                                      i === idx ? { ...x, effectiveDate: e.target.value, effectiveDateConfirmed: true } : x
+                                    )
                                   )
                                 }
-                                className="h-7 w-34 text-xs"
+                                className={`h-7 w-34 text-xs ${a.include && !a.effectiveDateConfirmed ? "border-amber-500" : ""}`}
                               />
+                              <label className="flex items-center gap-1 text-[10px] cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={a.effectiveDateConfirmed}
+                                  onChange={(e) =>
+                                    setAttendanceDraft((prev) =>
+                                      prev.map((x, i) =>
+                                        i === idx ? { ...x, effectiveDateConfirmed: e.target.checked } : x
+                                      )
+                                    )
+                                  }
+                                />
+                                <span>Confirm capture date</span>
+                              </label>
                             </td>
                             <td className="p-2">
-                              <Badge variant={a.diffStatus === "older_or_reduced" ? "warning" : "secondary"}>
-                                {a.diffStatus || "new"}
-                              </Badge>
+                              <Badge variant={statusInfo.variant}>{statusInfo.label}</Badge>
                             </td>
                           </tr>
                         );
@@ -1241,10 +1684,44 @@ export function SmartImportWizard({
               </div>
             )}
 
-            {/* 4. ISA / ESA Results Preview */}
+            {/* 4. ISA / ESA Results Preview (Strict Max Validation + Explicit Result Type Classification) */}
             {resultsDraft.length > 0 && (
               <div className="space-y-2">
-                <h3 className="font-semibold">4. ISA &amp; ESA Results ({resultsDraft.length})</h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-semibold">4. ISA &amp; ESA Results ({resultsDraft.length})</h3>
+                  {!resultSourceConfirmed && (
+                    <div className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px]">
+                      <span>Classification uncertain — confirm status:</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-6 text-[10px]"
+                        onClick={() => {
+                          setResultsDraft((prev) => prev.map((r) => ({ ...r, resultSource: "final" })));
+                          setResultSourceConfirmed(true);
+                        }}
+                      >
+                        Mark Final Results
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-6 text-[10px]"
+                        onClick={() => {
+                          setResultsDraft((prev) =>
+                            prev.map((r) => ({ ...r, resultSource: "provisional", status: r.status === "published" ? "provisional" : r.status }))
+                          );
+                          setResultSourceConfirmed(true);
+                        }}
+                      >
+                        Mark Provisional
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
                 <div className="overflow-x-auto rounded-xl border border-border">
                   <table className="w-full text-left text-xs">
                     <thead className="bg-muted/50 text-muted-foreground">
@@ -1252,59 +1729,108 @@ export function SmartImportWizard({
                         <th className="p-2">Save</th>
                         <th className="p-2">Course</th>
                         <th className="p-2">Assessment</th>
-                        <th className="p-2">Marks (Editable)</th>
+                        <th className="p-2">Marks / Maximum</th>
                         <th className="p-2">Source &amp; Status</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {resultsDraft.map((r, idx) => (
-                        <tr key={`${r.courseCode}-${r.assessmentLabel}-${idx}`} className="border-t border-border">
-                          <td className="p-2">
-                            <input
-                              type="checkbox"
-                              checked={r.include}
-                              onChange={(e) =>
-                                setResultsDraft((prev) =>
-                                  prev.map((x, i) =>
-                                    i === idx
-                                      ? {
-                                          ...x,
-                                          include: e.target.checked,
-                                          confirmZeroScore: x.isLikelyPlaceholder && e.target.checked,
-                                        }
-                                      : x
+                      {resultsDraft.map((r, idx) => {
+                        const val = resultValidations[idx];
+                        const statusInfo = !val.valid
+                          ? { label: "Conflict", variant: "destructive" as const }
+                          : friendlyStatusLabel(r.diffStatus || r.status);
+                        return (
+                          <tr key={`${r.courseCode}-${r.assessmentLabel}-${idx}`} className="border-t border-border">
+                            <td className="p-2">
+                              <input
+                                type="checkbox"
+                                checked={r.include}
+                                onChange={(e) =>
+                                  setResultsDraft((prev) =>
+                                    prev.map((x, i) =>
+                                      i === idx
+                                        ? {
+                                            ...x,
+                                            include: e.target.checked,
+                                            confirmZeroScore: x.isLikelyPlaceholder && e.target.checked,
+                                          }
+                                        : x
+                                    )
                                   )
-                                )
-                              }
-                            />
-                          </td>
-                          <td className="p-2 font-mono font-semibold">{r.courseCode}</td>
-                          <td className="p-2">{r.assessmentLabel}</td>
-                          <td className="p-2 flex items-center gap-1">
-                            <Input
-                              value={r.obtainedMarks}
-                              placeholder={r.rawValue || "Unpublished"}
-                              onChange={(e) =>
-                                setResultsDraft((prev) =>
-                                  prev.map((x, i) =>
-                                    i === idx ? { ...x, obtainedMarks: e.target.value } : x
+                                }
+                              />
+                            </td>
+                            <td className="p-2">
+                              <Input
+                                aria-label={`Result course code ${idx + 1}`}
+                                value={r.courseCode}
+                                onChange={(e) =>
+                                  setResultsDraft((prev) =>
+                                    prev.map((x, i) =>
+                                      i === idx ? { ...x, courseCode: e.target.value.toUpperCase() } : x
+                                    )
                                   )
-                                )
-                              }
-                              className="h-7 w-24 text-xs font-mono"
-                            />
-                            {r.maxMarks && <span className="text-muted-foreground">/ {r.maxMarks}</span>}
-                          </td>
-                          <td className="p-2 space-x-1">
-                            <Badge variant={r.resultSource === "final" ? "success" : "warning"}>
-                              {r.resultSource}
-                            </Badge>
-                            <Badge variant={r.status === "published" ? "outline" : "secondary"}>
-                              {r.status}
-                            </Badge>
-                          </td>
-                        </tr>
-                      ))}
+                                }
+                                className="h-7 w-28 font-mono text-xs font-semibold"
+                              />
+                            </td>
+                            <td className="p-2">
+                              <Input
+                                aria-label={`Assessment label ${idx + 1}`}
+                                value={r.assessmentLabel}
+                                onChange={(e) =>
+                                  setResultsDraft((prev) =>
+                                    prev.map((x, i) => (i === idx ? { ...x, assessmentLabel: e.target.value } : x))
+                                  )
+                                }
+                                className="h-7 w-28 text-xs"
+                              />
+                            </td>
+                            <td className="p-2 space-y-1">
+                              <div className="flex items-center gap-1">
+                                <Input
+                                  aria-label={`Marks obtained ${r.courseCode} ${r.assessmentLabel}`}
+                                  value={r.obtainedMarks}
+                                  placeholder={r.rawValue || "Unpublished"}
+                                  onChange={(e) =>
+                                    setResultsDraft((prev) =>
+                                      prev.map((x, i) =>
+                                        i === idx ? { ...x, obtainedMarks: e.target.value } : x
+                                      )
+                                    )
+                                  }
+                                  className={`h-7 w-20 text-xs font-mono ${!val.valid ? "border-rose-500" : ""}`}
+                                />
+                                <span>/</span>
+                                <Input
+                                  aria-label={`Max marks ${r.courseCode} ${r.assessmentLabel}`}
+                                  type="number"
+                                  min="1"
+                                  value={r.maxMarks}
+                                  placeholder="Max"
+                                  onChange={(e) =>
+                                    setResultsDraft((prev) =>
+                                      prev.map((x, i) => (i === idx ? { ...x, maxMarks: e.target.value } : x))
+                                    )
+                                  }
+                                  className="h-7 w-16 text-xs font-mono"
+                                />
+                              </div>
+                              {!val.valid && val.blockingError && (
+                                <div className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                                  {val.blockingError}
+                                </div>
+                              )}
+                            </td>
+                            <td className="p-2 space-x-1">
+                              <Badge variant={r.resultSource === "final" ? "success" : "warning"}>
+                                {r.resultSource}
+                              </Badge>
+                              <Badge variant={statusInfo.variant}>{statusInfo.label}</Badge>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1390,24 +1916,20 @@ export function SmartImportWizard({
                   onChange={(e) => setUserAuthorized(e.target.checked)}
                 />
                 <span>
-                  I confirm these are my own academic screenshots/documents and authorize saving structured records to LifeOS (screenshots themselves are not stored unless I upload them to VaultOS).
+                  I confirm these are my own academic screenshots/documents and authorize saving structured records to LifeOS (screenshots stay on-device unless saved to VaultOS).
                 </span>
               </label>
 
               <div className="flex flex-wrap gap-2">
                 <Button
                   type="button"
-                  disabled={committing || !userAuthorized}
+                  disabled={committing || !userAuthorized || blockingErrorsList.length > 0}
                   onClick={() => void handleCommitImport()}
                 >
                   {committing ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
                   Approve &amp; Save Import
                 </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setPreview(null)}
-                >
+                <Button type="button" variant="outline" onClick={() => setPreview(null)}>
                   Cancel Review
                 </Button>
               </div>

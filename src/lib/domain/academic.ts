@@ -638,3 +638,93 @@ export function computeAttendanceStats(
     safeToSkipClasses,
   };
 }
+
+export interface FutureAttendanceSimulation {
+  finalAttended: number;
+  finalConducted: number;
+  projectedPct: number | null;
+  maxAchievablePct: number | null;
+  meetsTarget: boolean;
+  targetAchievableWithZeroAbsences: boolean;
+  classesNeededToRecover: number;
+  maxAdditionalAbsencesAllowed: number;
+}
+
+export function simulateFutureAttendance(input: {
+  present: number;
+  conducted: number;
+  remainingScheduledClasses: number;
+  plannedAbsences: number;
+  minRequiredPct: number;
+}): FutureAttendanceSimulation {
+  const present = Math.max(0, Math.floor(input.present));
+  const conducted = Math.max(present, Math.floor(input.conducted));
+  const remaining = Math.max(0, Math.floor(input.remainingScheduledClasses));
+  const plannedAbsences = Math.max(0, Math.min(remaining, Math.floor(input.plannedAbsences)));
+  const minPct = Math.max(0, Math.min(100, input.minRequiredPct));
+  const targetRatio = minPct / 100;
+
+  const finalConducted = conducted + remaining;
+  const finalAttended = present + (remaining - plannedAbsences);
+  const projectedPct =
+    finalConducted > 0
+      ? Math.round((finalAttended / finalConducted) * 10000) / 100
+      : null;
+
+  const maxAttendedPossible = present + remaining;
+  const maxAchievablePct =
+    finalConducted > 0
+      ? Math.round((maxAttendedPossible / finalConducted) * 10000) / 100
+      : null;
+
+  const meetsTarget = projectedPct !== null && projectedPct >= minPct;
+  const targetAchievableWithZeroAbsences =
+    maxAchievablePct !== null && maxAchievablePct >= minPct;
+
+  let classesNeededToRecover = 0;
+  if (projectedPct !== null && projectedPct < minPct && targetRatio < 1) {
+    classesNeededToRecover = Math.max(
+      0,
+      Math.ceil((targetRatio * finalConducted - finalAttended) / (1 - targetRatio))
+    );
+  }
+
+  let maxAdditionalAbsencesAllowed = 0;
+  if (finalConducted > 0) {
+    // (present + remaining - x) / finalConducted >= targetRatio -> x <= present + remaining - targetRatio * finalConducted
+    maxAdditionalAbsencesAllowed = Math.max(
+      0,
+      Math.floor(present + remaining - targetRatio * finalConducted)
+    );
+  }
+
+  return {
+    finalAttended,
+    finalConducted,
+    projectedPct,
+    maxAchievablePct,
+    meetsTarget,
+    targetAchievableWithZeroAbsences,
+    classesNeededToRecover,
+    maxAdditionalAbsencesAllowed,
+  };
+}
+
+const COURSE_PALETTE = [
+  "#635BEB",
+  "#0EA5E9",
+  "#10B981",
+  "#F59E0B",
+  "#EC4899",
+  "#8B5CF6",
+  "#14B8A6",
+  "#EF4444",
+];
+
+export function getCourseAccentColor(code: string): string {
+  let hash = 0;
+  for (let i = 0; i < code.length; i += 1) {
+    hash = (hash * 31 + code.charCodeAt(i)) | 0;
+  }
+  return COURSE_PALETTE[Math.abs(hash) % COURSE_PALETTE.length];
+}

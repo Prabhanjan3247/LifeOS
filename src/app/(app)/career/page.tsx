@@ -312,10 +312,12 @@ function CareerContent() {
                           </Button>
                         </div>
                         <div className="flex flex-wrap gap-1">
-                          <Badge>Required: {job.analysis.matchScorePct}%</Badge>
+                          <Badge title="Mandatory skills matched against your CareerOS profile">
+                            Mandatory Skills: {job.analysis.matchScorePct}%
+                          </Badge>
                           {job.analysis.cgpaEligible !== null && (
                             <Badge variant={job.analysis.cgpaEligible ? "success" : "destructive"}>
-                              {job.analysis.cgpaEligible ? "CGPA Eligible" : "Below CGPA"}
+                              {job.analysis.cgpaEligible ? "CGPA Eligible" : "Below CGPA Cutoff"}
                             </Badge>
                           )}
                           {job.resume_document_id && (
@@ -358,14 +360,14 @@ function CareerContent() {
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <CardTitle className="flex items-center gap-2">
-                      <Briefcase className="h-4 w-4 text-indigo-500" />
+                      <Briefcase className="h-4 w-4 text-primary" />
                       {job.company}
                     </CardTitle>
                     <CardDescription>
                       {job.role} {job.location ? `• ${job.location}` : ""}
                     </CardDescription>
                   </div>
-                  <Badge>{job.analysis.matchScorePct}% mandatory</Badge>
+                  <Badge>{job.analysis.matchScorePct}% mandatory skills</Badge>
                 </div>
               </CardHeader>
               <CardContent className="space-y-3 text-xs">

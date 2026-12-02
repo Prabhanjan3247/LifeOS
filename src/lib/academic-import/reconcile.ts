@@ -65,6 +65,13 @@ export function buildAcademicImportPreview(
     resolvedSemesterNumber !== null
       ? `Semester ${resolvedSemesterNumber}`
       : targetSemesterObj?.name ?? "Target Semester";
+  const detectedSemesterNumber = detectedSemesterNumbers[0] ?? null;
+  const targetSemesterNumber = targetSemesterObj?.term_number ?? null;
+  const targetSemesterMismatch = Boolean(
+    detectedSemesterNumber !== null &&
+      targetSemesterNumber !== null &&
+      detectedSemesterNumber !== targetSemesterNumber
+  );
 
   const semCourses = ctx.courses.filter((c) => c.semester_id === ctx.targetSemesterId);
 
@@ -305,7 +312,12 @@ export function buildAcademicImportPreview(
         attendance: [],
         results: diffedResults,
         exams: [],
-        warnings: parsed.warnings,
+        warnings: [
+          ...parsed.warnings,
+          ...(!classification.resultSourceExplicit
+            ? ["Results document does not clearly state Final or Provisional — please confirm result classification."]
+            : []),
+        ],
       });
     } else if (classification.docType === "exam_timetable") {
       const parsed = parseExamTimetableDocument(classification.sanitizedText);
@@ -397,6 +409,11 @@ export function buildAcademicImportPreview(
 
   const globalWarnings = Array.from(
     new Set([
+      ...(targetSemesterMismatch
+        ? [
+            `Semester mismatch: screenshots show Semester ${detectedSemesterNumber}, but LifeOS target semester is ${targetSemesterObj?.name ?? `Semester ${targetSemesterNumber}`}. Switch Target Semester or confirm cross-semester import.`,
+          ]
+        : []),
       ...orderedDocPreviews.flatMap((d) => d.warnings),
       ...finalSlots.flatMap((s) => s.warnings),
       ...Array.from(allAttendance.values()).flatMap((a) => a.warnings),
@@ -414,6 +431,9 @@ export function buildAcademicImportPreview(
   return {
     semesterNumber: resolvedSemesterNumber,
     semesterLabel: resolvedSemesterLabel,
+    detectedSemesterNumber,
+    targetSemesterNumber,
+    targetSemesterMismatch,
     hasEnrolledCoursesContext: enrolledPool.length > 0,
     enrolledCourseCodes: enrolledPool.map((c) => c.code),
     documents: orderedDocPreviews,

@@ -53,6 +53,9 @@ function TimeContent() {
   const [dailyPlanBlocks, setDailyPlanBlocks] = React.useState<
     Array<{ title: string; start_at: string; end_at: string; reason: string; location: string }>
   >([]);
+  const [plannerMode, setPlannerMode] = React.useState<
+    "daily_plan" | "weekly_plan" | "reschedule_overdue"
+  >("daily_plan");
   const [plannerBusy, setPlannerBusy] = React.useState(false);
   const [calendarScope, setCalendarScope] = React.useState<"daily" | "weekly" | "monthly">("monthly");
   const [anchorDate, setAnchorDate] = React.useState(() => new Date());
@@ -1026,12 +1029,12 @@ function TimeContent() {
         <Card>
           <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
             <div>
-              <CardTitle>AI Daily Planner (Conflict-Free Time Blocking)</CardTitle>
+              <CardTitle>Smart Day &amp; Week Planner (Conflict-Free Time Blocking)</CardTitle>
               <CardDescription>
-                Schedules pending tasks around your existing events, exams, and interviews ({timezone})
+                Schedules pending and overdue tasks around your classes, exams, and interviews ({timezone}) — always staged for your approval
               </CardDescription>
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <Button
                 size="sm"
                 variant="outline"
@@ -1046,6 +1049,7 @@ function TimeContent() {
                     });
                     const json = await res.json();
                     if (json.ok) {
+                      setPlannerMode("daily_plan");
                       setDailyPlanBlocks(json.data.suggestedBlocks || []);
                       toast.success("Generated conflict-free daily schedule preview");
                     }
@@ -1055,6 +1059,56 @@ function TimeContent() {
                 }}
               >
                 Generate Today&apos;s Plan
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={plannerBusy}
+                onClick={async () => {
+                  setPlannerBusy(true);
+                  try {
+                    const res = await fetch("/api/planner", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ action: "weekly_plan", stageApproval: false }),
+                    });
+                    const json = await res.json();
+                    if (json.ok) {
+                      setPlannerMode("weekly_plan");
+                      setDailyPlanBlocks(json.data.suggestedBlocks || []);
+                      toast.success("Generated weekly focus plan preview");
+                    }
+                  } finally {
+                    setPlannerBusy(false);
+                  }
+                }}
+              >
+                Plan My Week
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={plannerBusy}
+                onClick={async () => {
+                  setPlannerBusy(true);
+                  try {
+                    const res = await fetch("/api/planner", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ action: "reschedule_overdue", stageApproval: false }),
+                    });
+                    const json = await res.json();
+                    if (json.ok) {
+                      setPlannerMode("reschedule_overdue");
+                      setDailyPlanBlocks(json.data.suggestedBlocks || []);
+                      toast.success("Generated catch-up plan for overdue tasks");
+                    }
+                  } finally {
+                    setPlannerBusy(false);
+                  }
+                }}
+              >
+                Reschedule Overdue
               </Button>
               {dailyPlanBlocks.length > 0 && (
                 <Button
@@ -1066,11 +1120,11 @@ function TimeContent() {
                       const res = await fetch("/api/planner", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ action: "daily_plan", stageApproval: true }),
+                        body: JSON.stringify({ action: plannerMode, stageApproval: true }),
                       });
                       const json = await res.json();
                       if (json.ok && json.data.approval) {
-                        toast.success("Daily plan staged in Inbox for your explicit approval!");
+                        toast.success("Schedule staged in Inbox for your explicit approval!");
                       }
                     } finally {
                       setPlannerBusy(false);

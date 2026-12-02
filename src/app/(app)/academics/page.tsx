@@ -9,6 +9,7 @@ import {
   Calculator,
   Calendar,
   CheckCircle2,
+  Flame,
   GraduationCap,
   History,
   Pencil,
@@ -17,6 +18,7 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
+import { ExamModePanel } from "@/components/academics/exam-mode-panel";
 import { SmartImportWizard } from "@/components/academics/smart-import-wizard";
 import { TimetableInsightsPanel } from "@/components/academics/timetable-insights";
 import { Badge } from "@/components/ui/badge";
@@ -25,7 +27,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input, Select } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { computeRequiredEsaMarks, computeSemesterSgpa } from "@/lib/domain/academic";
+import {
+  computeRequiredEsaMarks,
+  computeSemesterSgpa,
+  getCourseAccentColor,
+  simulateFutureAttendance,
+} from "@/lib/domain/academic";
 import { formatRelativeDate } from "@/lib/utils";
 import type {
   Assessment,
@@ -80,15 +87,27 @@ function AcademicsContent() {
   const [selectedSemesterId, setSelectedSemesterId] = React.useState<string>("");
   const [whatIfMarks, setWhatIfMarks] = React.useState<Record<string, number>>({});
   const [tab, setTab] = React.useState<
-    "courses" | "smart_import" | "attendance" | "timetable" | "copilot" | "scheme"
+    "courses" | "smart_import" | "exam_mode" | "attendance" | "timetable" | "copilot" | "scheme"
   >(
     initialTabParam &&
-      ["courses", "smart_import", "attendance", "timetable", "copilot", "scheme"].includes(
+      ["courses", "smart_import", "exam_mode", "attendance", "timetable", "copilot", "scheme"].includes(
         initialTabParam
       )
-      ? (initialTabParam as "courses" | "smart_import" | "attendance" | "timetable" | "copilot" | "scheme")
+      ? (initialTabParam as
+          | "courses"
+          | "smart_import"
+          | "exam_mode"
+          | "attendance"
+          | "timetable"
+          | "copilot"
+          | "scheme")
       : "courses"
   );
+  const [selectedCourseDetailId, setSelectedCourseDetailId] = React.useState<string>("");
+  const [showAllCourses, setShowAllCourses] = React.useState(false);
+  const [attSimInputs, setAttSimInputs] = React.useState<
+    Record<string, { remaining: string; plannedAbsences: string }>
+  >({});
   const [copilotCourseId, setCopilotCourseId] = React.useState("");
   const [copilotData, setCopilotData] = React.useState<{
     course: string;
@@ -568,6 +587,7 @@ function AcademicsContent() {
         {[
           { id: "courses", label: "Courses & What-If Calculator", icon: Calculator },
           { id: "smart_import", label: "Smart Import (Screenshots)", icon: Sparkles },
+          { id: "exam_mode", label: "Exam Mode", icon: Flame },
           { id: "attendance", label: "Attendance History & Bulk Entry", icon: History },
           { id: "timetable", label: "Class & Exam Timetable", icon: Calendar },
           { id: "copilot", label: "Study Copilot", icon: GraduationCap },
@@ -597,18 +617,146 @@ function AcademicsContent() {
         />
       )}
 
+      {tab === "exam_mode" && (
+        <ExamModePanel
+          courses={semCourses}
+          assessments={data.assessments}
+          calendarEvents={calendarEvents}
+          gradeBoundaries={data.gradingScheme.grade_boundaries}
+          onOpenStudyCopilot={(courseId) => {
+            setCopilotCourseId(courseId);
+            setTab("copilot");
+          }}
+        />
+      )}
+
       {tab === "courses" && (
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="space-y-4">
           {semCourses.length === 0 ? (
-            <Card className="lg:col-span-2">
+            <Card>
               <CardContent className="py-10 text-center text-xs text-muted-foreground">
                 {activeSemester?.recorded_sgpa
                   ? `Historical semester recorded with SGPA ${activeSemester.recorded_sgpa} (${activeSemester.recorded_credits} credits).`
-                  : "No courses in this semester yet. Click Add Course to get started."}
+                  : "No courses in this semester yet. Click Add Course or open Smart Import to get started."}
               </CardContent>
             </Card>
           ) : (
-            semCourses.map((course) => {
+            <>
+              {/* Compact Course Overview Table */}
+              <Card>
+                <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-2">
+                  <div>
+                    <CardTitle className="text-sm">Course Overview Table</CardTitle>
+                    <CardDescription className="text-[11px]">
+                      Select any course row to open marks simulation, Required ESA, syllabus &amp; attendance forecast
+                    </CardDescription>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setShowAllCourses((v) => !v)}
+                    className="h-7 text-[11px]"
+                  >
+                    {showAllCourses ? "Focus Selected Course" : `Expand All (${semCourses.length})`}
+                  </Button>
+                </CardHeader>
+                <CardContent className="p-0">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-y border-border bg-muted/40 text-muted-foreground">
+                        <tr>
+                          <th className="px-3 py-2">Course</th>
+                          <th className="px-3 py-2">Credits</th>
+                          <th className="px-3 py-2">Attendance</th>
+                          <th className="px-3 py-2">Internal</th>
+                          <th className="px-3 py-2">Est. Score</th>
+                          <th className="px-3 py-2">Required ESA (S / A)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {semCourses.map((c) => {
+                          const att = data.attendanceByCourse.find((a) => a.courseId === c.id);
+                          const res = whatIfSemSgpa.courseResults.find((r) => r.courseId === c.id);
+                          const courseAss = data.assessments.filter((a) => a.course_id === c.id);
+                          const reqS = computeRequiredEsaMarks(
+                            c,
+                            courseAss,
+                            data.gradingScheme.grade_boundaries,
+                            "S",
+                            whatIfMarks
+                          );
+                          const reqA = computeRequiredEsaMarks(
+                            c,
+                            courseAss,
+                            data.gradingScheme.grade_boundaries,
+                            "A",
+                            whatIfMarks
+                          );
+                          const effectiveActiveId =
+                            selectedCourseDetailId || highlightedCourseId || semCourses[0]?.id;
+                          const isSelectedRow = effectiveActiveId === c.id;
+                          return (
+                            <tr
+                              key={c.id}
+                              onClick={() => {
+                                setSelectedCourseDetailId(c.id);
+                                setShowAllCourses(false);
+                              }}
+                              className={`cursor-pointer border-b border-border transition-colors hover:bg-muted/40 ${
+                                isSelectedRow && !showAllCourses ? "bg-primary/5" : ""
+                              }`}
+                            >
+                              <td className="px-3 py-2">
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className="h-2.5 w-2.5 rounded-full shrink-0"
+                                    style={{ backgroundColor: getCourseAccentColor(c.code) }}
+                                  />
+                                  <span className="font-mono font-semibold">{c.code}</span>
+                                  <span className="truncate max-w-[180px]">{c.title}</span>
+                                </div>
+                              </td>
+                              <td className="px-3 py-2">{c.credits}</td>
+                              <td className="px-3 py-2">
+                                {att?.percentage !== null && att?.percentage !== undefined ? (
+                                  <Badge variant={att.isShortage ? "warning" : "success"} className="text-[10px]">
+                                    {att.percentage}% ({att.present}/{att.conducted})
+                                  </Badge>
+                                ) : (
+                                  <span className="text-muted-foreground">N/A</span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2 font-mono">
+                                {res ? `${res.internalMarksObtained}/${res.internalMarksMax}` : "—"}
+                              </td>
+                              <td className="px-3 py-2 font-mono">
+                                {res && res.completedWeightPct > 0
+                                  ? `${res.grade} (${res.projectedPercentage.toFixed(1)}%)`
+                                  : "No marks"}
+                              </td>
+                              <td className="px-3 py-2 font-mono text-[11px]">
+                                S: {reqS.alreadyAchieved ? "Secured" : reqS.achievable ? `${reqS.requiredEsaMarks}/${reqS.maxEsaMarks}` : "—"} •{" "}
+                                A: {reqA.alreadyAchieved ? "Secured" : reqA.achievable ? `${reqA.requiredEsaMarks}/${reqA.maxEsaMarks}` : "—"}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </CardContent>
+              </Card>
+
+              <div className="grid gap-4 lg:grid-cols-2">
+                {semCourses
+                  .filter((course) => {
+                    if (showAllCourses) return true;
+                    const effectiveActiveId =
+                      selectedCourseDetailId || highlightedCourseId || semCourses[0]?.id;
+                    return course.id === effectiveActiveId;
+                  })
+                  .map((course) => {
               const courseAssessments = data.assessments.filter((a) => a.course_id === course.id);
               const att = data.attendanceByCourse.find((a) => a.courseId === course.id);
               const simResult = whatIfSemSgpa.courseResults.find((r) => r.courseId === course.id);
@@ -751,6 +899,60 @@ function AcademicsContent() {
                             </div>
                           )
                         )}
+                        {(() => {
+                          const simCfg = attSimInputs[course.id] ?? { remaining: "10", plannedAbsences: "2" };
+                          const future = simulateFutureAttendance({
+                            present: att.present,
+                            conducted: att.conducted,
+                            remainingScheduledClasses: Number(simCfg.remaining) || 0,
+                            plannedAbsences: Number(simCfg.plannedAbsences) || 0,
+                            minRequiredPct: course.min_attendance_pct,
+                          });
+                          return (
+                            <details className="border-t border-border/60 pt-2">
+                              <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
+                                Future Attendance Forecast ({future.projectedPct !== null ? `${future.projectedPct}% projected` : "Simulate remaining classes"})
+                              </summary>
+                              <div className="mt-2 flex flex-wrap items-center gap-2">
+                                <label className="flex items-center gap-1">
+                                  Remaining:
+                                  <Input
+                                    type="number"
+                                    min="0"
+                                    value={simCfg.remaining}
+                                    onChange={(e) =>
+                                      setAttSimInputs((prev) => ({
+                                        ...prev,
+                                        [course.id]: { ...simCfg, remaining: e.target.value },
+                                      }))
+                                    }
+                                    className="h-6 w-14 text-[11px]"
+                                  />
+                                </label>
+                                <label className="flex items-center gap-1">
+                                  Planned absences:
+                                  <Input
+                                    type="number"
+                                    min="0"
+                                    value={simCfg.plannedAbsences}
+                                    onChange={(e) =>
+                                      setAttSimInputs((prev) => ({
+                                        ...prev,
+                                        [course.id]: { ...simCfg, plannedAbsences: e.target.value },
+                                      }))
+                                    }
+                                    className="h-6 w-14 text-[11px]"
+                                  />
+                                </label>
+                                <span className={future.meetsTarget ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}>
+                                  {future.projectedPct !== null
+                                    ? `${future.projectedPct}% (${future.finalAttended}/${future.finalConducted}) • Max skip: ${future.maxAdditionalAbsencesAllowed}`
+                                    : "Enter counts to forecast"}
+                                </span>
+                              </div>
+                            </details>
+                          );
+                        })()}
                       </div>
                     )}
 
@@ -919,7 +1121,9 @@ function AcademicsContent() {
                   </CardContent>
                 </Card>
               );
-            })
+            })}
+              </div>
+            </>
           )}
         </div>
       )}
@@ -984,7 +1188,28 @@ function AcademicsContent() {
 
       {tab === "timetable" && (
         <div className="space-y-4">
-          <TimetableInsightsPanel events={calendarEvents} timezone={userTimezone} />
+          <TimetableInsightsPanel
+            events={calendarEvents}
+            courses={semCourses}
+            timezone={userTimezone}
+            onMarkClassAttendance={async (courseId, status, topic) => {
+              const res = await fetch("/api/academics", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  kind: "attendance",
+                  course_id: courseId,
+                  session_date: new Date().toISOString().slice(0, 10),
+                  status,
+                  topic,
+                }),
+              });
+              if (res.ok) {
+                toast.success(`Logged scheduled class as ${status}`);
+                void loadAcademics();
+              }
+            }}
+          />
 
           <Card>
             <CardHeader>

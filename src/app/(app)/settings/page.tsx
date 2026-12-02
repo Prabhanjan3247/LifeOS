@@ -25,6 +25,7 @@ import {
   Trash2,
   User,
   XCircle,
+  Zap,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -32,6 +33,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input, Select } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AppearancePanel } from "@/components/settings/appearance-panel";
+import { AutomationsPanel } from "@/components/settings/automations-panel";
 import type {
   AiModulePermissions,
   UserAiConfigSummary,
@@ -39,12 +41,13 @@ import type {
 } from "@/types/lifeos";
 
 type SettingsSection =
-  | "all"
   | "profile"
-  | "modules"
   | "appearance"
+  | "modules"
   | "notifications"
   | "lifeai"
+  | "integrations"
+  | "automations"
   | "security"
   | "privacy";
 
@@ -62,7 +65,7 @@ const MODULE_OPTIONS = [
 export default function SettingsPage() {
   const router = useRouter();
   const { setTheme } = useTheme();
-  const [section, setSection] = React.useState<SettingsSection>("all");
+  const [section, setSection] = React.useState<SettingsSection>("profile");
   const [profile, setProfile] = React.useState<UserProfile | null>(null);
   const [aiConfig, setAiConfig] = React.useState<UserAiConfigSummary | null>(null);
   const [isDemo, setIsDemo] = React.useState(false);
@@ -123,15 +126,32 @@ export default function SettingsPage() {
       const sec = new URLSearchParams(window.location.search).get("section");
       if (
         sec &&
-        ["all", "profile", "modules", "appearance", "notifications", "lifeai", "security", "privacy"].includes(
-          sec
-        )
+        [
+          "profile",
+          "appearance",
+          "modules",
+          "notifications",
+          "lifeai",
+          "integrations",
+          "automations",
+          "security",
+          "privacy",
+        ].includes(sec)
       ) {
         setSection(sec as SettingsSection);
       }
     }
     void loadAll();
   }, [loadAll]);
+
+  function selectSection(next: SettingsSection) {
+    setSection(next);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.set("section", next);
+      window.history.replaceState({}, "", url.toString());
+    }
+  }
 
   async function handleSaveProfilePatch(patch: Partial<UserProfile>, successMsg = "Preferences saved") {
     if (!profile) return;
@@ -292,16 +312,28 @@ export default function SettingsPage() {
 
   if (!profile) return <Skeleton className="h-72" />;
 
-  const showSection = (id: Exclude<SettingsSection, "all">) =>
-    section === "all" || section === id;
+  const showSection = (id: SettingsSection) => section === id;
+
+  const savedProvider = aiConfig?.provider === "gemini" ? "gemini" : "none";
+  const hasUnsavedAiChanges = Boolean(
+    aiConfig &&
+      (aiProvider !== savedProvider ||
+        selectedModel !== aiConfig.selectedModel ||
+        allowExternalAi !== aiConfig.allowExternalAi ||
+        shareSensitiveContext !== aiConfig.shareSensitiveContext ||
+        Boolean(apiKeyInput.trim()))
+  );
 
   const statusBadge = (() => {
-    if (aiProvider === "none") return <Badge variant="secondary">Deterministic (Local)</Badge>;
+    if (hasUnsavedAiChanges) {
+      return <Badge variant="warning">Unsaved Configuration (Draft)</Badge>;
+    }
+    if (savedProvider === "none") return <Badge variant="secondary">Active: Local Calculations</Badge>;
     if (aiConfig?.providerAvailable && aiConfig.isVerified) {
       return <Badge variant="success">Active &amp; Verified • Gemini</Badge>;
     }
     if (aiConfig?.providerAvailable) return <Badge variant="warning">Active (Unverified) • Gemini</Badge>;
-    return <Badge variant="outline">Selected: Gemini • Fallback Active</Badge>;
+    return <Badge variant="outline">Saved: Gemini • Local Fallback Active</Badge>;
   })();
 
   const enabledModules =
@@ -309,39 +341,52 @@ export default function SettingsPage() {
       "dashboard", "ai", "inbox", "finance", "time", "academics", "career", "vault", "habits", "brain", "timeline", "settings",
     ];
 
+  const NAV_ITEMS = [
+    { id: "profile" as const, label: "Profile", icon: User },
+    { id: "appearance" as const, label: "Appearance", icon: Palette },
+    { id: "modules" as const, label: "Workspace", icon: LayoutGrid },
+    { id: "notifications" as const, label: "Notifications", icon: Bell },
+    { id: "lifeai" as const, label: "LifeAI", icon: Sparkles },
+    { id: "integrations" as const, label: "Imports & Integrations", icon: Calendar },
+    { id: "automations" as const, label: "Automations", icon: Zap },
+    { id: "security" as const, label: "Security", icon: Shield },
+    { id: "privacy" as const, label: "Data & Privacy", icon: Download },
+  ];
+
   return (
-    <div className="space-y-6 max-w-4xl">
+    <div className="space-y-6 max-w-5xl">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Settings &amp; Preferences</h1>
         <p className="text-xs text-muted-foreground">
-          Organized sections for Profile, Workspace Modules, Appearance, Notifications, LifeAI BYOK, Integrations, Security &amp; Data
+          Manage your profile, 12-theme Appearance Studio, workspace visibility, LifeAI key setup, imports, and data ownership
         </p>
       </div>
 
-      {/* Section Navigation */}
-      <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Settings Sections">
-        {[
-          { id: "all" as const, label: "All Sections", icon: LayoutGrid },
-          { id: "profile" as const, label: "Profile", icon: User },
-          { id: "modules" as const, label: "Workspace & Modules", icon: LayoutGrid },
-          { id: "appearance" as const, label: "Appearance", icon: Palette },
-          { id: "notifications" as const, label: "Notifications", icon: Bell },
-          { id: "lifeai" as const, label: "LifeAI & Integrations", icon: Sparkles },
-          { id: "security" as const, label: "Security", icon: Shield },
-          { id: "privacy" as const, label: "Data & Privacy", icon: Download },
-        ].map((tab) => (
-          <Button
-            key={tab.id}
-            size="sm"
-            variant={section === tab.id ? "default" : "outline"}
-            onClick={() => setSection(tab.id)}
-            className="h-8 text-xs"
-          >
-            <tab.icon className="h-3.5 w-3.5" />
-            {tab.label}
-          </Button>
-        ))}
-      </div>
+      {/* Dedicated Settings Layout: Sidebar on Desktop, Scrollable Pill Bar on Mobile */}
+      <div className="grid gap-6 md:grid-cols-[210px_1fr] items-start">
+        <nav aria-label="Settings Sections" className="flex md:flex-col gap-1 overflow-x-auto pb-1 md:pb-0">
+          {NAV_ITEMS.map((tab) => {
+            const active = section === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => selectSection(tab.id)}
+                aria-current={active ? "page" : undefined}
+                className={`inline-flex shrink-0 items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium transition-colors ${
+                  active
+                    ? "bg-primary/10 text-primary font-semibold"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                }`}
+              >
+                <tab.icon className="h-3.5 w-3.5 shrink-0" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="space-y-5 min-w-0">
 
       {showSection("profile") && (
         <Card>
@@ -516,16 +561,15 @@ export default function SettingsPage() {
       )}
 
       {showSection("lifeai") && (
-        <>
           <Card id="lifeai-configuration">
             <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
               <div>
                 <CardTitle className="flex items-center gap-2">
                   <Sparkles className="h-4 w-4 text-primary" />
-                  LifeAI Configuration (BYOK)
+                  LifeAI Configuration
                 </CardTitle>
                 <CardDescription>
-                  Use the offline deterministic engine anytime, or bring your own Google Gemini key encrypted with AES-256-GCM.
+                  Use Local Calculations anytime, or connect your own Google Gemini key encrypted with AES-256-GCM.
                 </CardDescription>
               </div>
               {statusBadge}
@@ -537,7 +581,7 @@ export default function SettingsPage() {
                     {
                       label: "1. Provider Selected",
                       ok: aiProvider === "gemini",
-                      sub: aiProvider === "gemini" ? "Gemini" : "Deterministic",
+                      sub: aiProvider === "gemini" ? "Gemini" : "Local Calculations",
                     },
                     {
                       label: "2. Key Saved",
@@ -816,7 +860,11 @@ export default function SettingsPage() {
                       <strong className="text-foreground">{aiConfig.tokenUsage.lifetimeTotalTokens.toLocaleString()}</strong>
                       {aiConfig.tokenUsage.estimatedCostUsd > 0 ? ` (~$${aiConfig.tokenUsage.estimatedCostUsd.toFixed(4)})` : ""}
                     </span>
-                    <span>{aiConfig.activeReason}</span>
+                    <span className={hasUnsavedAiChanges ? "font-semibold text-amber-600 dark:text-amber-400" : ""}>
+                      {hasUnsavedAiChanges
+                        ? `Unsaved changes • Saved runtime: ${aiConfig.activeReason}`
+                        : `Saved runtime: ${aiConfig.activeReason}`}
+                    </span>
                   </div>
                 )}
 
@@ -827,18 +875,32 @@ export default function SettingsPage() {
               </form>
             </CardContent>
           </Card>
+      )}
 
+      {showSection("integrations") && (
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
-                <Calendar className="h-4 w-4 text-[#0EA5E9]" />
-                Integrations Center
+                <Calendar className="h-4 w-4 text-primary" />
+                Imports &amp; Integrations Center
               </CardTitle>
               <CardDescription>
-                Opt-in data portability tools — only verified active integrations are enabled here
+                Opt-in data portability tools — screenshots &amp; files processed safely without portal logins
               </CardDescription>
             </CardHeader>
             <CardContent className="grid gap-3 sm:grid-cols-2 text-xs">
+              <div className="rounded-xl border border-border p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold">Academic Smart Import (Screenshots)</span>
+                  <Badge variant="success">Available</Badge>
+                </div>
+                <p className="text-muted-foreground">
+                  Upload My Courses, Class Timetable, Attendance &amp; Results screenshots directly in AcademicOS.
+                </p>
+                <Button size="sm" variant="outline" asChild>
+                  <a href="/academics?tab=smart_import">Open Smart Import</a>
+                </Button>
+              </div>
               <div className="rounded-xl border border-border p-3 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold">ICS Calendar Sync</span>
@@ -867,8 +929,9 @@ export default function SettingsPage() {
               </div>
             </CardContent>
           </Card>
-        </>
       )}
+
+      {showSection("automations") && <AutomationsPanel />}
 
       {showSection("security") && (
         <Card>
@@ -915,6 +978,8 @@ export default function SettingsPage() {
           </CardContent>
         </Card>
       )}
+        </div>
+      </div>
     </div>
   );
 }

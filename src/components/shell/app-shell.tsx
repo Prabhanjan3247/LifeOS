@@ -500,7 +500,7 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 pb-24 sm:p-6 lg:pb-6">{children}</main>
       </div>
 
-      {/* Compact Mobile Bottom Bar */}
+      {/* Compact Mobile Bottom Bar: Today, Calendar, LifeAI, Inbox and More */}
       <nav
         aria-label="Mobile Bottom Navigation"
         className="fixed bottom-0 inset-x-0 z-40 flex h-16 items-center justify-around border-t border-border bg-card/95 px-2 backdrop-blur-md lg:hidden"
@@ -516,6 +516,16 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
           <span>Today</span>
         </Link>
         <Link
+          href="/time"
+          className={cn(
+            "flex flex-col items-center gap-0.5 text-[11px] font-medium",
+            pathname === "/time" ? "text-primary" : "text-muted-foreground"
+          )}
+        >
+          <CalendarDays className="h-4 w-4" />
+          <span>Calendar</span>
+        </Link>
+        <Link
           href="/ai"
           className={cn(
             "flex flex-col items-center gap-0.5 text-[11px] font-medium",
@@ -525,16 +535,6 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
           <Bot className="h-4 w-4" />
           <span>LifeAI</span>
         </Link>
-        <button
-          type="button"
-          onClick={() => setQuickAddOpen(true)}
-          className="flex flex-col items-center gap-0.5 text-[11px] font-semibold text-primary"
-        >
-          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm">
-            <Plus className="h-4 w-4" />
-          </span>
-          <span>Quick Add</span>
-        </button>
         <Link
           href="/capture"
           className={cn(
