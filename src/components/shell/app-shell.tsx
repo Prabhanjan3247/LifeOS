@@ -39,7 +39,7 @@ import { Button } from "@/components/ui/button";
 import { LifeOsLogo } from "@/components/ui/logo";
 import { useAppearance } from "@/components/theme-provider";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
-import { flushOfflineQueue } from "@/lib/pwa/offline-queue";
+import { flushOfflineQueue, loadOfflineQueue } from "@/lib/pwa/offline-queue";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { cn } from "@/lib/utils";
 import type { NotificationItem, UserProfile } from "@/types/lifeos";
@@ -118,6 +118,9 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
   const [notifOpen, setNotifOpen] = React.useState(false);
   const [notifications, setNotifications] = React.useState<NotificationItem[]>([]);
   const [pendingApprovalsCount, setPendingApprovalsCount] = React.useState(0);
+  const [isOnline, setIsOnline] = React.useState(true);
+  const [queuedOfflineCount, setQueuedOfflineCount] = React.useState(0);
+  const [syncingOffline, setSyncingOffline] = React.useState(false);
 
   // Sync saved theme/appearance preference across sessions when present
   React.useEffect(() => {
@@ -160,18 +163,37 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
   }, [loadShellBadges, pathname]);
 
   React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    setIsOnline(navigator.onLine);
+    setQueuedOfflineCount(loadOfflineQueue().length);
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => undefined);
     }
     const handleOnline = async () => {
-      const res = await flushOfflineQueue();
-      if (res.synced > 0) {
-        toast.success(`Synced ${res.synced} queued offline draft(s).`);
-        router.refresh();
+      setIsOnline(true);
+      const pending = loadOfflineQueue().length;
+      if (pending > 0) {
+        setSyncingOffline(true);
+        const res = await flushOfflineQueue();
+        setSyncingOffline(false);
+        setQueuedOfflineCount(res.remaining);
+        if (res.synced > 0) {
+          toast.success(`Synced ${res.synced} queued offline draft(s).`);
+          window.dispatchEvent(new Event("lifeos:data-updated"));
+          router.refresh();
+        }
       }
     };
+    const handleOffline = () => {
+      setIsOnline(false);
+      setQueuedOfflineCount(loadOfflineQueue().length);
+    };
     window.addEventListener("online", handleOnline);
-    return () => window.removeEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
   }, [router]);
 
   async function markAllRead() {
@@ -416,6 +438,21 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
             {isDemo && (
               <Badge variant="warning" className="hidden sm:inline-flex">
                 Demo Mode — Sample Data
+              </Badge>
+            )}
+            {!isOnline && (
+              <Badge variant="destructive" className="text-[10px]">
+                Offline{queuedOfflineCount > 0 ? ` (${queuedOfflineCount} queued)` : ""}
+              </Badge>
+            )}
+            {isOnline && syncingOffline && (
+              <Badge variant="secondary" className="text-[10px]">
+                Syncing offline drafts...
+              </Badge>
+            )}
+            {isOnline && !syncingOffline && queuedOfflineCount > 0 && (
+              <Badge variant="warning" className="text-[10px]">
+                {queuedOfflineCount} draft(s) queued for sync
               </Badge>
             )}
           </div>

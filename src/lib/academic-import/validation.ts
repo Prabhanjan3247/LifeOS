@@ -167,16 +167,34 @@ export function validateAssessmentMarksInput(input: {
   };
 }
 
+const VALID_WEEKDAYS = new Set([
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+  "Sunday",
+]);
+
 export function validateTimetableSlotInput(slot: {
   weekday: string;
   startTime: string;
   endTime: string;
   courseCode: string;
+  courseTitle?: string;
   include?: boolean;
 }): FieldValidationResult {
   const warnings: string[] = [];
   if (!slot.include) {
     return { valid: true, blockingError: null, warnings };
+  }
+  if (!VALID_WEEKDAYS.has(slot.weekday)) {
+    return {
+      valid: false,
+      blockingError: "Select a valid weekday (Monday–Sunday).",
+      warnings,
+    };
   }
   if (!slot.courseCode.trim()) {
     return {
@@ -185,10 +203,17 @@ export function validateTimetableSlotInput(slot: {
       warnings,
     };
   }
-  if (!/^\d{2}:\d{2}$/.test(slot.startTime) || !/^\d{2}:\d{2}$/.test(slot.endTime)) {
+  if (slot.courseTitle !== undefined && !slot.courseTitle.trim()) {
     return {
       valid: false,
-      blockingError: "Start and end times must use HH:MM 24-hour format.",
+      blockingError: "Subject / course title is required for scheduled slots.",
+      warnings,
+    };
+  }
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(slot.startTime) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(slot.endTime)) {
+    return {
+      valid: false,
+      blockingError: "Start and end times must use valid HH:MM 24-hour format.",
       warnings,
     };
   }

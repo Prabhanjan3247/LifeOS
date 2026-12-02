@@ -234,13 +234,13 @@ function detectTableGridLines(
     let brightPixels = 0;
     for (let x = scanXStart; x < scanXEnd; x += 2) {
       const idx = (y * width + x) * 4;
-      const lum = data[idx]; // already grayscale
-      if (lum <= 242 && lum >= 95) linePixels += 1;
-      if (lum > 242) brightPixels += 1;
+      const lum = Math.round(0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2]);
+      if (lum <= 247 && lum >= 70) linePixels += 1;
+      if (lum > 247) brightPixels += 1;
     }
     const samples = Math.ceil(spanX / 2);
-    // Horizontal table rules span almost the entire width uniformly without large white gaps
-    if (linePixels / samples >= 0.58 && brightPixels / samples <= 0.35) {
+    // Horizontal table rules span most of the table width uniformly without large pure-white breaks
+    if (linePixels / samples >= 0.54 && brightPixels / samples <= 0.4) {
       rawHLines.push(y);
     }
   }
@@ -259,11 +259,11 @@ function detectTableGridLines(
     let samples = 0;
     for (let y = yTop + 4; y < yBot - 4; y += 2) {
       const idx = (y * width + x) * 4;
-      const lum = data[idx];
-      if (lum <= 242 && lum >= 95) linePixels += 1;
+      const lum = Math.round(0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2]);
+      if (lum <= 247 && lum >= 70) linePixels += 1;
       samples += 1;
     }
-    if (samples > 0 && linePixels / samples >= 0.55) {
+    if (samples > 0 && linePixels / samples >= 0.52) {
       rawVLines.push(x);
     }
   }
@@ -304,11 +304,11 @@ function renderCroppedRegionCanvas(
   sy: number,
   sw: number,
   sh: number,
-  upscaleFactor: number = 1.8
+  upscaleFactor: number = 2.2
 ): HTMLCanvasElement {
-  const pad = 16;
-  const targetW = Math.max(40, Math.round(sw * upscaleFactor) + pad * 2);
-  const targetH = Math.max(32, Math.round(sh * upscaleFactor) + pad * 2);
+  const pad = 20;
+  const targetW = Math.max(48, Math.round(sw * upscaleFactor) + pad * 2);
+  const targetH = Math.max(36, Math.round(sh * upscaleFactor) + pad * 2);
   const c = document.createElement("canvas");
   c.width = targetW;
   c.height = targetH;
@@ -335,13 +335,16 @@ function renderCroppedRegionCanvas(
 /**
  * Performs browser-side canvas preprocessing:
  * - Smart chrome removal (blue portal sidebar & top bar only when present; preserves cropped tables)
- * - Upscales low-resolution screenshots (>= 2000px wide for crisp cell fonts)
- * - Applies grayscale contrast normalization
+ * - Detects table borders on un-stretched pixels BEFORE contrast washout
+ * - Upscales low-resolution screenshots (>= 2200px wide) and sharpens blue/gray portal text
  */
 async function preprocessImageToCanvas(
   file: File,
   stripPortalBanner: boolean
-): Promise<HTMLCanvasElement | null> {
+): Promise<{
+  ocrCanvas: HTMLCanvasElement;
+  gridLines: { hLines: number[]; vLines: number[] } | null;
+} | null> {
   if (typeof document === "undefined" || typeof createImageBitmap === "undefined") {
     return null;
   }
@@ -356,7 +359,7 @@ async function preprocessImageToCanvas(
 
     const rect = detectContentCropRect(rawCtx, bitmap.width, bitmap.height, stripPortalBanner);
     const scale =
-      rect.w < 2000 ? Math.min(2.6, Math.max(1.2, 2000 / rect.w)) : 1;
+      rect.w < 2200 ? Math.min(2.6, Math.max(1.35, 2200 / rect.w)) : 1;
 
     const canvas = document.createElement("canvas");
     canvas.width = Math.round(rect.w * scale);
@@ -370,18 +373,30 @@ async function preprocessImageToCanvas(
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(rawCanvas, rect.x, rect.y, rect.w, rect.h, 0, 0, canvas.width, canvas.height);
 
+    // Detect crisp HTML/canvas grid borders BEFORE high-contrast normalization washes out light grey borders
+    const gridLines = detectTableGridLines(ctx, canvas.width, canvas.height);
+
     const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
     const d = imgData.data;
     for (let i = 0; i < d.length; i += 4) {
-      const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-      // Preserve light table grid borders (e.g. lum ~225..240) while snapping white background cleanly
-      const stretched = lum > 244 ? 255 : Math.max(0, Math.min(255, (lum - 135) * 1.24 + 135));
+      const r = d[i];
+      const g = d[i + 1];
+      const b = d[i + 2];
+      let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      // Darken light-blue university link/faculty text so Tesseract reads it as crisp dark ink
+      if (b > r + 16 && b > 75 && lum < 225) {
+        lum *= 0.68;
+      }
+      const stretched =
+        lum > 240
+          ? 255
+          : Math.max(0, Math.min(255, (lum - 165) * 1.42 + 120));
       d[i] = stretched;
       d[i + 1] = stretched;
       d[i + 2] = stretched;
     }
     ctx.putImageData(imgData, 0, 0);
-    return canvas;
+    return { ocrCanvas: canvas, gridLines };
   } catch {
     return null;
   }
@@ -423,10 +438,11 @@ export async function runOnDeviceAcademicOcr(
     };
   }
 
-  const processedCanvas = await preprocessImageToCanvas(
+  const pre = await preprocessImageToCanvas(
     file,
     options?.stripPortalBanner !== false
   );
+  const processedCanvas = pre?.ocrCanvas ?? null;
 
   const Tesseract = await import("tesseract.js");
   const worker = await Tesseract.createWorker("eng");
@@ -434,10 +450,7 @@ export async function runOnDeviceAcademicOcr(
   try {
     const targetInput: HTMLCanvasElement | File = processedCanvas ?? file;
     const processedCtx = processedCanvas?.getContext("2d") ?? null;
-    const gridLines =
-      processedCanvas && processedCtx
-        ? detectTableGridLines(processedCtx, processedCanvas.width, processedCanvas.height)
-        : null;
+    const gridLines = pre?.gridLines ?? null;
 
     // Path A: Spatial Bordered Table OCR (per-header & per-cell high-res recognition)
     if (processedCanvas && processedCtx && gridLines && gridLines.hLines.length >= 4 && gridLines.vLines.length >= 4) {

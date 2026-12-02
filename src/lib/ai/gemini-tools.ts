@@ -13,6 +13,7 @@ import {
   getPreviousMonthKey,
 } from "@/lib/domain/finance";
 import { computeHabitStreak } from "@/lib/domain/habits";
+import { getAuthoritativeTimetableSnapshot } from "@/lib/data/timetable";
 import {
   computeKeywordRelevance,
   extractContentKeywords,
@@ -31,12 +32,14 @@ import {
   type ToolInvocationRecord,
   type UserDataSnapshot,
 } from "@/lib/ai/tools";
-import { wrapUntrustedDocumentForPrompt } from "@/lib/security/sanitize";
 import {
   formatCurrencyMinor,
+  formatDateKeyInTz,
+  formatTimeInTz,
   getCurrentMonthKey,
   parseToMinorUnits,
 } from "@/lib/utils";
+import { wrapUntrustedDocumentForPrompt } from "@/lib/security/sanitize";
 import type { AiModulePermissions, KnowledgeNote, VaultDocument } from "@/types/lifeos";
 
 export function isSimpleGreetingOrGeneralChat(prompt: string): boolean {
@@ -813,26 +816,17 @@ export function createGeminiToolRunner(params: {
       }
 
       case "get_tasks_and_events": {
-        const daysAhead = typeof args.daysAhead === "number" ? Math.max(1, args.daysAhead) : 14;
+        const daysAhead = typeof args.daysAhead === "number" ? Math.max(1, args.daysAhead) : 28;
         const limitTs = Date.now() + daysAhead * 86400_000;
-        const sortedEvents = [...snapshot.calendarEvents]
+        const activeEvents = snapshot.calendarEvents.filter((e) => !e.is_cancelled);
+        const sortedEvents = [...activeEvents]
           .filter((e) => {
             const ts = new Date(e.start_at).getTime();
-            return ts >= Date.now() - 3600_000 && ts <= limitTs;
+            return ts >= Date.now() - 86400_000 && ts <= limitTs;
           })
           .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
 
-        const conflicts: Array<{ eventA: string; eventB: string }> = [];
-        for (let i = 0; i < sortedEvents.length - 1; i++) {
-          const curEnd = new Date(sortedEvents[i].end_at).getTime();
-          const nextStart = new Date(sortedEvents[i + 1].start_at).getTime();
-          if (curEnd > nextStart) {
-            conflicts.push({
-              eventA: sortedEvents[i].title,
-              eventB: sortedEvents[i + 1].title,
-            });
-          }
-        }
+        const timetableSnap = getAuthoritativeTimetableSnapshot(activeEvents, tz, now);
 
         const pendingTasks = snapshot.tasks
           .filter((t) => t.status !== "done")
@@ -844,14 +838,37 @@ export function createGeminiToolRunner(params: {
 
         result = {
           timezone: tz,
+          todayYmd: timetableSnap.todayKey,
           events: sortedEvents.map((e) => ({
             id: e.id,
             title: e.title,
             category: e.category,
+            source: e.source,
+            dateYmd: formatDateKeyInTz(e.start_at, tz),
+            startTime: formatTimeInTz(e.start_at, tz, locale),
+            endTime: formatTimeInTz(e.end_at, tz, locale),
             when: formatDateTimeInTimezone(e.start_at, tz, locale),
             location: e.location,
           })),
-          conflicts,
+          timetableSummary: {
+            hasTimetableImported: timetableSnap.hasTimetableImported,
+            todaysClassCount: timetableSnap.dailyClassCount,
+            remainingClassesToday: timetableSnap.remainingClassesToday.length,
+            nextClass: timetableSnap.nextClass
+              ? `${timetableSnap.nextClass.title} on ${formatDateKeyInTz(timetableSnap.nextClass.start_at, tz)} at ${formatTimeInTz(timetableSnap.nextClass.start_at, tz, locale)}`
+              : null,
+            upcomingLabs: timetableSnap.upcomingLabs.map((l) => ({
+              title: l.title,
+              dateYmd: formatDateKeyInTz(l.start_at, tz),
+              startTime: formatTimeInTz(l.start_at, tz, locale),
+              endTime: formatTimeInTz(l.end_at, tz, locale),
+            })),
+            freePeriodsToday: timetableSnap.freePeriods,
+            conflictingEventCount: timetableSnap.conflictingEventCount,
+            overlappingPairCount: timetableSnap.overlappingPairCount,
+            recurringConflictCount: timetableSnap.recurringConflictCount,
+          },
+          conflicts: timetableSnap.conflicts.slice(0, 10),
           pendingTasks: pendingTasks.slice(0, 15).map((t) => ({
             id: t.id,
             title: t.title,

@@ -22,7 +22,7 @@ import type {
   ParsedTimetableSlot,
   TimetableGridColumnMeta,
 } from "@/lib/academic-import/types";
-import { zonedDateTimeToUtcIso } from "@/lib/utils";
+import { toDateTimeLocalInput, zonedDateTimeToUtcIso } from "@/lib/utils";
 import { deterministicUuidFromSeed } from "@/lib/data/timetable";
 import type {
   Assessment,
@@ -439,12 +439,21 @@ export function buildAcademicImportPreview(
     hasFullTimetableUpload && finalSlots.length > 0
       ? Array.from(existingSlotByKey.entries())
           .filter(([key]) => !allTimetableSlots.has(key))
-          .map(([key, ev]) => ({
-            slotKey: key,
-            title: ev.title,
-            weekday: key.split(":")[1] || "",
-            startTime: key.split(":")[2]?.split("-")[0] || "",
-          }))
+          .map(([key, ev]) => {
+            const timeMatch = key.match(/(\d{2}:\d{2})-(\d{2}:\d{2})/);
+            const localDt = toDateTimeLocalInput(ev.start_at, "Asia/Kolkata");
+            return {
+              slotKey: key,
+              title: ev.title,
+              weekday:
+                ev.recurrence_rule?.replace("WEEKLY:", "") ||
+                key.split(":")[1] ||
+                "",
+              startTime:
+                timeMatch?.[1] ||
+                (localDt.length >= 16 ? localDt.slice(11, 16) : ""),
+            };
+          })
       : [];
 
   const orderedDocPreviews = inputs

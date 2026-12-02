@@ -202,6 +202,8 @@ test.describe("LifeOS 2.0 Horizon end-to-end verification", () => {
 
     await expect(page.getByText(/2\. Class Timetable Grid & Slot Editor/i)).toBeVisible();
     await expect(page.getByText(/Elective Filtering Applied/i)).toBeVisible();
+    await expect(page.getByRole("button", { name: /Add Slot/i })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Add Break/i })).toBeVisible();
 
     // Fill required credits for imported Sem-5 courses
     for (const code of ["UE24EC341A", "UE24EC342AB3", "UE24EC343AB1", "UE24EC351A", "UE24EC352A"]) {
@@ -217,12 +219,15 @@ test.describe("LifeOS 2.0 Horizon end-to-end verification", () => {
     await page.getByRole("button", { name: /View Timetable/i }).click();
     await expect(page.getByText(/Weekly Class Timetable/i)).toBeVisible();
     await expect(page.getByText(/UE24EC352A/i).first()).toBeVisible();
+    await expect(page.getByText(/08:00 am/i).first()).toBeVisible();
 
-    // Reload and confirm persistence in DB
+    // Reload and confirm precise times & persistence in DB (never overwritten to 09:00)
     await page.reload();
+    await expect(page.getByText(/Target CGPA Calculator/i)).toBeVisible();
     await page.getByRole("button", { name: /Class & Exam Timetable/i }).click();
     await expect(page.getByText(/Weekly Class Timetable/i)).toBeVisible();
     await expect(page.getByText(/UE24EC342AB3/i).first()).toBeVisible();
+    await expect(page.getByText(/08:00 am/i).first()).toBeVisible();
 
     // Priority 0 cross-module verification: Today Dashboard must immediately reflect imported classes
     await nav.locator('a[href="/dashboard"]').click();
@@ -268,6 +273,10 @@ test.describe("LifeOS 2.0 Horizon end-to-end verification", () => {
     await aiInput.fill("And in October 2026?");
     await aiInput.press("Enter");
     await expect(page.getByText(/Food & Dining \(2026-10\)/i)).toBeVisible();
+
+    await aiInput.fill("What classes do I have tomorrow?");
+    await aiInput.press("Enter");
+    await expect(page.getByText(/Class Timetable for Tomorrow/i)).toBeVisible();
 
     await page.getByRole("button", { name: /Weekly Review/i }).click();
     await expect(page.getByText(/Weekly & Monthly Personal Analytics/i)).toBeVisible();

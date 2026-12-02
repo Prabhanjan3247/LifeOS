@@ -1,6 +1,6 @@
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { deterministicUuidFromSeed, isTimetableClassEvent } from "@/lib/data/timetable";
-import { zonedDateTimeToUtcIso } from "@/lib/utils";
+import { toDateTimeLocalInput, zonedDateTimeToUtcIso } from "@/lib/utils";
 import type {
   Assessment,
   CalendarEvent,
@@ -67,15 +67,35 @@ export function extractDemoTimetableRules(events: CalendarEvent[], semesters: Se
       sortedDates[sortedDates.length - 1] ||
       new Date(Date.now() + 90 * 86_400_000).toISOString().slice(0, 10);
 
+    const tz = timezone || "Asia/Kolkata";
+    const startLocal = toDateTimeLocalInput(sample.start_at, tz);
+    const endLocal = toDateTimeLocalInput(sample.end_at, tz);
+    const startFromEv = startLocal.length >= 16 ? startLocal.slice(11, 16) : "";
+    const endFromEv = endLocal.length >= 16 ? endLocal.slice(11, 16) : "";
+    const slotTimeMatch = slotKey.match(/(\d{2}:\d{2})-(\d{2}:\d{2})/);
+
+    const startTime = /^\d{2}:\d{2}$/.test(startFromEv)
+      ? startFromEv
+      : (slotTimeMatch?.[1] ?? "");
+    const endTime = /^\d{2}:\d{2}$/.test(endFromEv)
+      ? endFromEv
+      : (slotTimeMatch?.[2] ?? "");
+
+    if (!startTime || !endTime || startTime >= endTime) {
+      continue;
+    }
+
     const parts = slotKey.split(":");
+    const weekdayFromEv = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      weekday: "long",
+    }).format(new Date(sample.start_at));
     const weekdayStr =
       (parts.find((p) =>
         /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)$/i.test(p)
-      ) as DemoTimetableRule["weekday"] | undefined) ?? "Monday";
-    const timePart = parts.find((p) => /^\d{2}:\d{2}-\d{2}:\d{2}$/.test(p));
-    const [startTime, endTime] = timePart
-      ? timePart.split("-")
-      : ["09:00", "10:00"];
+      ) as DemoTimetableRule["weekday"] | undefined) ??
+      (sample.recurrence_rule?.replace("WEEKLY:", "") as DemoTimetableRule["weekday"] | undefined) ??
+      (weekdayFromEv as DemoTimetableRule["weekday"]);
 
     const facLine =
       (sample.description || "")

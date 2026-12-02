@@ -25,13 +25,15 @@ const WEEKDAYS: Array<{
 ];
 
 /**
- * Normalizes common OCR confusions inside time strings (e.g. `O8:00 AM`, `10.30AM–11:30AM`).
+ * Normalizes common OCR confusions inside time strings (e.g. `O8:00 AM`, `10.30AM–11:30AM`, `01:15 P.M.`).
  */
 function normalizeOcrTimeFragment(raw: string): string {
   return raw
     .replace(/\bO(\d)/g, "0$1")
     .replace(/(\d)[oO](\d)/g, "$10$2")
+    .replace(/(\d)[oO](?=[:.])/g, "$10")
     .replace(/(\d)\.(\d{2})/g, "$1:$2")
+    .replace(/\b([AaPp])\s*\.?\s*[Mm]\.?\b/g, (_, ap: string) => `${ap.toUpperCase()}M`)
     .replace(/[–—~]/g, "-")
     .replace(/\s+/g, " ")
     .trim();
@@ -40,16 +42,89 @@ function normalizeOcrTimeFragment(raw: string): string {
 const TIME_RANGE_REGEX =
   /(\d{1,2}:\d{2}\s*(?:AM|PM)?)\s*(?:-|to)\s*(\d{1,2}:\d{2}\s*(?:AM|PM)?)/i;
 
-export function to24HourTime(raw: string): string {
+function parseTimeTokenParts(raw: string): {
+  hh: number;
+  mm: number;
+  meridiem: "AM" | "PM" | null;
+} | null {
   const clean = normalizeOcrTimeFragment(raw).toUpperCase();
   const m = clean.match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/);
-  if (!m) return clean;
-  let hh = Number(m[1]);
-  const mm = m[2];
-  const meridiem = m[3];
-  if (meridiem === "PM" && hh < 12) hh += 12;
-  if (meridiem === "AM" && hh === 12) hh = 0;
-  return `${String(hh).padStart(2, "0")}:${mm}`;
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  const meridiem = (m[3] as "AM" | "PM" | undefined) ?? null;
+  if (!Number.isInteger(hh) || !Number.isInteger(mm) || mm < 0 || mm > 59) return null;
+  if (meridiem && (hh < 1 || hh > 12)) return null;
+  if (!meridiem && (hh < 0 || hh > 23)) return null;
+  return { hh, mm, meridiem };
+}
+
+function formatHm(hh: number, mm: number): string {
+  return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+}
+
+export function to24HourTime(raw: string): string {
+  const parsed = parseTimeTokenParts(raw);
+  if (!parsed) return normalizeOcrTimeFragment(raw);
+  let { hh } = parsed;
+  if (parsed.meridiem === "PM" && hh < 12) hh += 12;
+  if (parsed.meridiem === "AM" && hh === 12) hh = 0;
+  return formatHm(hh, parsed.mm);
+}
+
+/**
+ * Parses a time range pair while resolving omitted meridiem cleanly
+ * (e.g. `01:15 PM-02:15` -> `13:15` to `14:15`, `01:15-02:15 PM` -> `13:15` to `14:15`).
+ */
+export function parseTimeRangePair(
+  startRaw: string,
+  endRaw: string,
+  forceAfternoonIfUnmarked: boolean = false
+): {
+  startTime: string;
+  endTime: string;
+  explicitStartMeridiem: "AM" | "PM" | null;
+  explicitEndMeridiem: "AM" | "PM" | null;
+} {
+  const s = parseTimeTokenParts(startRaw);
+  const e = parseTimeTokenParts(endRaw);
+  if (!s || !e) {
+    return {
+      startTime: to24HourTime(startRaw),
+      endTime: to24HourTime(endRaw),
+      explicitStartMeridiem: s?.meridiem ?? null,
+      explicitEndMeridiem: e?.meridiem ?? null,
+    };
+  }
+
+  let sHh = s.hh;
+  let eHh = e.hh;
+
+  if (s.meridiem === "PM" && sHh < 12) sHh += 12;
+  if (s.meridiem === "AM" && sHh === 12) sHh = 0;
+  if (e.meridiem === "PM" && eHh < 12) eHh += 12;
+  if (e.meridiem === "AM" && eHh === 12) eHh = 0;
+
+  // Inherit PM across the pair when OCR drops PM from one half of a range
+  if (sHh >= 12 && !e.meridiem && eHh >= 1 && eHh < 12) {
+    eHh += 12;
+  }
+  if (e.meridiem === "PM" && !s.meridiem && sHh >= 1 && sHh < 12 && sHh <= (e.hh === 12 ? 12 : e.hh)) {
+    sHh += 12;
+  }
+
+  // Subsequent afternoon columns in a sequential timetable (01:xx..07:xx after 12:00/PM)
+  if (forceAfternoonIfUnmarked) {
+    if (!s.meridiem && sHh >= 1 && sHh <= 7) sHh += 12;
+    if (!e.meridiem && eHh >= 1 && eHh <= 7) eHh += 12;
+  }
+
+  return {
+    startTime: formatHm(sHh, s.mm),
+    endTime: formatHm(eHh, e.mm),
+    explicitStartMeridiem: s.meridiem,
+    explicitEndMeridiem: e.meridiem,
+  };
 }
 
 export function extractTimeSlotHeadersFromText(line: string): Array<{
@@ -62,11 +137,16 @@ export function extractTimeSlotHeadersFromText(line: string): Array<{
     /(\d{1,2}:\d{2}\s*(?:AM|PM))\s*(?:-|to)\s*(\d{1,2}:\d{2}\s*(?:AM|PM))/gi;
   const slots: Array<{ label: string; startTime: string; endTime: string }> = [];
   let m: RegExpExecArray | null;
+  let seenNoonOrPm = false;
   while ((m = globalRegex.exec(norm)) !== null) {
+    const parsed = parseTimeRangePair(m[1], m[2], seenNoonOrPm);
+    if (parsed.startTime >= "12:00" || parsed.endTime >= "12:00") {
+      seenNoonOrPm = true;
+    }
     slots.push({
       label: `${m[1].trim()}-${m[2].trim()}`,
-      startTime: to24HourTime(m[1]),
-      endTime: to24HourTime(m[2]),
+      startTime: parsed.startTime,
+      endTime: parsed.endTime,
     });
   }
   return slots;
@@ -84,14 +164,18 @@ export function parseTimetableCellCandidates(
   cellText: string,
   defaultRoom: string = ""
 ): TimetableSlotCandidate[] {
-  const clean = cellText.replace(/\s+/g, " ").trim();
+  const clean = cellText
+    .replace(/\bNo\s*Schedule\b/gi, " ")
+    .replace(/\s+\b(?:Break|Lunch(?:\s*Break)?)\b(?=\s|$)/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   if (isNonClassCellText(clean)) {
     return [];
   }
 
-  // Split by course code occurrences within the cell (supports multiple elective subjects per slot!)
-  // Handles separators like `UE24EC352A-COMPUTER`, `UE24EC352A_COMPUTER`, or whitespace
-  const codeRegex = /(?:^|[^A-Z0-9])([A-Z]{2,4}\d{2}[A-Z]{1,4}\d{2,4}[A-Z0-9]{0,4})(?=[^A-Z0-9]|$)/gi;
+  // Split by course code occurrences within the cell (supports PESU codes, standard codes CS301, and slash-separated codes!)
+  // Handles separators like `UE24EC352A-COMPUTER`, `UE24EC343AB2/UE24EC342AB3/UE24EC343AC1`, or `CS301-Operating Systems`
+  const codeRegex = /(?:^|[^A-Z0-9])([A-Z]{2,4}\d{2}[A-Z]{1,4}\d{2,4}[A-Z0-9]{0,4}|[A-Z]{2,6}\d{3,4}[A-Z]{0,3})(?=[^A-Z0-9]|$)/gi;
   const matches: Array<{ code: string; start: number; end: number }> = [];
   let m: RegExpExecArray | null;
   while ((m = codeRegex.exec(clean)) !== null) {
@@ -108,7 +192,8 @@ export function parseTimetableCellCandidates(
   for (let i = 0; i < matches.length; i += 1) {
     const cur = matches[i];
     const nextStart = i + 1 < matches.length ? matches[i + 1].start : clean.length;
-    const slice = clean.slice(cur.end, nextStart).replace(/^[-–—_:\s]+/, "").trim();
+    const rawSlice = clean.slice(cur.end, nextStart);
+    const slice = rawSlice.replace(/^[-–—_:/\s]+/, "").trim();
 
     let titlePart = slice;
     const facultyNames: string[] = [];
@@ -121,13 +206,18 @@ export function parseTimetableCellCandidates(
       titlePart = titlePart.replace(roomMatch[0], " ");
     }
 
-    // Extract faculty after "F :" or "Faculty:" (resilient to minor OCR punctuation drift)
-    const facSplit = titlePart.split(/\bF(?:aculty)?\s*[:;]\s*/i);
-    const title = facSplit[0].replace(/[,;:\s]+$/, "").trim() || cur.code;
+    // Extract optional faculty after "F :", "Faculty:", "F -", "F ;" or lone OCR "F <NAME>"
+    const facSplit = titlePart.split(
+      /\bF(?:aculty)?\s*[:;\-–—.]\s*|\s+\bF\s+(?=[A-Z]{2,}[A-Z.\s,]*)/i
+    );
+    const title = facSplit[0]
+      .replace(/\bNo\s*Schedule\b/gi, "")
+      .replace(/[,;:\-–—/\s]+$/, "")
+      .trim() || cur.code;
     if (facSplit[1]) {
       const facRaw = facSplit[1]
         .split(",")
-        .map((s) => s.replace(/[,;]+$/, "").trim())
+        .map((s) => s.replace(/[,;:\s]+$/, "").trim())
         .filter((s) => s.length >= 2 && !isNonClassCellText(s));
       facultyNames.push(...facRaw);
     }
@@ -142,6 +232,19 @@ export function parseTimetableCellCandidates(
       matchedCourseId: null,
       selectedForSchedule: false,
     });
+  }
+
+  // If slash-separated shared codes (e.g. `UE24EC343AB2/UE24EC342AB3/UE24EC343AC1 ELECTIVE TITLE`),
+  // propagate extracted title down to empty slash-grouped codes so none render blank/code-only.
+  const sharedNamed = candidates.find(
+    (c) => c.courseTitle && c.courseTitle.toUpperCase() !== c.courseCode.toUpperCase()
+  );
+  if (sharedNamed) {
+    for (const c of candidates) {
+      if (!c.courseTitle || c.courseTitle.toUpperCase() === c.courseCode.toUpperCase()) {
+        c.courseTitle = sharedNamed.courseTitle;
+      }
+    }
   }
 
   return candidates;
@@ -199,14 +302,19 @@ export function reconstructTableFromWordBoxes(
   let colX0 = 0;
   let colX1 = 0;
 
+  let seenNoonOrPm = false;
   const flushCol = () => {
     const normalized = normalizeOcrTimeFragment(currentText);
     const range = normalized.match(TIME_RANGE_REGEX);
     if (range) {
+      const parsed = parseTimeRangePair(range[1], range[2], seenNoonOrPm);
+      if (parsed.startTime >= "12:00" || parsed.endTime >= "12:00") {
+        seenNoonOrPm = true;
+      }
       columns.push({
         label: `${range[1].trim()}-${range[2].trim()}`,
-        startTime: to24HourTime(range[1]),
-        endTime: to24HourTime(range[2]),
+        startTime: parsed.startTime,
+        endTime: parsed.endTime,
         xMin: colX0 - 14,
         xMax: colX1 + 14,
       });
@@ -378,19 +486,22 @@ export function buildTimetableColumnsMeta(
   const cols: TimetableGridColumnMeta[] = [];
 
   if (rawHeaders && rawHeaders.length > 0) {
+    let seenNoonOrPm = false;
     for (const h of rawHeaders) {
       const norm = normalizeOcrTimeFragment(h);
       const range = norm.match(TIME_RANGE_REGEX);
       if (range) {
-        const startTime = to24HourTime(range[1]);
-        const endTime = to24HourTime(range[2]);
-        const key = `${startTime}-${endTime}`;
+        const parsed = parseTimeRangePair(range[1], range[2], seenNoonOrPm);
+        if (parsed.startTime >= "12:00" || parsed.endTime >= "12:00") {
+          seenNoonOrPm = true;
+        }
+        const key = `${parsed.startTime}-${parsed.endTime}`;
         if (!seen.has(key)) {
           seen.add(key);
           cols.push({
             label: `${range[1].trim()}-${range[2].trim()}`,
-            startTime,
-            endTime,
+            startTime: parsed.startTime,
+            endTime: parsed.endTime,
             isBreak: false,
           });
         }
@@ -511,17 +622,23 @@ export function parseTimetableDocument(options: {
   // 1. Prefer exact pixel-grid cell extraction when canvas table borders were detected
   if (tableGrid && tableGrid.headers.length >= 2 && tableGrid.rows.length > 0) {
     rawHeadersForMeta = tableGrid.headers;
+    let seenNoonOrPm = false;
     const headerDefs = tableGrid.headers.map((hdr) => {
       const norm = normalizeOcrTimeFragment(hdr);
       const range = norm.match(TIME_RANGE_REGEX);
-      return range
-        ? {
-            isBreak: false,
-            label: `${range[1].trim()}-${range[2].trim()}`,
-            startTime: to24HourTime(range[1]),
-            endTime: to24HourTime(range[2]),
-          }
-        : { isBreak: true, label: hdr, startTime: "", endTime: "" };
+      if (!range) {
+        return { isBreak: true, label: hdr, startTime: "", endTime: "" };
+      }
+      const parsed = parseTimeRangePair(range[1], range[2], seenNoonOrPm);
+      if (parsed.startTime >= "12:00" || parsed.endTime >= "12:00") {
+        seenNoonOrPm = true;
+      }
+      return {
+        isBreak: false,
+        label: `${range[1].trim()}-${range[2].trim()}`,
+        startTime: parsed.startTime,
+        endTime: parsed.endTime,
+      };
     });
 
     for (const row of tableGrid.rows) {
@@ -602,8 +719,9 @@ export function parseTimetableDocument(options: {
           if (explicitTime) {
             const cands = parseTimetableCellCandidates(parts.slice(2).join(" "), defaultRoom);
             if (cands.length > 0) {
-              const startTime = to24HourTime(explicitTime[1]);
-              const endTime = to24HourTime(explicitTime[2]);
+              const parsed = parseTimeRangePair(explicitTime[1], explicitTime[2]);
+              const startTime = parsed.startTime;
+              const endTime = parsed.endTime;
               parsedSlots.push({
                 weekday: dayMatch.name,
                 weekdayIndex: dayMatch.idx,
@@ -656,8 +774,9 @@ export function parseTimetableDocument(options: {
           .trim();
         const cands = parseTimetableCellCandidates(afterTime || line, defaultRoom);
         if (cands.length > 0) {
-          const startTime = to24HourTime(lineTimeMatch[1]);
-          const endTime = to24HourTime(lineTimeMatch[2]);
+          const parsed = parseTimeRangePair(lineTimeMatch[1], lineTimeMatch[2]);
+          const startTime = parsed.startTime;
+          const endTime = parsed.endTime;
           parsedSlots.push({
             weekday: currentDay.name,
             weekdayIndex: currentDay.idx,
@@ -764,6 +883,7 @@ export function applyElectiveFiltering(
         anyEnrolled = true;
         return {
           ...cand,
+          courseTitle: enrolled.title?.trim() ? enrolled.title.trim() : cand.courseTitle,
           matchStatus: "enrolled_match",
           matchedCourseId: enrolled.id ?? null,
           selectedForSchedule: true,

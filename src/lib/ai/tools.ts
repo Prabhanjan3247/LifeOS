@@ -1,5 +1,9 @@
 import { z } from "zod";
 import {
+  getAuthoritativeTimetableSnapshot,
+  isTimetableClassEvent,
+} from "@/lib/data/timetable";
+import {
   computeActualAndProjectedCgpa,
   computeAttendanceStats,
   computeSemesterSgpa,
@@ -262,6 +266,122 @@ export function extractMonthKeyFromQuery(
   return keys[0] ?? getCurrentMonthKey(referenceDate, timezone);
 }
 
+const WEEKDAY_NUM_MAP: Record<string, number> = {
+  sunday: 0, sun: 0,
+  monday: 1, mon: 1,
+  tuesday: 2, tue: 2, tues: 2,
+  wednesday: 3, wed: 3,
+  thursday: 4, thu: 4, thurs: 4,
+  friday: 5, fri: 5,
+  saturday: 6, sat: 6,
+};
+
+export function addDaysToYmd(ymd: string, days: number): string {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
+
+export function getWeekdayIndexFromYmd(ymd: string): number {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+}
+
+export function resolveScheduleQueryDateRange(
+  query: string,
+  timezone: string = "Asia/Kolkata",
+  referenceDate: Date = new Date()
+): {
+  kind: "single_day" | "range" | "general";
+  startYmd: string;
+  endYmd: string;
+  label: string;
+  explicitDateMentioned: boolean;
+} {
+  const todayYmd = formatDateKeyInTz(referenceDate, timezone);
+  const lower = query.toLowerCase();
+  const currentYear = Number(todayYmd.slice(0, 4));
+
+  if (/\byesterday\b/.test(lower)) {
+    const d = addDaysToYmd(todayYmd, -1);
+    return { kind: "single_day", startYmd: d, endYmd: d, label: "Yesterday", explicitDateMentioned: true };
+  }
+  if (/\btomorrow\b/.test(lower)) {
+    const d = addDaysToYmd(todayYmd, 1);
+    return { kind: "single_day", startYmd: d, endYmd: d, label: "Tomorrow", explicitDateMentioned: true };
+  }
+  if (/\bnext\s+week\b/.test(lower)) {
+    const dow = getWeekdayIndexFromYmd(todayYmd);
+    const daysUntilNextMon = dow === 0 ? 1 : 8 - dow;
+    const startYmd = addDaysToYmd(todayYmd, daysUntilNextMon);
+    const endYmd = addDaysToYmd(startYmd, 6);
+    return { kind: "range", startYmd, endYmd, label: "Next Week", explicitDateMentioned: true };
+  }
+  if (/\bthis\s+week\b/.test(lower)) {
+    const dow = getWeekdayIndexFromYmd(todayYmd);
+    const daysSinceMon = dow === 0 ? 6 : dow - 1;
+    const startYmd = addDaysToYmd(todayYmd, -daysSinceMon);
+    const endYmd = addDaysToYmd(startYmd, 6);
+    return { kind: "range", startYmd, endYmd, label: "This Week", explicitDateMentioned: true };
+  }
+
+  // Explicit ISO date (YYYY-MM-DD)
+  const isoMatch = lower.match(/\b(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/);
+  if (isoMatch) {
+    const d = `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+    return { kind: "single_day", startYmd: d, endYmd: d, label: d, explicitDateMentioned: true };
+  }
+
+  // Day Month or Month Day (e.g. "5 Dec 2026", "December 5")
+  const dmyMatch = lower.match(
+    /\b(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\s+(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)(?:\s*,?\s*(20\d{2}))?\b/i
+  );
+  if (dmyMatch) {
+    const monthNum = MONTH_NAMES[dmyMatch[2].toLowerCase()];
+    const yearNum = dmyMatch[3] ? Number(dmyMatch[3]) : currentYear;
+    const d = `${yearNum}-${String(monthNum).padStart(2, "0")}-${String(Number(dmyMatch[1])).padStart(2, "0")}`;
+    return { kind: "single_day", startYmd: d, endYmd: d, label: d, explicitDateMentioned: true };
+  }
+  const mdyMatch = lower.match(
+    /\b(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)\s+(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?(?:\s*,?\s*(20\d{2}))?\b/i
+  );
+  if (mdyMatch) {
+    const monthNum = MONTH_NAMES[mdyMatch[1].toLowerCase()];
+    const yearNum = mdyMatch[3] ? Number(mdyMatch[3]) : currentYear;
+    const d = `${yearNum}-${String(monthNum).padStart(2, "0")}-${String(Number(mdyMatch[2])).padStart(2, "0")}`;
+    return { kind: "single_day", startYmd: d, endYmd: d, label: d, explicitDateMentioned: true };
+  }
+
+  // Named weekday ("next Monday", "on Wednesday", "this Friday")
+  const wdMatch = lower.match(
+    /\b(?:(next|this|on)\s+)?(monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thu|friday|fri|saturday|sat|sunday|sun)\b/i
+  );
+  if (wdMatch) {
+    const targetDow = WEEKDAY_NUM_MAP[wdMatch[2].toLowerCase()];
+    if (targetDow !== undefined) {
+      const todayDow = getWeekdayIndexFromYmd(todayYmd);
+      let delta = (targetDow - todayDow + 7) % 7;
+      if (wdMatch[1]?.toLowerCase() === "next" && delta === 0) {
+        delta = 7;
+      }
+      const d = addDaysToYmd(todayYmd, delta);
+      const dayLabel = wdMatch[2].charAt(0).toUpperCase() + wdMatch[2].slice(1);
+      return {
+        kind: "single_day",
+        startYmd: d,
+        endYmd: d,
+        label: wdMatch[1] ? `${wdMatch[1]} ${dayLabel}` : dayLabel,
+        explicitDateMentioned: true,
+      };
+    }
+  }
+
+  if (/\btoday\b/.test(lower)) {
+    return { kind: "single_day", startYmd: todayYmd, endYmd: todayYmd, label: "Today", explicitDateMentioned: true };
+  }
+
+  return { kind: "general", startYmd: todayYmd, endYmd: todayYmd, label: "Today", explicitDateMentioned: false };
+}
+
 function detectCategoryFilter(text: string): { key: "food" | "grocer" | "travel" | "education" | "subscription"; label: string; matchWord: string } | null {
   const l = text.toLowerCase();
   if (/\b(food|dining|restaurant|swiggy|zomato|cafe|mess|meal|lunch|dinner)\b/.test(l)) {
@@ -346,7 +466,8 @@ export function runDeterministicLifeAiQuery(
 
   // Domain intent detection (prompt first, inheriting from prior turn on follow-up)
   const financeRegex = /spend|spent|expense|food|grocer|travel|budget|income|savings|money|subscription|renew|how much/;
-  const scheduleRegex = /deadline|task|event|schedule|upcoming|study|plan|week|calendar|exam|class|classes|timetable|free\s*period|lecture|lab|faculty|tomorrow|today/;
+  const scheduleRegex =
+    /deadline|task|event|schedule|upcoming|study|plan|week|calendar|exam(?:ination)?|class|classes|timetable|free\s*period|am\s+i\s+free|lecture|lab(?:oratory)?|faculty|tomorrow|today|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|overlap|conflict|clash|classes?\s+(?:are\s+)?left|remaining\s+classes/;
   const academicRegex = /sgpa|cgpa|grade|marks|attendance|course|isa|esa/;
   const habitRegex = /habit|streak|weekly|progress|routine/;
   const careerRegex = /resume|job|jd|skill|career|interview|eligibility/;
@@ -545,42 +666,53 @@ export function runDeterministicLifeAiQuery(
     }
   }
 
-  // 2. Tasks, Deadlines, Class Timetable & Calendar Events
+  // 2. Tasks, Deadlines, Class Timetable, Labs, Free Periods, Conflicts & Exams
   if (useSchedule) {
-    const now = Date.now();
-    const todayYmd = formatDateKeyInTz(new Date(now), tz);
+    const nowDate = new Date();
+    const now = nowDate.getTime();
+    const todayYmd = formatDateKeyInTz(nowDate, tz);
     const activeCalendarEvents = snapshot.calendarEvents.filter((e) => !e.is_cancelled);
+    const timetableSnap = getAuthoritativeTimetableSnapshot(activeCalendarEvents, tz, nowDate);
+    const dateResolution = resolveScheduleQueryDateRange(prompt, tz, nowDate);
+
+    const wantsNextClass = /\bnext\s+class\b|\bupcoming\s+class\b|\bwhat(?:'s|\s+is)\s+next\b/i.test(promptLower);
+    const wantsClassesLeft = /\bclasses?\s+(?:are\s+)?left\b|\bremaining\s+classes?\b/i.test(promptLower);
+    const wantsNextLab = /\bnext\s+lab(?:oratory)?\b|\bupcoming\s+lab\b|\bwhen\s+is\s+(?:my\s+)?next\s+lab\b/i.test(promptLower);
+    const wantsFreePeriods = /\bfree\s*(?:period|slot|time|gap)|when\s+am\s+i\s+free\b/i.test(promptLower);
+    const wantsConflicts = /\boverlap(?:ping|s)?\b|\bconflict(?:ing|s)?\b|\bclash\b|\bdouble\s*booked\b/i.test(promptLower);
+    const wantsNextExam = /\bnext\s+exam(?:ination)?\b|\bupcoming\s+exam|\bwhen\s+is\s+(?:my\s+)?(?:next\s+)?exam(?:ination)?\b/i.test(promptLower);
+    const wantsClassOrTimetable = /\bclass(?:es)?\b|\btimetable\b|\bschedule\b|\bfree\b|\blab\b/i.test(promptLower);
+
+    const activeImportedClasses = activeCalendarEvents
+      .filter(isTimetableClassEvent)
+      .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
+
+    const formatClassLine = (c: CalendarEvent) =>
+      `- **${c.title}** — ${formatTimeInTz(c.start_at, tz, locale)}–${formatTimeInTz(c.end_at, tz, locale)}` +
+      (c.location ? ` @ ${c.location}` : "");
+
+    const computeGapsForEvents = (dayClasses: CalendarEvent[]) => {
+      const sorted = [...dayClasses].sort(
+        (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime()
+      );
+      const gaps: string[] = [];
+      for (let i = 0; i + 1 < sorted.length; i += 1) {
+        const endA = new Date(sorted[i].end_at).getTime();
+        const startB = new Date(sorted[i + 1].start_at).getTime();
+        const diffMins = Math.round((startB - endA) / 60_000);
+        if (diffMins >= 25) {
+          gaps.push(
+            `${formatTimeInTz(sorted[i].end_at, tz, locale)}–${formatTimeInTz(sorted[i + 1].start_at, tz, locale)} (${diffMins}m)`
+          );
+        }
+      }
+      return gaps;
+    };
 
     const upcomingEvents = activeCalendarEvents
       .filter((e) => new Date(e.end_at).getTime() >= now)
       .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime())
-      .slice(0, 6);
-
-    const importedClassEvents = activeCalendarEvents.filter(
-      (e) => e.source === "smart_import" && Boolean(e.timetable_slot_key)
-    );
-    const todaysClasses = importedClassEvents
-      .filter((e) => formatDateKeyInTz(e.start_at, tz) === todayYmd)
-      .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
-
-    const freePeriodsToday: string[] = [];
-    for (let i = 0; i + 1 < todaysClasses.length; i += 1) {
-      const gapMins = Math.round(
-        (new Date(todaysClasses[i + 1].start_at).getTime() -
-          new Date(todaysClasses[i].end_at).getTime()) /
-          60_000
-      );
-      if (gapMins >= 25) {
-        freePeriodsToday.push(
-          `${formatTimeInTz(todaysClasses[i].end_at, tz, locale)}–${formatTimeInTz(todaysClasses[i + 1].start_at, tz, locale)} (${gapMins}m)`
-        );
-      }
-    }
-
-    const nextClass =
-      importedClassEvents
-        .filter((e) => new Date(e.start_at).getTime() > now)
-        .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime())[0] ?? null;
+      .slice(0, 8);
 
     const pendingTasks = snapshot.tasks
       .filter((t) => t.status !== "done")
@@ -590,56 +722,274 @@ export function runDeterministicLifeAiQuery(
     toolsUsed.push({
       tool: "get_upcoming_events",
       mode: "read_only",
-      input: { limit: 6 },
-      outputSummary: `${upcomingEvents.length} upcoming events (${todaysClasses.length} classes today)`,
+      input: {
+        dateFilter: dateResolution.kind,
+        startYmd: dateResolution.startYmd,
+        endYmd: dateResolution.endYmd,
+        timezone: tz,
+      },
+      outputSummary: `${activeImportedClasses.length} active class occurrence(s), query window ${dateResolution.startYmd}..${dateResolution.endYmd}`,
     });
-    toolsUsed.push({
-      tool: "get_pending_tasks",
-      mode: "read_only",
-      input: { limit: 6 },
-      outputSummary: `${pendingTasks.length} pending tasks`,
-    });
+    calculationsExplanation.push(
+      `Resolved date intent (${dateResolution.label}: ${dateResolution.startYmd}${dateResolution.endYmd !== dateResolution.startYmd ? ` to ${dateResolution.endYmd}` : ""}) in timezone ${tz} over non-cancelled calendar events.`
+    );
 
-    if (importedClassEvents.length > 0) {
-      if (todaysClasses.length > 0) {
+    if (wantsConflicts) {
+      if (timetableSnap.overlappingPairCount === 0) {
         sections.push(
-          `**Today's Class Timetable (${todayYmd}, ${tz}):**\n${todaysClasses
-            .map(
-              (c) =>
-                `- **${c.title}** — ${formatTimeInTz(c.start_at, tz, locale)}–${formatTimeInTz(c.end_at, tz, locale)}` +
-                (c.location ? ` @ ${c.location}` : "")
-            )
-            .join("\n")}` +
-            (freePeriodsToday.length > 0
-              ? `\n- **Free Periods Today:** ${freePeriodsToday.join(", ")}`
+          `**Overlapping Classes Check (${tz}):** You have **0 overlapping classes or calendar conflicts** across the next 28 days (adjacent periods like 09:00–10:00 and 10:00–11:00 are cleanly separated).`
+        );
+      } else {
+        const previewPairs = timetableSnap.conflicts
+          .slice(0, 5)
+          .map((c) => `- **${c.day}** (${c.timeRange}): **${c.a}** overlaps **${c.b}**`)
+          .join("\n");
+        sections.push(
+          `**Overlapping Classes Detected (${tz}):**\n` +
+            `- Conflicting events: **${timetableSnap.conflictingEventCount}**\n` +
+            `- Overlapping pairs: **${timetableSnap.overlappingPairCount}**\n` +
+            `- Recurring series conflicts: **${timetableSnap.recurringConflictCount}**\n` +
+            previewPairs
+        );
+      }
+    }
+
+    if (wantsNextExam) {
+      const examEvents = activeCalendarEvents
+        .filter((e) => e.category === "exam" && new Date(e.end_at).getTime() >= now)
+        .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
+      const examAssessments = snapshot.assessments
+        .filter((a) => a.due_at && a.status !== "completed" && new Date(a.due_at).getTime() >= now)
+        .sort((a, b) => new Date(a.due_at!).getTime() - new Date(b.due_at!).getTime());
+
+      if (examEvents.length > 0) {
+        const nextEx = examEvents[0];
+        sections.push(
+          `**Next Examination:** **${nextEx.title}** on **${formatDateKeyInTz(nextEx.start_at, tz)}** at **${formatTimeInTz(nextEx.start_at, tz, locale)}–${formatTimeInTz(nextEx.end_at, tz, locale)}**` +
+            (nextEx.location ? ` (${nextEx.location})` : "") +
+            (examEvents.length > 1
+              ? `\n\n**Following Examinations:**\n${examEvents
+                  .slice(1, 5)
+                  .map((e) => `- **${e.title}** — ${formatDateKeyInTz(e.start_at, tz)} ${formatTimeInTz(e.start_at, tz, locale)}${e.location ? ` (${e.location})` : ""}`)
+                  .join("\n")}`
               : "")
+        );
+      } else if (examAssessments.length > 0) {
+        const a0 = examAssessments[0];
+        const course = snapshot.courses.find((c) => c.id === a0.course_id);
+        sections.push(
+          `**Next Examination / Assessment:** **${course ? `${course.code} — ` : ""}${a0.title}** scheduled for **${formatDateKeyInTz(a0.due_at!, tz)}** (${formatTimeInTz(a0.due_at!, tz, locale)}).`
+        );
+      } else {
+        sections.push(
+          "**Next Examination:** No upcoming examination dates are currently scheduled in AcademicOS or TimeOS."
+        );
+      }
+    }
+
+    if (wantsNextLab) {
+      const nextLab = timetableSnap.upcomingLabs[0] ?? null;
+      if (!nextLab) {
+        sections.push(
+          `**Upcoming Laboratory Sessions (${tz}):** No upcoming lab sessions found in your imported timetable.`
+        );
+      } else {
+        const labDay = formatDateKeyInTz(nextLab.start_at, tz);
+        const sameDayLabs = timetableSnap.upcomingLabs.filter(
+          (l) => formatDateKeyInTz(l.start_at, tz) === labDay
+        );
+        sections.push(
+          `**Next Laboratory Session (${labDay}, ${tz}):**\n${sameDayLabs.map(formatClassLine).join("\n")}`
+        );
+      }
+    }
+
+    if (wantsClassesLeft) {
+      if (activeImportedClasses.length === 0) {
+        sections.push("**Classes Left Today:** No class timetable has been imported yet.");
+      } else {
+        const remaining = timetableSnap.remainingClassesToday;
+        sections.push(
+          remaining.length > 0
+            ? `**Classes Left Today (${todayYmd}, ${tz}):** **${remaining.length}** remaining class(es):\n${remaining.map(formatClassLine).join("\n")}`
+            : `**Classes Left Today (${todayYmd}, ${tz}):** **0** classes remaining today.` +
+                (timetableSnap.nextClass
+                  ? ` Next upcoming class is **${timetableSnap.nextClass.title}** on **${formatDateKeyInTz(timetableSnap.nextClass.start_at, tz)}** at **${formatTimeInTz(timetableSnap.nextClass.start_at, tz, locale)}**.`
+                  : "")
+        );
+      }
+    }
+
+    if (wantsNextClass && !wantsNextLab) {
+      if (timetableSnap.currentClass) {
+        sections.push(
+          `**Current Class (Live Now):** **${timetableSnap.currentClass.title}** (${formatTimeInTz(timetableSnap.currentClass.start_at, tz, locale)}–${formatTimeInTz(timetableSnap.currentClass.end_at, tz, locale)})` +
+            (timetableSnap.nextClass && timetableSnap.nextClass.id !== timetableSnap.currentClass.id
+              ? `\n- **Next Class:** **${timetableSnap.nextClass.title}** on **${formatDateKeyInTz(timetableSnap.nextClass.start_at, tz)}** at **${formatTimeInTz(timetableSnap.nextClass.start_at, tz, locale)}**`
+              : "")
+        );
+      } else if (timetableSnap.nextClass) {
+        sections.push(
+          `**Next Class (${tz}):** **${timetableSnap.nextClass.title}** on **${formatDateKeyInTz(timetableSnap.nextClass.start_at, tz)}** at **${formatTimeInTz(timetableSnap.nextClass.start_at, tz, locale)}–${formatTimeInTz(timetableSnap.nextClass.end_at, tz, locale)}**` +
+            (timetableSnap.nextClass.location ? ` @ ${timetableSnap.nextClass.location}` : "")
+        );
+      } else {
+        sections.push("**Next Class:** No upcoming classes found in your timetable.");
+      }
+    }
+
+    if (wantsFreePeriods) {
+      if (dateResolution.kind === "range") {
+        const dayLines: string[] = [];
+        for (let d = dateResolution.startYmd; d <= dateResolution.endYmd; d = addDaysToYmd(d, 1)) {
+          const dow = getWeekdayIndexFromYmd(d);
+          if (dow === 0) continue; // skip Sunday unless scheduled
+          const dayClasses = activeImportedClasses.filter(
+            (c) => formatDateKeyInTz(c.start_at, tz) === d
+          );
+          const gaps = computeGapsForEvents(dayClasses);
+          const dayName = new Intl.DateTimeFormat("en-US", {
+            timeZone: "UTC",
+            weekday: "short",
+          }).format(new Date(`${d}T12:00:00Z`));
+          if (dayClasses.length === 0) {
+            dayLines.push(`- **${dayName} (${d}):** Entire day free (no scheduled classes)`);
+          } else if (gaps.length > 0) {
+            dayLines.push(`- **${dayName} (${d}):** ${gaps.join(", ")}`);
+          } else {
+            dayLines.push(`- **${dayName} (${d}):** Back-to-back classes (no gaps between sessions)`);
+          }
+        }
+        sections.push(`**Free Periods (${dateResolution.label}: ${dateResolution.startYmd} to ${dateResolution.endYmd}, ${tz}):**\n${dayLines.join("\n")}`);
+      } else {
+        const targetYmd = dateResolution.startYmd;
+        const dayClasses = activeImportedClasses.filter(
+          (c) => formatDateKeyInTz(c.start_at, tz) === targetYmd
+        );
+        const gaps = computeGapsForEvents(dayClasses);
+        sections.push(
+          dayClasses.length === 0
+            ? `**Free Periods (${dateResolution.label}, ${targetYmd}, ${tz}):** No classes scheduled — entire day is free.`
+            : gaps.length > 0
+              ? `**Free Periods (${dateResolution.label}, ${targetYmd}, ${tz}):** ${gaps.join(", ")}`
+              : `**Free Periods (${dateResolution.label}, ${targetYmd}, ${tz}):** No free gaps between today's ${dayClasses.length} classes.`
+        );
+      }
+    }
+
+    // Specific date or range timetable lookup ("What classes do I have tomorrow?" / "Monday" / "This week" / explicit date)
+    if (
+      dateResolution.explicitDateMentioned &&
+      !wantsFreePeriods &&
+      !wantsNextLab &&
+      !wantsNextExam &&
+      !wantsConflicts &&
+      !wantsClassesLeft
+    ) {
+      if (dateResolution.kind === "single_day") {
+        const targetYmd = dateResolution.startYmd;
+        const dayClasses = activeImportedClasses.filter(
+          (c) => formatDateKeyInTz(c.start_at, tz) === targetYmd
+        );
+        const dayNonClassEvents = activeCalendarEvents.filter(
+          (e) => !isTimetableClassEvent(e) && formatDateKeyInTz(e.start_at, tz) === targetYmd
+        );
+        if (dayClasses.length > 0) {
+          const gaps = computeGapsForEvents(dayClasses);
+          sections.push(
+            `**Class Timetable for ${dateResolution.label} (${targetYmd}, ${tz}):**\n${dayClasses
+              .map(formatClassLine)
+              .join("\n")}` +
+              (gaps.length > 0 ? `\n- **Free Periods:** ${gaps.join(", ")}` : "")
+          );
+        } else if (dayNonClassEvents.length > 0) {
+          sections.push(
+            `**${dateResolution.label} (${targetYmd}, ${tz}):** No classes scheduled, with ${dayNonClassEvents.length} calendar event(s):\n${dayNonClassEvents
+              .map((e) => `- **${e.title}** — ${formatTimeInTz(e.start_at, tz, locale)}`)
+              .join("\n")}`
+          );
+        } else {
+          sections.push(
+            `**Class Timetable for ${dateResolution.label} (${targetYmd}, ${tz}):** No classes scheduled on ${targetYmd}.`
+          );
+        }
+      } else {
+        // Week range ("this week" / "next week")
+        const rangeClasses = activeImportedClasses.filter((c) => {
+          const d = formatDateKeyInTz(c.start_at, tz);
+          return d >= dateResolution.startYmd && d <= dateResolution.endYmd;
+        });
+        if (rangeClasses.length === 0) {
+          sections.push(
+            `**Class Timetable (${dateResolution.label}: ${dateResolution.startYmd} to ${dateResolution.endYmd}, ${tz}):** No classes scheduled in this range.`
+          );
+        } else {
+          sections.push(
+            `**Class Timetable (${dateResolution.label}: ${dateResolution.startYmd} to ${dateResolution.endYmd}, ${tz}):**\n${rangeClasses
+              .slice(0, 20)
+              .map((c) => `- **${formatDateKeyInTz(c.start_at, tz)}** | **${c.title}** — ${formatTimeInTz(c.start_at, tz, locale)}–${formatTimeInTz(c.end_at, tz, locale)}${c.location ? ` @ ${c.location}` : ""}`)
+              .join("\n")}`
+          );
+        }
+      }
+    } else if (
+      sections.length === 0 &&
+      wantsClassOrTimetable &&
+      activeImportedClasses.length > 0
+    ) {
+      // General "What is my timetable/schedule?" without explicit non-today date -> Today's classes + Next class
+      if (timetableSnap.todaysClasses.length > 0) {
+        const gaps = computeGapsForEvents(timetableSnap.todaysClasses);
+        sections.push(
+          `**Today's Class Timetable (${todayYmd}, ${tz}):**\n${timetableSnap.todaysClasses
+            .map(formatClassLine)
+            .join("\n")}` +
+            (gaps.length > 0 ? `\n- **Free Periods Today:** ${gaps.join(", ")}` : "")
         );
       } else {
         sections.push(
           `**Class Timetable:** No classes scheduled today (${todayYmd}).` +
-            (nextClass
-              ? ` Next upcoming class is **${nextClass.title}** on ${formatDateKeyInTz(nextClass.start_at, tz)} at ${formatTimeInTz(nextClass.start_at, tz, locale)}.`
+            (timetableSnap.nextClass
+              ? ` Next upcoming class is **${timetableSnap.nextClass.title}** on ${formatDateKeyInTz(timetableSnap.nextClass.start_at, tz)} at ${formatTimeInTz(timetableSnap.nextClass.start_at, tz, locale)}.`
               : "")
         );
       }
     }
 
-    if (upcomingEvents.length > 0) {
-      sections.push(
-        `**Upcoming Calendar Events:**\n${upcomingEvents
-          .map(
-            (e) =>
-              `- **${e.title}** (${e.source === "smart_import" ? "Class" : e.category}) — ${formatDateKeyInTz(e.start_at, tz)} ${formatTimeInTz(e.start_at, tz, locale)}${e.location ? ` @ ${e.location}` : ""}`
-          )
-          .join("\n")}`
-      );
-    }
-    if (pendingTasks.length > 0) {
-      sections.push(
-        `**Pending Tasks & Deadlines:**\n${pendingTasks
-          .map((t) => `- [${t.priority.toUpperCase()}] **${t.title}**${t.due_at ? ` (due ${t.due_at.slice(0, 10)})` : ""}`)
-          .join("\n")}`
-      );
+    // Only append general Upcoming Events & Pending Tasks when user asked broadly (not a specific date/lab/free/conflict/exam lookup)
+    const isSpecificScheduleQuestion =
+      dateResolution.explicitDateMentioned ||
+      wantsNextLab ||
+      wantsNextClass ||
+      wantsClassesLeft ||
+      wantsFreePeriods ||
+      wantsConflicts ||
+      wantsNextExam;
+
+    if (!isSpecificScheduleQuestion || /\b(task|todo|deadline|event|calendar)\b/i.test(promptLower)) {
+      toolsUsed.push({
+        tool: "get_pending_tasks",
+        mode: "read_only",
+        input: { limit: 6 },
+        outputSummary: `${pendingTasks.length} pending tasks`,
+      });
+      if (upcomingEvents.length > 0 && !dateResolution.explicitDateMentioned) {
+        sections.push(
+          `**Upcoming Calendar Events:**\n${upcomingEvents
+            .map(
+              (e) =>
+                `- **${e.title}** (${e.source === "smart_import" ? "Class" : e.category}) — ${formatDateKeyInTz(e.start_at, tz)} ${formatTimeInTz(e.start_at, tz, locale)}${e.location ? ` @ ${e.location}` : ""}`
+            )
+            .join("\n")}`
+        );
+      }
+      if (pendingTasks.length > 0 && /\b(task|todo|deadline|plan|upcoming|schedule)\b/i.test(promptLower) && !dateResolution.explicitDateMentioned) {
+        sections.push(
+          `**Pending Tasks & Deadlines:**\n${pendingTasks
+            .map((t) => `- [${t.priority.toUpperCase()}] **${t.title}**${t.due_at ? ` (due ${t.due_at.slice(0, 10)})` : ""}`)
+            .join("\n")}`
+        );
+      }
     }
   }
 

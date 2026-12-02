@@ -209,6 +209,9 @@ export function SmartImportWizard({
   const [preview, setPreview] = React.useState<AcademicImportPreviewResponse | null>(null);
   const [coursesDraft, setCoursesDraft] = React.useState<EditableCourseRow[]>([]);
   const [timetableDraft, setTimetableDraft] = React.useState<EditableTimetableRow[]>([]);
+  const [breaksDraft, setBreaksDraft] = React.useState<
+    Array<{ id: string; label: string; startTime: string; endTime: string }>
+  >([]);
   const [selectedGridSlotIdx, setSelectedGridSlotIdx] = React.useState<number | null>(null);
   const [importMode, setImportMode] = React.useState<"merge" | "replace_future">("merge");
   const router = useRouter();
@@ -457,6 +460,16 @@ export function SmartImportWizard({
       );
 
       setSelectedGridSlotIdx(null);
+      setBreaksDraft(
+        (prevData.timetableColumns || [])
+          .filter((col) => col.isBreak)
+          .map((col, idx) => ({
+            id: `brk-${idx}-${Date.now()}`,
+            label: col.label || "Break",
+            startTime: col.startTime || "10:00",
+            endTime: col.endTime || "10:30",
+          }))
+      );
       setTimetableDraft(
         prevData.timetableSlots.map((slot) => {
           const primary =
@@ -592,7 +605,14 @@ export function SmartImportWizard({
   const timetableRowValidations = React.useMemo(
     () =>
       timetableDraft.map((t, i) => {
-        const res = validateTimetableSlotInput(t);
+        const res = validateTimetableSlotInput({
+          weekday: t.weekday,
+          startTime: t.startTime,
+          endTime: t.endTime,
+          courseCode: t.courseCode,
+          courseTitle: t.courseTitle,
+          include: t.include,
+        });
         if (timetableOverlaps.has(i) && res.valid) {
           return { valid: false, blockingError: "Overlaps with another selected class slot." };
         }
@@ -726,24 +746,40 @@ export function SmartImportWizard({
               hasLab: c.hasLab || c.gradingScheme === "five_credit_lab",
               include: true,
             })),
-          timetableSlots: timetableDraft
-            .filter((t) => t.include && t.courseCode.trim())
-            .map((t) => ({
-              slotKey: t.slotKey,
-              weekday: t.weekday,
-              weekdayIndex: WEEKDAY_INDEX[t.weekday],
-              startTime: t.startTime,
-              endTime: t.endTime,
-              courseCode: t.courseCode.trim(),
-              courseTitle: t.courseTitle.trim() || t.courseCode.trim(),
-              classType: t.classType,
-              facultyNames: t.facultyText
-                .split(",")
-                .map((s) => s.trim())
-                .filter(Boolean),
-              location: t.location.trim(),
-              include: true,
-            })),
+          timetableSlots: (() => {
+            const selected = timetableDraft.filter((t) => t.include && t.courseCode.trim());
+            const seenBaseKeys = new Map<string, number>();
+            const semPrefix = preview?.semesterNumber ? `sem-${preview.semesterNumber}` : "sem-x";
+            return selected.map((t) => {
+              const baseKey = `${semPrefix}:${t.weekday}:${t.startTime}-${t.endTime}`;
+              const count = seenBaseKeys.get(baseKey) ?? 0;
+              seenBaseKeys.set(baseKey, count + 1);
+              const existingMatchesTime =
+                t.slotKey.includes(t.weekday) && t.slotKey.includes(`${t.startTime}-${t.endTime}`);
+              const resolvedKey =
+                count === 0 && existingMatchesTime
+                  ? t.slotKey
+                  : count === 0
+                    ? baseKey
+                    : `${baseKey}:${t.courseCode.trim().toUpperCase()}:${count}`;
+              return {
+                slotKey: resolvedKey,
+                weekday: t.weekday,
+                weekdayIndex: WEEKDAY_INDEX[t.weekday],
+                startTime: t.startTime,
+                endTime: t.endTime,
+                courseCode: t.courseCode.trim(),
+                courseTitle: t.courseTitle.trim() || t.courseCode.trim(),
+                classType: t.classType,
+                facultyNames: t.facultyText
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+                location: t.location.trim(),
+                include: true,
+              };
+            });
+          })(),
           attendance: attendanceDraft
             .filter((a) => a.include)
             .map((a) => ({
@@ -1562,6 +1598,42 @@ export function SmartImportWizard({
               )}
 
             {/* 2. Weekly Timetable Grid Preview & Full Inline Editing */}
+            {preview && timetableDraft.length === 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-border p-3 text-xs">
+                <span className="text-muted-foreground">
+                  2. Weekly Timetable (0 slots extracted — you can add slots manually)
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setTimetableDraft([
+                      {
+                        slotKey: `manual:Monday:08:00-09:00:${Date.now()}`,
+                        weekday: "Monday",
+                        weekdayIndex: 1,
+                        startTime: "08:00",
+                        endTime: "09:00",
+                        slotLabel: "08:00-09:00",
+                        courseCode: coursesDraft[0]?.courseCode || "COURSE101",
+                        courseTitle: coursesDraft[0]?.courseTitle || "New Class",
+                        classType: "lecture",
+                        facultyText: "",
+                        location: "",
+                        matchState: "matched",
+                        warnings: [],
+                        alternatives: [],
+                        include: true,
+                      },
+                    ])
+                  }
+                  className="h-7 text-[11px]"
+                >
+                  <Plus className="h-3 w-3" /> Add Class Slot
+                </Button>
+              </div>
+            )}
             {timetableDraft.length > 0 && (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1637,28 +1709,114 @@ export function SmartImportWizard({
                     >
                       <Plus className="h-3 w-3" /> Add Slot
                     </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setBreaksDraft((prev) => [
+                          ...prev,
+                          {
+                            id: `brk-${Date.now()}`,
+                            label: "Short Break",
+                            startTime: "10:00",
+                            endTime: "10:30",
+                          },
+                        ]);
+                      }}
+                      className="h-7 text-[11px]"
+                    >
+                      <Plus className="h-3 w-3" /> Add Break
+                    </Button>
                   </div>
                 </div>
 
-                {/* Weekly Grid Matrix: Weekdays as Columns, Time Slots as Rows (Priority 4) */}
+                {/* Editable Break Intervals */}
+                {breaksDraft.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/25 p-2.5 text-[11px]">
+                    <span className="font-semibold text-muted-foreground">Breaks:</span>
+                    {breaksDraft.map((brk) => (
+                      <div
+                        key={brk.id}
+                        className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-2 py-1"
+                      >
+                        <Input
+                          aria-label={`Break label ${brk.id}`}
+                          value={brk.label}
+                          onChange={(e) =>
+                            setBreaksDraft((prev) =>
+                              prev.map((b) => (b.id === brk.id ? { ...b, label: e.target.value } : b))
+                            )
+                          }
+                          className="h-6 w-24 text-[11px] px-1.5"
+                        />
+                        <Input
+                          type="time"
+                          aria-label={`Break start ${brk.id}`}
+                          value={brk.startTime}
+                          onChange={(e) =>
+                            setBreaksDraft((prev) =>
+                              prev.map((b) => (b.id === brk.id ? { ...b, startTime: e.target.value } : b))
+                            )
+                          }
+                          className="h-6 w-22 text-[10px] px-1"
+                        />
+                        <span>–</span>
+                        <Input
+                          type="time"
+                          aria-label={`Break end ${brk.id}`}
+                          value={brk.endTime}
+                          onChange={(e) =>
+                            setBreaksDraft((prev) =>
+                              prev.map((b) => (b.id === brk.id ? { ...b, endTime: e.target.value } : b))
+                            )
+                          }
+                          className="h-6 w-22 text-[10px] px-1"
+                        />
+                        <button
+                          type="button"
+                          aria-label={`Remove break ${brk.label}`}
+                          onClick={() => setBreaksDraft((prev) => prev.filter((b) => b.id !== brk.id))}
+                          className="ml-1 text-muted-foreground hover:text-rose-500"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Weekly Grid Matrix: Weekdays as Columns, Time Slots as Rows */}
                 {(() => {
-                  const gridRows =
-                    preview?.timetableColumns && preview.timetableColumns.length > 0
-                      ? preview.timetableColumns
-                      : Array.from(
-                          new Map(
-                            timetableDraft
-                              .map((s) => [
-                                `${s.startTime}-${s.endTime}`,
-                                {
-                                  label: `${s.startTime}–${s.endTime}`,
-                                  startTime: s.startTime,
-                                  endTime: s.endTime,
-                                  isBreak: false,
-                                },
-                              ])
-                          ).values()
-                        ).sort((a, b) => a.startTime.localeCompare(b.startTime));
+                  const rowMap = new Map<
+                    string,
+                    { label: string; startTime: string; endTime: string; isBreak: boolean }
+                  >();
+                  for (const s of timetableDraft) {
+                    const key = `slot:${s.startTime}-${s.endTime}`;
+                    if (!rowMap.has(key)) {
+                      rowMap.set(key, {
+                        label: `${s.startTime || "?"}–${s.endTime || "?"}`,
+                        startTime: s.startTime,
+                        endTime: s.endTime,
+                        isBreak: false,
+                      });
+                    }
+                  }
+                  for (const b of breaksDraft) {
+                    const key = `brk:${b.startTime}-${b.endTime}-${b.id}`;
+                    rowMap.set(key, {
+                      label: `${b.label || "Break"} (${b.startTime}–${b.endTime})`,
+                      startTime: b.startTime,
+                      endTime: b.endTime,
+                      isBreak: true,
+                    });
+                  }
+                  const gridRows = Array.from(rowMap.values()).sort((a, b) =>
+                    `${a.startTime}-${a.isBreak ? "0" : "1"}`.localeCompare(
+                      `${b.startTime}-${b.isBreak ? "0" : "1"}`
+                    )
+                  );
                   const weekdaysList: EditableTimetableRow["weekday"][] = [
                     "Monday",
                     "Tuesday",
@@ -1701,63 +1859,106 @@ export function SmartImportWizard({
                                   {rowSlot.label}
                                 </td>
                                 {weekdaysList.map((day) => {
-                                  const slotIdx = timetableDraft.findIndex(
-                                    (s) =>
-                                      s.weekday === day &&
-                                      s.startTime === rowSlot.startTime &&
-                                      s.endTime === rowSlot.endTime
-                                  );
-                                  if (slotIdx === -1) {
+                                  const cellSlots = timetableDraft
+                                    .map((s, idx) => ({ s, idx }))
+                                    .filter(
+                                      ({ s }) =>
+                                        s.weekday === day &&
+                                        s.startTime === rowSlot.startTime &&
+                                        s.endTime === rowSlot.endTime
+                                    );
+                                  if (cellSlots.length === 0) {
                                     return (
                                       <td
                                         key={`${day}-${rowSlot.startTime}`}
                                         className="p-1.5 text-center text-[10px] text-muted-foreground/60 border-l border-border/50"
                                       >
-                                        No Schedule
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setTimetableDraft((prev) => [
+                                              ...prev,
+                                              {
+                                                slotKey: `manual:${day}:${rowSlot.startTime}-${rowSlot.endTime}:${Date.now()}`,
+                                                weekday: day,
+                                                weekdayIndex: WEEKDAY_INDEX[day],
+                                                startTime: rowSlot.startTime,
+                                                endTime: rowSlot.endTime,
+                                                slotLabel: `${rowSlot.startTime}-${rowSlot.endTime}`,
+                                                courseCode: coursesDraft[0]?.courseCode || "COURSE101",
+                                                courseTitle: coursesDraft[0]?.courseTitle || "New Class",
+                                                classType: "lecture",
+                                                facultyText: "",
+                                                location: "",
+                                                matchState: "matched",
+                                                warnings: [],
+                                                alternatives: [],
+                                                include: true,
+                                              },
+                                            ])
+                                          }
+                                          className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground/70 hover:bg-muted hover:text-foreground transition-colors"
+                                          title={`Add class on ${day} (${rowSlot.label})`}
+                                        >
+                                          + Add
+                                        </button>
                                       </td>
                                     );
                                   }
-                                  const slot = timetableDraft[slotIdx];
-                                  const isFocused = selectedGridSlotIdx === slotIdx;
-                                  const isUnmatched = slot.matchState === "unmatched" && !slot.include;
+                                  const includedInCell = cellSlots.filter(({ s }) => s.include).length;
                                   return (
                                     <td
                                       key={`${day}-${rowSlot.startTime}`}
-                                      className="p-1 border-l border-border/50 align-top"
+                                      className="p-1 border-l border-border/50 align-top space-y-1"
                                     >
-                                      <button
-                                        type="button"
-                                        onClick={() => setSelectedGridSlotIdx(slotIdx)}
-                                        className={`w-full rounded-md border p-1.5 text-left transition-colors ${
-                                          isFocused
-                                            ? "ring-2 ring-primary border-primary bg-primary/10"
-                                            : !slot.include
-                                              ? "border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200"
-                                              : isUnmatched
-                                                ? "border-amber-500/40 bg-amber-500/10"
-                                                : "border-emerald-500/35 bg-emerald-500/10"
-                                        }`}
-                                      >
-                                        <div className="flex items-center justify-between gap-1 font-mono font-semibold text-[10px]">
-                                          <span>{slot.courseCode}</span>
-                                          <span className="uppercase text-[9px] opacity-80">
-                                            {slot.classType}
-                                          </span>
-                                        </div>
-                                        <div className="line-clamp-2 font-medium text-[10px] leading-tight">
-                                          {slot.courseTitle}
-                                        </div>
-                                        {slot.facultyText && (
-                                          <div className="truncate text-[9px] text-muted-foreground">
-                                            {slot.facultyText}
-                                          </div>
-                                        )}
-                                        {!slot.include && (
-                                          <div className="mt-0.5 text-[9px] font-semibold text-amber-700 dark:text-amber-300">
-                                            Confirm / Excluded
-                                          </div>
-                                        )}
-                                      </button>
+                                      {cellSlots.map(({ s: slot, idx: slotIdx }) => {
+                                        const isFocused = selectedGridSlotIdx === slotIdx;
+                                        const isConflict = timetableOverlaps.has(slotIdx) || includedInCell > 1;
+                                        const isUnmatched = slot.matchState === "unmatched" && !slot.include;
+                                        return (
+                                          <button
+                                            key={`${slot.slotKey}-${slotIdx}`}
+                                            type="button"
+                                            onClick={() => setSelectedGridSlotIdx(slotIdx)}
+                                            className={`w-full rounded-md border p-1.5 text-left transition-colors ${
+                                              isFocused
+                                                ? "ring-2 ring-primary border-primary bg-primary/10"
+                                                : isConflict && slot.include
+                                                  ? "border-rose-500/60 bg-rose-500/10"
+                                                  : !slot.include
+                                                    ? "border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200"
+                                                    : isUnmatched
+                                                      ? "border-amber-500/40 bg-amber-500/10"
+                                                      : "border-emerald-500/35 bg-emerald-500/10"
+                                            }`}
+                                          >
+                                            <div className="flex items-center justify-between gap-1 font-mono font-semibold text-[10px]">
+                                              <span>{slot.courseCode}</span>
+                                              <span className="uppercase text-[9px] opacity-80">
+                                                {slot.classType}
+                                              </span>
+                                            </div>
+                                            <div className="line-clamp-2 font-medium text-[10px] leading-tight">
+                                              {slot.courseTitle}
+                                            </div>
+                                            {slot.facultyText && (
+                                              <div className="truncate text-[9px] text-muted-foreground">
+                                                {slot.facultyText}
+                                              </div>
+                                            )}
+                                            {isConflict && slot.include && (
+                                              <div className="mt-0.5 text-[9px] font-semibold text-rose-600 dark:text-rose-400">
+                                                Conflict — click row below to resolve
+                                              </div>
+                                            )}
+                                            {!slot.include && (
+                                              <div className="mt-0.5 text-[9px] font-semibold text-amber-700 dark:text-amber-300">
+                                                Confirm / Excluded
+                                              </div>
+                                            )}
+                                          </button>
+                                        );
+                                      })}
                                     </td>
                                   );
                                 })}
@@ -1912,7 +2113,7 @@ export function SmartImportWizard({
                             <td className="p-2 space-y-1">
                               <Input
                                 aria-label={`Faculty for slot ${idx + 1}`}
-                                placeholder="Faculty names"
+                                placeholder="Faculty (optional)"
                                 value={slot.facultyText}
                                 onChange={(e) =>
                                   setTimetableDraft((prev) =>
@@ -1924,7 +2125,7 @@ export function SmartImportWizard({
                               <div className="flex gap-1">
                                 <Input
                                   aria-label={`Room for slot ${idx + 1}`}
-                                  placeholder="Classroom / Lab"
+                                  placeholder="Classroom / Lab (optional)"
                                   value={slot.location}
                                   onChange={(e) =>
                                     setTimetableDraft((prev) =>
@@ -1958,7 +2159,47 @@ export function SmartImportWizard({
                               </div>
                             </td>
                             <td className="p-2 space-y-1">
-                              <Badge variant={statusInfo.variant}>{statusInfo.label}</Badge>
+                              <div className="flex items-center justify-between gap-1">
+                                <Badge variant={statusInfo.variant}>{statusInfo.label}</Badge>
+                                <Button
+                                  type="button"
+                                  size="icon"
+                                  variant="ghost"
+                                  aria-label={`Remove slot ${idx + 1}`}
+                                  onClick={() =>
+                                    setTimetableDraft((prev) => prev.filter((_, i) => i !== idx))
+                                  }
+                                  className="h-6 w-6 text-muted-foreground hover:text-rose-500"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                              {timetableOverlaps.has(idx) && slot.include && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() =>
+                                    setTimetableDraft((prev) =>
+                                      prev.map((x, i) => {
+                                        if (i === idx) return x;
+                                        if (
+                                          x.include &&
+                                          x.weekday === slot.weekday &&
+                                          x.startTime < slot.endTime &&
+                                          slot.startTime < x.endTime
+                                        ) {
+                                          return { ...x, include: false };
+                                        }
+                                        return x;
+                                      })
+                                    )
+                                  }
+                                  className="h-6 px-2 text-[10px]"
+                                >
+                                  Keep only this slot
+                                </Button>
+                              )}
                               {slot.warnings?.length > 0 && (
                                 <div className="text-[10px] text-amber-700 dark:text-amber-300 max-w-[220px]">
                                   {slot.warnings[0]}

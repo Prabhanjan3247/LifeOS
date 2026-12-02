@@ -18,7 +18,7 @@ import { getDemoStore } from "@/lib/data/demo-store";
 import { getProfile, listTable, recordAuditLog } from "@/lib/data/repository";
 import { isTimetableClassEvent } from "@/lib/data/timetable";
 import { getSuggestedTemplateForCourse } from "@/lib/domain/academic";
-import { formatDateKeyInTz, zonedDateTimeToUtcIso } from "@/lib/utils";
+import { formatDateKeyInTz, toDateTimeLocalInput, zonedDateTimeToUtcIso } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 import type {
@@ -790,6 +790,27 @@ export async function POST(req: Request) {
           "Confirm Semester Start Date and End Date before creating weekly timetable events."
         );
       }
+      const semRangeErr = validateSemesterDateRange(body.semesterStart, body.semesterEnd);
+      if (semRangeErr) {
+        throw new ApiError(400, "INVALID_SEMESTER_DATES", semRangeErr);
+      }
+      for (const slot of activeSlots) {
+        const slotVal = validateTimetableSlotInput({
+          weekday: slot.weekday,
+          startTime: slot.startTime,
+          endTime: slot.endTime,
+          courseCode: slot.courseCode,
+          courseTitle: slot.courseTitle,
+          include: true,
+        });
+        if (!slotVal.valid) {
+          throw new ApiError(
+            400,
+            "INVALID_TIMETABLE_SLOT",
+            `${slot.weekday} ${slot.startTime || "?"}: ${slotVal.blockingError || "Invalid timetable slot."}`
+          );
+        }
+      }
 
       // Persist confirmed semester date range if target semester lacked start/end dates
       if (targetSem.start_date !== body.semesterStart || targetSem.end_date !== body.semesterEnd) {
@@ -900,11 +921,20 @@ export async function POST(req: Request) {
             ?.replace("Faculty:", "")
             .trim() || "";
 
+        const sampleStartLocal = sampleEv ? toDateTimeLocalInput(sampleEv.start_at, timezone) : "";
+        const sampleEndLocal = sampleEv ? toDateTimeLocalInput(sampleEv.end_at, timezone) : "";
+        const sampleStartHm = sampleStartLocal.length >= 16 ? sampleStartLocal.slice(11, 16) : "";
+        const sampleEndHm = sampleEndLocal.length >= 16 ? sampleEndLocal.slice(11, 16) : "";
+        const expectedTypeTag = `(${(slot.classType || "lecture").toUpperCase()})`;
+
         const alreadyExactMatch =
           Boolean(sampleEv) &&
           normalizeCourseCode(sampleEv.course_code || "") ===
             normalizeCourseCode(slot.courseCode) &&
           sampleEv.title === expectedTitle &&
+          sampleStartHm === slot.startTime &&
+          sampleEndHm === slot.endTime &&
+          (sampleEv.description || "").includes(expectedTypeTag) &&
           (sampleEv.location || "").trim() === (slot.location || "").trim() &&
           sampleFaculty === expectedFaculty;
 

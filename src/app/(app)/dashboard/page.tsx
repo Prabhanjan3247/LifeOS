@@ -325,6 +325,61 @@ export default function DashboardPage() {
         ))}
       </div>
 
+      {/* Guided Onboarding Checklist */}
+      {(() => {
+        const steps = [
+          {
+            label: "Profile & Currency",
+            done: Boolean(data.profile.currency && data.profile.timezone),
+            href: "/settings",
+          },
+          {
+            label: "Finance Ledger Active",
+            done: data.financeSummary.netExpenseMinor > 0 || data.financeSummary.incomeMinor > 0,
+            href: "/finance?action=add",
+          },
+          {
+            label: isProfessionalMode ? "Calendar Synced" : "Timetable Imported",
+            done: isProfessionalMode
+              ? data.upcomingEvents.length > 0
+              : timetableInsights.hasTimetableImported,
+            href: isProfessionalMode ? "/time?tab=calendar" : "/academics?tab=smart_import",
+          },
+          {
+            label: "Tasks & Habits Tracked",
+            done: data.dueTodayTasks.length + data.upcomingTasks.length > 0 || data.habitProgress.length > 0,
+            href: "/habits",
+          },
+        ];
+        const doneCount = steps.filter((s) => s.done).length;
+        if (doneCount === steps.length) return null;
+        return (
+          <Card className="border-primary/25 bg-primary/5">
+            <CardContent className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
+              <div className="font-semibold">
+                Getting Started Checklist ({doneCount}/{steps.length} complete)
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {steps.map((s) => (
+                  <Link
+                    key={s.label}
+                    href={s.href}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                      s.done
+                        ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                        : "border-border bg-card text-foreground hover:bg-muted"
+                    }`}
+                  >
+                    <span>{s.done ? "✓" : "○"}</span>
+                    <span>{s.label}</span>
+                  </Link>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        );
+      })()}
+
       {customizing && (
         <Card className="border-primary/40 bg-primary/5">
           <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-2">

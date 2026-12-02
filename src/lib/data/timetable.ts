@@ -22,6 +22,15 @@ export interface AuthoritativeWeeklySlot {
   representativeEvent: CalendarEvent;
 }
 
+export interface TimetableConflictDetail {
+  a: string;
+  b: string;
+  aKey: string;
+  bKey: string;
+  day: string;
+  timeRange: string;
+}
+
 export interface AuthoritativeTimetableSnapshot {
   todayKey: string;
   hasTimetableImported: boolean;
@@ -32,7 +41,10 @@ export interface AuthoritativeTimetableSnapshot {
   nextClass: CalendarEvent | null;
   upcomingLabs: CalendarEvent[];
   freePeriods: Array<{ start: string; end: string; minutes: number }>;
-  conflicts: Array<{ a: string; b: string; day: string }>;
+  conflicts: TimetableConflictDetail[];
+  conflictingEventCount: number;
+  overlappingPairCount: number;
+  recurringConflictCount: number;
   dailyClassCount: number;
   weeklyClassCount: number;
   weeklySlots: AuthoritativeWeeklySlot[];
@@ -168,25 +180,47 @@ export function getAuthoritativeTimetableSnapshot(
     }
   }
 
-  // Conflict detection on active events over next 14 days
-  const conflicts: Array<{ a: string; b: string; day: string }> = [];
-  const horizonEndMs = nowMs + 14 * 86_400_000;
+  // Pairwise conflict detection on active events over next 28 days (adjacent boundaries e.g. 09:00 & 09:00 are NOT overlaps)
+  const conflicts: TimetableConflictDetail[] = [];
+  const conflictingEventIds = new Set<string>();
+  const recurringConflictPairKeys = new Set<string>();
+
+  const horizonEndMs = nowMs + 28 * 86_400_000;
   const horizonEvents = activeEvents
     .filter((e) => {
+      if (e.all_day) return false;
       const s = new Date(e.start_at).getTime();
-      return s >= nowMs - 86_400_000 && s <= horizonEndMs;
+      const end = new Date(e.end_at).getTime();
+      return Number.isFinite(s) && Number.isFinite(end) && end > s && s >= nowMs - 86_400_000 && s <= horizonEndMs;
     })
     .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
 
-  for (let i = 0; i + 1 < horizonEvents.length; i += 1) {
+  for (let i = 0; i < horizonEvents.length; i += 1) {
     const a = horizonEvents[i];
-    const b = horizonEvents[i + 1];
-    if (new Date(a.end_at).getTime() > new Date(b.start_at).getTime()) {
-      conflicts.push({
-        a: a.title,
-        b: b.title,
-        day: formatDateKeyInTz(a.start_at, timezone),
-      });
+    const aStart = new Date(a.start_at).getTime();
+    const aEnd = new Date(a.end_at).getTime();
+    for (let j = i + 1; j < horizonEvents.length; j += 1) {
+      const b = horizonEvents[j];
+      const bStart = new Date(b.start_at).getTime();
+      const bEnd = new Date(b.end_at).getTime();
+      // Since sorted by start_at, once bStart >= aEnd no further j can overlap a
+      if (bStart >= aEnd) break;
+      if (aStart < bEnd && bStart < aEnd) {
+        const aSeriesKey = a.timetable_slot_key || a.id;
+        const bSeriesKey = b.timetable_slot_key || b.id;
+        const pairKey = [aSeriesKey, bSeriesKey].sort().join("<>");
+        recurringConflictPairKeys.add(pairKey);
+        conflictingEventIds.add(a.id);
+        conflictingEventIds.add(b.id);
+        conflicts.push({
+          a: a.title,
+          b: b.title,
+          aKey: aSeriesKey,
+          bKey: bSeriesKey,
+          day: formatDateKeyInTz(a.start_at, timezone),
+          timeRange: `${formatTimeInTz(a.start_at, timezone)}–${formatTimeInTz(a.end_at, timezone)}`,
+        });
+      }
     }
   }
 
@@ -254,6 +288,9 @@ export function getAuthoritativeTimetableSnapshot(
     upcomingLabs,
     freePeriods,
     conflicts,
+    conflictingEventCount: conflictingEventIds.size,
+    overlappingPairCount: conflicts.length,
+    recurringConflictCount: recurringConflictPairKeys.size,
     dailyClassCount: todaysClasses.length,
     weeklyClassCount,
     weeklySlots,

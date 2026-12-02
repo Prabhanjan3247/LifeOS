@@ -6,8 +6,9 @@ import { parseExamTimetableDocument } from "@/lib/academic-import/exam-parser";
 import { extractWordsFromTesseractData } from "@/lib/academic-import/ocr-client";
 import { buildAcademicImportPreview, expandWeeklyTimetableEvents } from "@/lib/academic-import/reconcile";
 import { parseResultsDocument } from "@/lib/academic-import/results-parser";
-import { parseTimetableDocument } from "@/lib/academic-import/timetable-parser";
-import { computeAttendanceStats, simulateFutureAttendance } from "@/lib/domain/academic";
+import { parseTimetableDocument, parseTimeRangePair, parseTimetableCellCandidates } from "@/lib/academic-import/timetable-parser";
+import { computeAttendanceStats, computeRequiredSgpaForTargetCgpa, simulateFutureAttendance } from "@/lib/domain/academic";
+import { resolveScheduleQueryDateRange } from "@/lib/ai/tools";
 import {
   detectTimetableSlotOverlaps,
   validateAssessmentMarksInput,
@@ -350,5 +351,70 @@ describe("Academic Smart Import Parsers & Privacy-First Reconciliation", () => {
     });
     expect(events.length).toBeGreaterThanOrEqual(1);
     expect(events[0].start_at).toContain("T02:30:00");
+  });
+
+  it("fixes omitted PM in 01:15 PM-02:15, handles 45m/90m periods, slash-separated electives, optional faculty, Target CGPA & LifeAI date resolution", () => {
+    // 1. Omitted trailing PM inherits PM cleanly -> 13:15 to 14:15 (never 13:15 to 02:15!)
+    const pmFix = parseTimeRangePair("01:15 PM", "02:15");
+    expect(pmFix.startTime).toBe("13:15");
+    expect(pmFix.endTime).toBe("14:15");
+
+    // 45-minute and 90-minute periods + left-to-right afternoon inference without PM
+    const grid45_90 = parseTimetableDocument({
+      rawText: "Time Table Sem-5",
+      tableGrid: {
+        headers: ["08:00 AM-08:45 AM", "11:30 AM-12:30 PM", "01:30-03:00"],
+        rows: [
+          {
+            weekday: "Wednesday",
+            cells: [
+              "CS301-Operating Systems",
+              "CS302-Computer Networks F : Prof. Meera",
+              "UE24EC343AB2/UE24EC342AB3/UE24EC343AC1 Elective Block",
+            ],
+          },
+        ],
+      },
+      enrolledCourses: [
+        { id: "c1", code: "CS301", title: "Operating Systems", courseType: "CC" },
+        { id: "c2", code: "CS302", title: "Computer Networks", courseType: "CC" },
+        { id: "c3", code: "UE24EC342AB3", title: "Linear Integrated Circuits", courseType: "EC" },
+      ],
+      semesterNumber: 5,
+    });
+    expect(grid45_90.slots).toHaveLength(3);
+    expect(grid45_90.slots[0]).toMatchObject({ startTime: "08:00", endTime: "08:45" });
+    expect(grid45_90.slots[2]).toMatchObject({ startTime: "13:30", endTime: "15:00" });
+    expect(grid45_90.slots[2].candidates.map((c) => c.courseCode)).toEqual([
+      "UE24EC343AB2",
+      "UE24EC342AB3",
+      "UE24EC343AC1",
+    ]);
+    expect(
+      grid45_90.slots[2].candidates.find((c) => c.courseCode === "UE24EC342AB3")?.selectedForSchedule
+    ).toBe(true);
+
+    // Stripped adjacent No Schedule noise & optional faculty
+    const cleaned = parseTimetableCellCandidates(
+      "UE24EC351A COMPUTER COMMUNICATION No Schedule NETWORKS"
+    );
+    expect(cleaned[0].courseTitle).not.toMatch(/No Schedule/i);
+
+    // Target CGPA Calculator
+    const cgpaCalc = computeRequiredSgpaForTargetCgpa({
+      currentCgpa: 8.5,
+      completedCredits: 80,
+      targetCgpa: 8.7,
+      plannedRemainingCredits: 20,
+    });
+    expect(cgpaCalc.achievable).toBe(true);
+    expect(cgpaCalc.requiredSgpa).toBe(9.5);
+
+    // LifeAI timezone-aware date resolution (2026-12-02 19:00 IST -> 2026-12-02)
+    const ref = new Date("2026-12-02T13:30:00Z"); // 19:00 IST on Wed 2026-12-02
+    expect(resolveScheduleQueryDateRange("What classes do I have tomorrow?", "Asia/Kolkata", ref).startYmd).toBe("2026-12-03");
+    expect(resolveScheduleQueryDateRange("What classes did I have yesterday?", "Asia/Kolkata", ref).startYmd).toBe("2026-12-01");
+    expect(resolveScheduleQueryDateRange("What classes next Monday?", "Asia/Kolkata", ref).startYmd).toBe("2026-12-07");
+    expect(resolveScheduleQueryDateRange("When am I free on 15 Dec 2026?", "Asia/Kolkata", ref).startYmd).toBe("2026-12-15");
   });
 });

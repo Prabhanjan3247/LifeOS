@@ -8,9 +8,14 @@ import {
   CalendarOff,
   CheckCircle2,
   Clock,
+  Download,
+  ExternalLink,
+  List,
   Pencil,
+  Plus,
   Radio,
   Sparkles,
+  Table2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -44,6 +49,7 @@ export function TimetableInsightsPanel({
   timezone = "Asia/Kolkata",
   onMarkClassAttendance,
   onUpdateClassSlot,
+  onAddClassSlot,
   onHolidayException,
 }: {
   events: CalendarEvent[];
@@ -67,6 +73,16 @@ export function TimetableInsightsPanel({
       is_cancelled?: boolean;
     }
   ) => Promise<void>;
+  onAddClassSlot?: (slot: {
+    weekday: "Monday" | "Tuesday" | "Wednesday" | "Thursday" | "Friday" | "Saturday" | "Sunday";
+    startTime: string;
+    endTime: string;
+    courseCode: string;
+    courseTitle: string;
+    classType: "lecture" | "lab" | "tutorial" | "elective";
+    faculty: string;
+    location: string;
+  }) => Promise<void>;
   onHolidayException?: (dateYmd: string, reason: string) => Promise<void>;
 }) {
   const insights = React.useMemo(
@@ -75,11 +91,25 @@ export function TimetableInsightsPanel({
   );
 
   const [courseFilter, setCourseFilter] = React.useState<string>("all");
+  const [viewMode, setViewMode] = React.useState<"grid" | "agenda">("grid");
   const [holidayDate, setHolidayDate] = React.useState<string>(() =>
     formatDateKeyInTz(new Date(), timezone)
   );
   const [holidayReason, setHolidayReason] = React.useState("University Holiday");
   const [savingHoliday, setSavingHoliday] = React.useState(false);
+
+  const [addSlotOpen, setAddSlotOpen] = React.useState(false);
+  const [newWeekday, setNewWeekday] = React.useState<
+    "Monday" | "Tuesday" | "Wednesday" | "Thursday" | "Friday" | "Saturday" | "Sunday"
+  >("Monday");
+  const [newStartHm, setNewStartHm] = React.useState("09:00");
+  const [newEndHm, setNewEndHm] = React.useState("10:00");
+  const [newCode, setNewCode] = React.useState(() => courses[0]?.code || "");
+  const [newTitle, setNewTitle] = React.useState(() => courses[0]?.title || "");
+  const [newClassType, setNewClassType] = React.useState<"lecture" | "lab" | "tutorial" | "elective">("lecture");
+  const [newFaculty, setNewFaculty] = React.useState("");
+  const [newLocation, setNewLocation] = React.useState("");
+  const [savingAdd, setSavingAdd] = React.useState(false);
 
   const [editingSlot, setEditingSlot] = React.useState<{
     event: CalendarEvent;
@@ -284,18 +314,18 @@ export function TimetableInsightsPanel({
 
         <div className="rounded-xl border border-border bg-card p-3 space-y-1">
           <div className="text-muted-foreground flex items-center gap-1">
-            {insights.conflicts.length > 0 ? (
+            {insights.overlappingPairCount > 0 ? (
               <AlertTriangle className="h-3.5 w-3.5 text-rose-500" />
             ) : (
               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
             )}
             Calendar Conflicts
           </div>
-          <div className="text-2xl font-bold">{insights.conflicts.length}</div>
+          <div className="text-2xl font-bold">{insights.overlappingPairCount}</div>
           <div className="text-[11px] text-muted-foreground">
-            {insights.conflicts.length > 0
-              ? `${insights.conflicts[0].a} vs ${insights.conflicts[0].b} (${insights.conflicts[0].day})`
-              : "Zero schedule overlaps"}
+            {insights.overlappingPairCount > 0
+              ? `${insights.conflictingEventCount} conflicting event(s) • ${insights.overlappingPairCount} overlap pair(s) • ${insights.recurringConflictCount} recurring series conflict(s)`
+              : "Zero schedule overlaps (adjacent periods allowed)"}
           </div>
         </div>
       </div>
@@ -408,7 +438,7 @@ export function TimetableInsightsPanel({
         </Card>
       )}
 
-      {insights.weeklySlots.length > 0 && (
+      {(insights.weeklySlots.length > 0 || onAddClassSlot) && (
         <Card>
           <CardHeader className="flex flex-col gap-3">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -418,41 +448,81 @@ export function TimetableInsightsPanel({
                   Weekdays as columns, time slots as rows ({insights.totalOccurrences} scheduled occurrences)
                 </CardDescription>
               </div>
-              {onHolidayException && (
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <Input
-                    type="date"
-                    aria-label="Holiday Exception Date"
-                    value={holidayDate}
-                    onChange={(e) => setHolidayDate(e.target.value)}
-                    className="h-7 w-34 text-[11px]"
-                  />
-                  <Input
-                    aria-label="Holiday Reason"
-                    placeholder="Holiday reason"
-                    value={holidayReason}
-                    onChange={(e) => setHolidayReason(e.target.value)}
-                    className="h-7 w-36 text-[11px]"
-                  />
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("grid")}
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium ${
+                      viewMode === "grid" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground"
+                    }`}
+                  >
+                    <Table2 className="h-3 w-3" /> Grid
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("agenda")}
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium ${
+                      viewMode === "agenda" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground"
+                    }`}
+                  >
+                    <List className="h-3 w-3" /> Agenda
+                  </button>
+                </div>
+                {onAddClassSlot && (
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={savingHoliday}
-                    onClick={async () => {
-                      setSavingHoliday(true);
-                      try {
-                        await onHolidayException(holidayDate, holidayReason || "Holiday");
-                      } finally {
-                        setSavingHoliday(false);
-                      }
-                    }}
+                    onClick={() => setAddSlotOpen(true)}
                     className="h-7 text-[11px]"
                   >
-                    <CalendarOff className="h-3.5 w-3.5" /> Mark Holiday
+                    <Plus className="h-3.5 w-3.5" /> Add Class
                   </Button>
-                </div>
-              )}
+                )}
+                <a
+                  href="/api/time/ics"
+                  download
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2.5 text-[11px] font-medium hover:bg-muted"
+                >
+                  <Download className="h-3.5 w-3.5" /> Export .ics
+                </a>
+                {onHolidayException && (
+                  <>
+                    <Input
+                      type="date"
+                      aria-label="Holiday Exception Date"
+                      value={holidayDate}
+                      onChange={(e) => setHolidayDate(e.target.value)}
+                      className="h-7 w-34 text-[11px]"
+                    />
+                    <Input
+                      aria-label="Holiday Reason"
+                      placeholder="Holiday reason"
+                      value={holidayReason}
+                      onChange={(e) => setHolidayReason(e.target.value)}
+                      className="h-7 w-36 text-[11px]"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={savingHoliday}
+                      onClick={async () => {
+                        setSavingHoliday(true);
+                        try {
+                          await onHolidayException(holidayDate, holidayReason || "Holiday");
+                        } finally {
+                          setSavingHoliday(false);
+                        }
+                      }}
+                      className="h-7 text-[11px]"
+                    >
+                      <CalendarOff className="h-3.5 w-3.5" /> Mark Holiday
+                    </Button>
+                  </>
+                )}
+              </div>
             </div>
 
             {uniqueCourseCodes.length > 0 && (
@@ -484,9 +554,9 @@ export function TimetableInsightsPanel({
             )}
           </CardHeader>
           <CardContent className="space-y-4 text-xs">
-            {/* Complete Weekly Grid Table: Weekdays as Columns, Time Slots as Rows (Priority 4) */}
-            {distinctPeriods.length > 0 && (
-              <div className="overflow-x-auto rounded-xl border border-border">
+            {/* Complete Weekly Grid Table: Weekdays as Columns, Time Slots as Rows */}
+            {viewMode === "grid" && distinctPeriods.length > 0 && (
+              <div className="hidden md:block overflow-x-auto rounded-xl border border-border">
                 <table className="w-full min-w-[720px] text-left text-[11px]">
                   <thead className="bg-muted/50 text-muted-foreground">
                     <tr>
@@ -499,19 +569,19 @@ export function TimetableInsightsPanel({
                     </tr>
                   </thead>
                   <tbody>
-                    {distinctPeriods.map((p) => (
+                    {distinctPeriods.map((p, periodIdx) => (
                       <tr key={`${p.startTime24}-${p.endTime24}`} className="border-t border-border">
                         <td className="p-2 font-mono font-semibold whitespace-nowrap bg-muted/20">
                           {p.label}
                         </td>
                         {weekdaysOrder.map((day) => {
-                          const match = filteredWeeklySlots.find(
+                          const cellMatches = filteredWeeklySlots.filter(
                             (s) =>
                               s.weekday.toLowerCase() === day.toLowerCase() &&
                               s.startTime24 === p.startTime24 &&
                               s.endTime24 === p.endTime24
                           );
-                          if (!match) {
+                          if (cellMatches.length === 0) {
                             return (
                               <td
                                 key={`${day}-${p.startTime24}`}
@@ -521,59 +591,109 @@ export function TimetableInsightsPanel({
                               </td>
                             );
                           }
-                          const accent = getCourseAccentColor(match.courseCode || match.title);
-                          const examHint = match.courseCode
-                            ? upcomingExamByCourseCode.get(match.courseCode.toUpperCase())
-                            : undefined;
-                          const typeLabel = match.classType === "lab" ? "Lab" : match.classType === "elective" ? "Elective" : "Theory";
+                          const hasCellConflict =
+                            cellMatches.length > 1 ||
+                            cellMatches.some((m) =>
+                              insights.conflicts.some(
+                                (c) => c.aKey === m.slotKey || c.bKey === m.slotKey
+                              )
+                            );
+                          const prevPeriod = periodIdx > 0 ? distinctPeriods[periodIdx - 1] : null;
                           return (
                             <td
                               key={`${day}-${p.startTime24}`}
-                              className="p-1.5 border-l border-border/50 align-top"
+                              className="p-1.5 border-l border-border/50 align-top space-y-1.5"
                             >
-                              <div
-                                className="rounded-lg border border-border bg-card p-1.5 space-y-0.5"
-                                style={{ borderLeftWidth: "3px", borderLeftColor: accent }}
-                              >
-                                <div className="flex items-center justify-between gap-1">
-                                  <span className="font-mono font-semibold text-[10px]">
-                                    {match.courseCode}
-                                  </span>
-                                  <div className="flex items-center gap-1">
-                                    <Badge variant="outline" className="px-1 py-0 text-[9px]">
-                                      {typeLabel}
-                                    </Badge>
-                                    {onUpdateClassSlot && (
-                                      <button
-                                        type="button"
-                                        aria-label={`Edit slot ${match.courseCode} ${day}`}
-                                        onClick={() => openSlotEditor(match.representativeEvent)}
-                                        className="text-muted-foreground hover:text-foreground"
-                                      >
-                                        <Pencil className="h-3 w-3" />
-                                      </button>
+                              {cellMatches.map((match) => {
+                                const accent = getCourseAccentColor(match.courseCode || match.title);
+                                const examHint = match.courseCode
+                                  ? upcomingExamByCourseCode.get(match.courseCode.toUpperCase())
+                                  : undefined;
+                                const isConsecutiveLab =
+                                  match.classType === "lab" &&
+                                  Boolean(prevPeriod) &&
+                                  prevPeriod!.endTime24 === p.startTime24 &&
+                                  filteredWeeklySlots.some(
+                                    (prevSlot) =>
+                                      prevSlot.weekday.toLowerCase() === day.toLowerCase() &&
+                                      prevSlot.startTime24 === prevPeriod!.startTime24 &&
+                                      prevSlot.courseCode.toUpperCase() === match.courseCode.toUpperCase()
+                                  );
+                                const typeLabel =
+                                  match.classType === "lab"
+                                    ? isConsecutiveLab
+                                      ? "Lab Cont."
+                                      : "Lab"
+                                    : match.classType === "elective"
+                                      ? "Elective"
+                                      : match.classType === "tutorial"
+                                        ? "Tutorial"
+                                        : "Theory";
+                                return (
+                                  <div
+                                    key={match.slotKey}
+                                    className={`rounded-lg border p-1.5 space-y-0.5 ${
+                                      hasCellConflict
+                                        ? "border-rose-500/60 bg-rose-500/10"
+                                        : "border-border bg-card"
+                                    }`}
+                                    style={{ borderLeftWidth: "3px", borderLeftColor: accent }}
+                                  >
+                                    <div className="flex items-center justify-between gap-1">
+                                      <span className="font-mono font-semibold text-[10px]">
+                                        {match.courseCode}
+                                      </span>
+                                      <div className="flex items-center gap-1">
+                                        {hasCellConflict && (
+                                          <Badge variant="destructive" className="px-1 py-0 text-[9px]">
+                                            Conflict
+                                          </Badge>
+                                        )}
+                                        <Badge
+                                          variant={
+                                            match.classType === "lab"
+                                              ? "default"
+                                              : match.classType === "elective"
+                                                ? "secondary"
+                                                : "outline"
+                                          }
+                                          className="px-1 py-0 text-[9px]"
+                                        >
+                                          {typeLabel}
+                                        </Badge>
+                                        {onUpdateClassSlot && (
+                                          <button
+                                            type="button"
+                                            aria-label={`Edit slot ${match.courseCode} ${day}`}
+                                            onClick={() => openSlotEditor(match.representativeEvent)}
+                                            className="text-muted-foreground hover:text-foreground"
+                                          >
+                                            <Pencil className="h-3 w-3" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <div className="line-clamp-2 font-medium leading-tight">
+                                      {match.title.replace(`${match.courseCode} — `, "")}
+                                    </div>
+                                    {match.faculty && (
+                                      <div className="truncate text-[10px] text-muted-foreground">
+                                        {match.faculty}
+                                      </div>
+                                    )}
+                                    {match.location && (
+                                      <div className="text-[10px] text-muted-foreground">
+                                        {match.location}
+                                      </div>
+                                    )}
+                                    {examHint && (
+                                      <div className="rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-medium text-amber-800 dark:text-amber-300 truncate">
+                                        Exam: {examHint}
+                                      </div>
                                     )}
                                   </div>
-                                </div>
-                                <div className="line-clamp-2 font-medium leading-tight">
-                                  {match.title.replace(`${match.courseCode} — `, "")}
-                                </div>
-                                {match.faculty && (
-                                  <div className="truncate text-[10px] text-muted-foreground">
-                                    {match.faculty}
-                                  </div>
-                                )}
-                                {match.location && (
-                                  <div className="text-[10px] text-muted-foreground">
-                                    {match.location}
-                                  </div>
-                                )}
-                                {examHint && (
-                                  <div className="rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-medium text-amber-800 dark:text-amber-300 truncate">
-                                    Exam: {examHint}
-                                  </div>
-                                )}
-                              </div>
+                                );
+                              })}
                             </td>
                           );
                         })}
@@ -584,8 +704,8 @@ export function TimetableInsightsPanel({
               </div>
             )}
 
-            {/* Day-by-Day Summary Cards with Quick Edit */}
-            <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+            {/* Day-by-Day Mobile-Friendly Agenda View */}
+            <div className={`grid gap-3 md:grid-cols-2 lg:grid-cols-3 ${viewMode === "grid" ? "" : "md:grid-cols-1 lg:grid-cols-2"}`}>
               {weekdaysOrder.map((day) => {
                 const daySlots = filteredWeeklySlots.filter(
                   (s) => s.weekday.toLowerCase() === day.toLowerCase()
@@ -613,7 +733,14 @@ export function TimetableInsightsPanel({
                             </span>
                             <div className="flex items-center gap-1">
                               <Badge variant="secondary" className="text-[10px]">
-                                {slot.classType === "lab" ? "Lab" : "Theory"} ({slot.occurrenceCount}w)
+                                {slot.classType === "lab"
+                                  ? "Lab"
+                                  : slot.classType === "elective"
+                                    ? "Elective"
+                                    : slot.classType === "tutorial"
+                                      ? "Tutorial"
+                                      : "Theory"}{" "}
+                                ({slot.occurrenceCount}w)
                               </Badge>
                               {onUpdateClassSlot && (
                                 <Button
@@ -774,7 +901,19 @@ export function TimetableInsightsPanel({
               >
                 <Ban className="h-3.5 w-3.5" /> Cancel Class
               </Button>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                <a
+                  href={`https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(editingSlot.title)}&dates=${encodeURIComponent(
+                    new Date(editingSlot.event.start_at).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z") +
+                      "/" +
+                      new Date(editingSlot.event.end_at).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z")
+                  )}&location=${encodeURIComponent(editingSlot.location)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex h-8 items-center gap-1 rounded-md border border-border px-2.5 text-[11px] font-medium hover:bg-muted"
+                >
+                  <ExternalLink className="h-3 w-3" /> Google Calendar
+                </a>
                 <Button type="button" variant="outline" size="sm" onClick={() => setEditingSlot(null)}>
                   Close
                 </Button>
@@ -782,6 +921,145 @@ export function TimetableInsightsPanel({
                   {savingEdit ? "Saving..." : "Save Class"}
                 </Button>
               </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Add New Recurring Class Slot Modal */}
+      {addSlotOpen && onAddClassSlot && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Add Timetable Class Slot"
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!newCode.trim() || !newTitle.trim() || newStartHm >= newEndHm) return;
+              setSavingAdd(true);
+              try {
+                await onAddClassSlot({
+                  weekday: newWeekday,
+                  startTime: newStartHm,
+                  endTime: newEndHm,
+                  courseCode: newCode.trim().toUpperCase(),
+                  courseTitle: newTitle.trim(),
+                  classType: newClassType,
+                  faculty: newFaculty.trim(),
+                  location: newLocation.trim(),
+                });
+                setAddSlotOpen(false);
+              } finally {
+                setSavingAdd(false);
+              }
+            }}
+            className="w-full max-w-md rounded-2xl border border-border bg-card p-5 space-y-3 text-xs shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">Add Class Timetable Slot</h3>
+              <button
+                type="button"
+                onClick={() => setAddSlotOpen(false)}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <label className="space-y-1">
+                <span className="text-[11px] text-muted-foreground">Weekday</span>
+                <Select
+                  value={newWeekday}
+                  onChange={(e) => setNewWeekday(e.target.value as typeof newWeekday)}
+                >
+                  {["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((d) => (
+                    <option key={d} value={d}>{d}</option>
+                  ))}
+                </Select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-muted-foreground">Start Time</span>
+                <Input
+                  type="time"
+                  value={newStartHm}
+                  onChange={(e) => setNewStartHm(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-muted-foreground">End Time</span>
+                <Input
+                  type="time"
+                  value={newEndHm}
+                  onChange={(e) => setNewEndHm(e.target.value)}
+                  required
+                />
+              </label>
+            </div>
+            {newStartHm >= newEndHm && (
+              <p className="text-[11px] text-rose-600 dark:text-rose-400">
+                Start time ({newStartHm}) must be earlier than end time ({newEndHm}).
+              </p>
+            )}
+            <div className="grid grid-cols-3 gap-2">
+              <label className="space-y-1">
+                <span className="text-[11px] text-muted-foreground">Course Code</span>
+                <Input
+                  value={newCode}
+                  onChange={(e) => setNewCode(e.target.value.toUpperCase())}
+                  placeholder="UE24CS301"
+                  required
+                />
+              </label>
+              <label className="col-span-2 space-y-1">
+                <span className="text-[11px] text-muted-foreground">Subject Name</span>
+                <Input
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                  placeholder="Operating Systems"
+                  required
+                />
+              </label>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <label className="space-y-1">
+                <span className="text-[11px] text-muted-foreground">Type</span>
+                <Select
+                  value={newClassType}
+                  onChange={(e) => setNewClassType(e.target.value as typeof newClassType)}
+                >
+                  <option value="lecture">Lecture</option>
+                  <option value="lab">Lab</option>
+                  <option value="tutorial">Tutorial</option>
+                  <option value="elective">Elective</option>
+                </Select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-muted-foreground">Faculty (optional)</span>
+                <Input
+                  value={newFaculty}
+                  onChange={(e) => setNewFaculty(e.target.value)}
+                  placeholder="Optional"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-muted-foreground">Room (optional)</span>
+                <Input
+                  value={newLocation}
+                  onChange={(e) => setNewLocation(e.target.value)}
+                  placeholder="Optional"
+                />
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => setAddSlotOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={savingAdd || newStartHm >= newEndHm}>
+                {savingAdd ? "Saving..." : "Add Class Slot"}
+              </Button>
             </div>
           </form>
         </div>

@@ -29,6 +29,7 @@ import { Input, Select } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   computeRequiredEsaMarks,
+  computeRequiredSgpaForTargetCgpa,
   computeSemesterSgpa,
   getCourseAccentColor,
   simulateFutureAttendance,
@@ -85,6 +86,8 @@ function AcademicsContent() {
   const [userTimezone, setUserTimezone] = React.useState("Asia/Kolkata");
   const [selectedSemesterId, setSelectedSemesterId] = React.useState<string>("");
   const [whatIfMarks, setWhatIfMarks] = React.useState<Record<string, number>>({});
+  const [targetCgpaGoal, setTargetCgpaGoal] = React.useState("9.0");
+  const [targetRemainingCredits, setTargetRemainingCredits] = React.useState("20");
   const [tab, setTab] = React.useState<
     "courses" | "smart_import" | "exam_mode" | "attendance" | "timetable" | "copilot" | "scheme"
   >(
@@ -581,6 +584,71 @@ function AcademicsContent() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Target CGPA Calculator */}
+      {(() => {
+        const completedCredits = data.semesterSgpas
+          .filter((s) => s.isHistorical || s.actualSgpa !== null)
+          .reduce((acc, s) => acc + (s.totalCredits || 0), 0);
+        const goalNum = Number(targetCgpaGoal);
+        const remCrNum = Number(targetRemainingCredits);
+        const calc =
+          Number.isFinite(goalNum) && goalNum > 0 && goalNum <= 10 && Number.isFinite(remCrNum) && remCrNum > 0
+            ? computeRequiredSgpaForTargetCgpa({
+                currentCgpa: data.actualCgpa,
+                completedCredits,
+                targetCgpa: goalNum,
+                plannedRemainingCredits: remCrNum,
+              })
+            : null;
+        return (
+          <Card>
+            <CardContent className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+              <div className="flex items-center gap-2">
+                <Calculator className="h-4 w-4 text-primary" />
+                <div>
+                  <div className="font-semibold">Target CGPA Calculator</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Completed: {completedCredits} cr @ {data.actualCgpa !== null ? data.actualCgpa.toFixed(2) : "N/A"} CGPA
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-1 text-[11px]">
+                  Target CGPA
+                  <Input
+                    type="number"
+                    step="0.05"
+                    min="1"
+                    max="10"
+                    aria-label="Target CGPA"
+                    value={targetCgpaGoal}
+                    onChange={(e) => setTargetCgpaGoal(e.target.value)}
+                    className="h-7 w-20 text-xs"
+                  />
+                </label>
+                <label className="flex items-center gap-1 text-[11px]">
+                  Remaining Credits
+                  <Input
+                    type="number"
+                    min="1"
+                    max="120"
+                    aria-label="Remaining Credits"
+                    value={targetRemainingCredits}
+                    onChange={(e) => setTargetRemainingCredits(e.target.value)}
+                    className="h-7 w-20 text-xs"
+                  />
+                </label>
+                {calc && (
+                  <Badge variant={calc.achievable ? "success" : "destructive"} className="text-[11px]">
+                    {calc.note}
+                  </Badge>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+        );
+      })()}
 
       {/* Sub-navigation */}
       <div className="flex flex-wrap gap-2 border-b border-border pb-2">
@@ -1232,6 +1300,58 @@ function AcademicsContent() {
                 void loadAcademics();
               } else {
                 toast.error("Failed to update class slot");
+              }
+            }}
+            onAddClassSlot={async (slot) => {
+              const weekdayMap: Record<string, number> = {
+                Sunday: 0,
+                Monday: 1,
+                Tuesday: 2,
+                Wednesday: 3,
+                Thursday: 4,
+                Friday: 5,
+                Saturday: 6,
+              };
+              const semStart =
+                activeSemester?.start_date || new Date().toISOString().slice(0, 10);
+              const semEnd =
+                activeSemester?.end_date ||
+                new Date(Date.now() + 105 * 86_400_000).toISOString().slice(0, 10);
+              const res = await fetch("/api/academics/import", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  kind: "commit",
+                  userAuthorizedImport: true,
+                  targetSemesterId: activeSemester?.id,
+                  semesterStart: semStart,
+                  semesterEnd: semEnd,
+                  importMode: "merge",
+                  docTypes: ["timetable"],
+                  timetableSlots: [
+                    {
+                      slotKey: `sem-${activeSemester?.term_number ?? "x"}:${slot.weekday}:${slot.startTime}-${slot.endTime}:${slot.courseCode}`,
+                      weekday: slot.weekday,
+                      weekdayIndex: weekdayMap[slot.weekday] ?? 1,
+                      startTime: slot.startTime,
+                      endTime: slot.endTime,
+                      courseCode: slot.courseCode,
+                      courseTitle: slot.courseTitle,
+                      classType: slot.classType,
+                      facultyNames: slot.faculty ? slot.faculty.split(",").map((s) => s.trim()).filter(Boolean) : [],
+                      location: slot.location,
+                      include: true,
+                    },
+                  ],
+                }),
+              });
+              const json = await res.json();
+              if (res.ok && json.ok) {
+                toast.success(`Added ${slot.courseCode} (${slot.weekday} ${slot.startTime}–${slot.endTime})`);
+                window.dispatchEvent(new Event("lifeos:data-updated"));
+                void loadAcademics();
+              } else {
+                toast.error(json.error?.message || "Failed to add class slot");
               }
             }}
             onMarkClassAttendance={async (courseId, status, topic) => {

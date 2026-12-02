@@ -710,6 +710,54 @@ export function simulateFutureAttendance(input: {
   };
 }
 
+export function computeRequiredSgpaForTargetCgpa(input: {
+  currentCgpa: number | null;
+  completedCredits: number;
+  targetCgpa: number;
+  plannedRemainingCredits: number;
+}): {
+  requiredSgpa: number | null;
+  achievable: boolean;
+  alreadyAchieved: boolean;
+  projectedFinalCgpaAt10: number;
+  note: string;
+} {
+  const prevCgpa = input.currentCgpa ?? 0;
+  const prevCr = Math.max(0, input.completedCredits);
+  const remCr = Math.max(1, input.plannedRemainingCredits);
+  const target = Math.max(0, Math.min(10, input.targetCgpa));
+
+  const requiredSgpaRaw = (target * (prevCr + remCr) - prevCgpa * prevCr) / remCr;
+  const requiredSgpa = Math.round(requiredSgpaRaw * 100) / 100;
+  const maxCgpa = Math.round(((prevCgpa * prevCr + 10 * remCr) / (prevCr + remCr)) * 100) / 100;
+
+  if (requiredSgpa <= 0) {
+    return {
+      requiredSgpa: 0,
+      achievable: true,
+      alreadyAchieved: true,
+      projectedFinalCgpaAt10: maxCgpa,
+      note: `Target CGPA ${target.toFixed(2)} is already secured with completed credits.`,
+    };
+  }
+  if (requiredSgpa > 10) {
+    return {
+      requiredSgpa,
+      achievable: false,
+      alreadyAchieved: false,
+      projectedFinalCgpaAt10: maxCgpa,
+      note: `Requires ${requiredSgpa.toFixed(2)} SGPA (> 10.0 max). Best possible CGPA with 10.0 SGPA is ${maxCgpa.toFixed(2)}.`,
+    };
+  }
+  return {
+    requiredSgpa,
+    achievable: true,
+    alreadyAchieved: false,
+    projectedFinalCgpaAt10: maxCgpa,
+    note: `Need at least ${requiredSgpa.toFixed(2)} average SGPA across your next ${remCr} credits.`,
+  };
+}
+
 const COURSE_PALETTE = [
   "#635BEB",
   "#0EA5E9",

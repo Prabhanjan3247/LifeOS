@@ -490,17 +490,23 @@ function TimeContent() {
     })
     .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
 
-  const activeForConflicts = events.filter((e) => !e.is_cancelled);
+  const activeForConflicts = events.filter((e) => !e.is_cancelled && !e.all_day);
   const conflictIds = new Set<string>();
+  let overlappingPairCount = 0;
+  const recurringConflictSeries = new Set<string>();
   for (let i = 0; i < activeForConflicts.length; i += 1) {
     for (let j = i + 1; j < activeForConflicts.length; j += 1) {
       const s1 = new Date(activeForConflicts[i].start_at).getTime();
       const e1 = new Date(activeForConflicts[i].end_at).getTime();
       const s2 = new Date(activeForConflicts[j].start_at).getTime();
       const e2 = new Date(activeForConflicts[j].end_at).getTime();
-      if (s1 < e2 && e1 > s2) {
+      if (Number.isFinite(s1) && Number.isFinite(e1) && Number.isFinite(s2) && Number.isFinite(e2) && s1 < e2 && e1 > s2) {
         conflictIds.add(activeForConflicts[i].id);
         conflictIds.add(activeForConflicts[j].id);
+        overlappingPairCount += 1;
+        const k1 = activeForConflicts[i].timetable_slot_key || activeForConflicts[i].id;
+        const k2 = activeForConflicts[j].timetable_slot_key || activeForConflicts[j].id;
+        recurringConflictSeries.add([k1, k2].sort().join("<>"));
       }
     }
   }
@@ -756,8 +762,8 @@ function TimeContent() {
                 </CardTitle>
                 <CardDescription>
                   {conflictIds.size > 0
-                    ? `${conflictIds.size} overlapping event(s) detected — shift conflicting slots to resolve.`
-                    : "Chronologically ordered with conflict detection."}
+                    ? `${conflictIds.size} conflicting event(s) • ${overlappingPairCount} overlap pair(s) • ${recurringConflictSeries.size} recurring series conflict(s).`
+                    : "Chronologically ordered with conflict detection (adjacent slots allowed)."}
                 </CardDescription>
               </div>
               <div className="flex flex-wrap items-center gap-2">

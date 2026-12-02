@@ -573,4 +573,230 @@ describe("Academic Smart Import API Idempotency, Partial Protection & Safe Undo"
     );
     expect(hasWed).toBe(true);
   });
+
+  it("P0/P1/P2 exact four-slot timetable preserves precise times across cold containers, rejects invalid times/dates, separates adjacent vs overlapping conflicts, and answers LifeAI date-specific queries", async () => {
+    const store = getDemoStore(mockCookies.get(DEMO_SESSION_COOKIE_NAME));
+    const semId = store.semesters[0].id;
+
+    // 1. Server validation rejects invalid slot times (end <= start) and invalid semester dates
+    const badTimeRes = await importPost(
+      new Request("http://localhost/api/academics/import", {
+        method: "POST",
+        body: JSON.stringify({
+          kind: "commit",
+          userAuthorizedImport: true,
+          targetSemesterId: semId,
+          semesterStart: "2026-12-01",
+          semesterEnd: "2026-12-31",
+          docTypes: ["timetable"],
+          timetableSlots: [
+            {
+              slotKey: "sem-5:Wednesday:13:15-02:15",
+              weekday: "Wednesday",
+              weekdayIndex: 3,
+              startTime: "13:15",
+              endTime: "02:15",
+              courseCode: "UE24EC351A",
+              courseTitle: "Computer Communication Networks",
+              include: true,
+            },
+          ],
+        }),
+      })
+    );
+    expect(badTimeRes.status).toBe(400);
+
+    const badSemDatesRes = await importPost(
+      new Request("http://localhost/api/academics/import", {
+        method: "POST",
+        body: JSON.stringify({
+          kind: "commit",
+          userAuthorizedImport: true,
+          targetSemesterId: semId,
+          semesterStart: "2026-12-31",
+          semesterEnd: "2026-12-01",
+          docTypes: ["timetable"],
+          timetableSlots: [
+            {
+              slotKey: "sem-5:Wednesday:08:00-09:00",
+              weekday: "Wednesday",
+              weekdayIndex: 3,
+              startTime: "08:00",
+              endTime: "09:00",
+              courseCode: "UE23CS301",
+              courseTitle: "Operating Systems",
+              include: true,
+            },
+          ],
+        }),
+      })
+    );
+    expect(badSemDatesRes.status).toBe(400);
+
+    // 2. Commit the EXACT 4-slot regression timetable:
+    //    Wednesday: 08:00-09:00 Operating Systems, 09:00-10:00 Computer Networks
+    //    Thursday:  08:00-09:00 Database Management Systems, 10:30-11:30 Machine Learning Lab
+    const commitRes = await (
+      await importPost(
+        new Request("http://localhost/api/academics/import", {
+          method: "POST",
+          body: JSON.stringify({
+            kind: "commit",
+            userAuthorizedImport: true,
+            targetSemesterId: semId,
+            semesterStart: "2026-12-01",
+            semesterEnd: "2026-12-31",
+            importMode: "replace_future",
+            docTypes: ["my_courses", "timetable"],
+            courses: [
+              { courseCode: "CS301", courseTitle: "Operating Systems", credits: 4, include: true },
+              { courseCode: "CS302", courseTitle: "Computer Networks", credits: 4, include: true },
+              { courseCode: "CS303", courseTitle: "Database Management Systems", credits: 4, include: true },
+              { courseCode: "CS304L", courseTitle: "Machine Learning Lab", credits: 2, hasLab: true, include: true },
+            ],
+            timetableSlots: [
+              {
+                slotKey: "sem-5:Wednesday:08:00-09:00",
+                weekday: "Wednesday",
+                weekdayIndex: 3,
+                startTime: "08:00",
+                endTime: "09:00",
+                courseCode: "CS301",
+                courseTitle: "Operating Systems",
+                classType: "lecture",
+                facultyNames: [],
+                location: "MRD-101",
+                include: true,
+              },
+              {
+                slotKey: "sem-5:Wednesday:09:00-10:00",
+                weekday: "Wednesday",
+                weekdayIndex: 3,
+                startTime: "09:00",
+                endTime: "10:00",
+                courseCode: "CS302",
+                courseTitle: "Computer Networks",
+                classType: "lecture",
+                facultyNames: [],
+                location: "MRD-102",
+                include: true,
+              },
+              {
+                slotKey: "sem-5:Thursday:08:00-09:00",
+                weekday: "Thursday",
+                weekdayIndex: 4,
+                startTime: "08:00",
+                endTime: "09:00",
+                courseCode: "CS303",
+                courseTitle: "Database Management Systems",
+                classType: "lecture",
+                facultyNames: [],
+                location: "MRD-201",
+                include: true,
+              },
+              {
+                slotKey: "sem-5:Thursday:10:30-11:30",
+                weekday: "Thursday",
+                weekdayIndex: 4,
+                startTime: "10:30",
+                endTime: "11:30",
+                courseCode: "CS304L",
+                courseTitle: "Machine Learning Lab",
+                classType: "lab",
+                facultyNames: [],
+                location: "AI-Lab-2",
+                include: true,
+              },
+            ],
+          }),
+        })
+      )
+    ).json();
+    expect(commitRes.ok).toBe(true);
+
+    // 3. Simulate cold serverless container reload with only cookies
+    const sid = mockCookies.get(DEMO_SESSION_COOKIE_NAME);
+    resetDemoStore(sid);
+    resetDemoStore();
+
+    const [dashJson, acadJson, timeJson, icsText] = await Promise.all([
+      (await dashboardGet()).json(),
+      (await academicsGet()).json(),
+      (await timeGet()).json(),
+      (await icsGet()).text(),
+    ]);
+
+    const slots = acadJson.data.timetableSnapshot.weeklySlots as Array<{
+      weekday: string;
+      courseCode: string;
+      startTime24: string;
+      endTime24: string;
+      classType: string;
+    }>;
+
+    expect(slots).toHaveLength(4);
+    expect(slots.find((s) => s.courseCode === "CS301")).toMatchObject({
+      weekday: "Wednesday",
+      startTime24: "08:00",
+      endTime24: "09:00",
+    });
+    expect(slots.find((s) => s.courseCode === "CS302")).toMatchObject({
+      weekday: "Wednesday",
+      startTime24: "09:00",
+      endTime24: "10:00",
+    });
+    expect(slots.find((s) => s.courseCode === "CS303")).toMatchObject({
+      weekday: "Thursday",
+      startTime24: "08:00",
+      endTime24: "09:00",
+    });
+    expect(slots.find((s) => s.courseCode === "CS304L")).toMatchObject({
+      weekday: "Thursday",
+      startTime24: "10:30",
+      endTime24: "11:30",
+      classType: "lab",
+    });
+
+    // Adjacent 08:00-09:00 + 09:00-10:00 MUST NOT produce false class-vs-class overlapping conflicts!
+    const dashConflicts = dashJson.data.timetableSnapshot.conflicts as Array<{
+      a: string;
+      b: string;
+      aKey: string;
+      bKey: string;
+    }>;
+    const classVsClassConflicts = dashConflicts.filter(
+      (c) => c.aKey.startsWith("sem-") && c.bKey.startsWith("sem-")
+    );
+    expect(classVsClassConflicts).toHaveLength(0);
+    expect(dashConflicts.some((c) => c.a.includes("CS301") && c.b.includes("CS302"))).toBe(false);
+    expect(timeJson.data.timetableSnapshot.overlappingPairCount).toBe(
+      dashJson.data.timetableSnapshot.overlappingPairCount
+    );
+    expect(icsText).toContain("CS304L");
+
+    // 4. Verify LifeAI date/intent resolution queries against verified snapshot
+    const ctx = await requireAuthContext("ai:post");
+    const snap = await loadFullSnapshot(ctx);
+
+    const tomorrowReply = runDeterministicLifeAiQuery("What classes do I have tomorrow?", snap);
+    expect(tomorrowReply.answer).toMatch(/Class Timetable for Tomorrow/i);
+    expect(tomorrowReply.answer).not.toMatch(/Today's Class Timetable/i);
+
+    const labReply = runDeterministicLifeAiQuery("When is my next lab?", snap);
+    expect(labReply.answer).toMatch(/Machine Learning Lab/i);
+
+    const freeWeekReply = runDeterministicLifeAiQuery("When am I free this week?", snap);
+    expect(freeWeekReply.answer).toMatch(/Free Periods \(This Week/i);
+
+    // Clean class-only snapshot has 0 overlapping classes
+    const cleanSnap = {
+      ...snap,
+      calendarEvents: snap.calendarEvents.filter((e) => e.source === "smart_import"),
+    };
+    const overlapReply = runDeterministicLifeAiQuery("Do I have overlapping classes?", cleanSnap);
+    expect(overlapReply.answer).toMatch(/0 overlapping classes/i);
+
+    const examReply = runDeterministicLifeAiQuery("When is my next examination?", snap);
+    expect(examReply.answer).toMatch(/Next Examination/i);
+  });
 });
