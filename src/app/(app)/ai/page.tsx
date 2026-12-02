@@ -32,6 +32,7 @@ import { Input, Select } from "@/components/ui/input";
 import { MarkdownRenderer } from "@/components/ui/markdown-renderer";
 import { Skeleton } from "@/components/ui/skeleton";
 import { VoiceCaptureButton } from "@/components/shell/voice-capture-button";
+import { LifeAiPluginsBar } from "@/components/ai/plugins-drawer";
 import { parseToMinorUnits } from "@/lib/utils";
 import type {
   AiConversation,
@@ -1166,6 +1167,11 @@ export default function LifeAiPage() {
                 </Button>
               </div>
             )}
+
+            <LifeAiPluginsBar
+              aiConfig={aiConfig}
+              onInsertPrompt={(prompt) => setInput(prompt)}
+            />
 
             <form
               onSubmit={(e) => {

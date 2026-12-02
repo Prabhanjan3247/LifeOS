@@ -51,6 +51,7 @@ interface ConnectorsPayload {
   syncJobs: IntegrationSyncJob[];
   auditLogs: IntegrationAuditLog[];
   isDemo: boolean;
+  schemaPending?: boolean;
   googlePickerAvailable: boolean;
   encryptionConfigured: boolean;
 }
@@ -458,6 +459,17 @@ export function ConnectedAppsPanel({
               <span>
                 Server env <code className="font-mono">LIFEAI_ENCRYPTION_KEY</code> is not set. Add
                 a 32-byte key in Vercel environment variables before storing production OAuth tokens.
+              </span>
+            </div>
+          )}
+
+          {data?.schemaPending && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>
+                Run <code className="font-mono">supabase/migrations/0008_lifeos_connected_apps.sql</code>{" "}
+                in your Supabase SQL Editor to persist live OAuth connections &amp; sync history. All
+                available apps &amp; plugins are displayed below.
               </span>
             </div>
           )}

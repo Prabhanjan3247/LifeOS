@@ -55,18 +55,51 @@ function offsetIso(daysOffset: number, hour = 10, durationHours = 1): { start: s
 // Repository helpers (Demo Store + Supabase RLS)
 // ============================================================================
 
-export async function listConnectionsForUser(ctx: AuthContext): Promise<IntegrationConnection[]> {
+export function isMissingIntegrationSchemaError(
+  error: { code?: string; message?: string } | null | undefined
+): boolean {
+  if (!error) return false;
+  const code = String(error.code ?? "");
+  const msg = String(error.message ?? "").toLowerCase();
+  return (
+    code === "42P01" ||
+    code === "PGRST205" ||
+    msg.includes("could not find the table") ||
+    msg.includes("does not exist") ||
+    msg.includes("schema cache")
+  );
+}
+
+export async function listConnectionsWithSchemaStatus(ctx: AuthContext): Promise<{
+  connections: IntegrationConnection[];
+  schemaPending: boolean;
+}> {
   if (ctx.isDemo) {
-    return getDemoStore(ctx).integrationConnections.filter((c) => c.user_id === ctx.userId);
+    return {
+      connections: getDemoStore(ctx).integrationConnections.filter(
+        (c) => c.user_id === ctx.userId
+      ),
+      schemaPending: false,
+    };
   }
-  if (!ctx.supabase) return [];
+  if (!ctx.supabase) return { connections: [], schemaPending: false };
   const { data, error } = await ctx.supabase
     .from("integration_connections")
     .select("*")
     .eq("user_id", ctx.userId)
     .order("updated_at", { ascending: false });
-  if (error) throw new Error(`Failed loading connections: ${error.message}`);
-  return (data ?? []) as IntegrationConnection[];
+  if (error) {
+    if (isMissingIntegrationSchemaError(error)) {
+      return { connections: [], schemaPending: true };
+    }
+    throw new Error(`Failed loading connections: ${error.message}`);
+  }
+  return { connections: (data ?? []) as IntegrationConnection[], schemaPending: false };
+}
+
+export async function listConnectionsForUser(ctx: AuthContext): Promise<IntegrationConnection[]> {
+  const { connections } = await listConnectionsWithSchemaStatus(ctx);
+  return connections;
 }
 
 export async function getConnectionByProvider(
@@ -91,7 +124,10 @@ export async function listSyncJobsForUser(ctx: AuthContext, limit = 30): Promise
     .eq("user_id", ctx.userId)
     .order("started_at", { ascending: false })
     .limit(limit);
-  if (error) throw new Error(`Failed loading sync jobs: ${error.message}`);
+  if (error) {
+    if (isMissingIntegrationSchemaError(error)) return [];
+    throw new Error(`Failed loading sync jobs: ${error.message}`);
+  }
   return (data ?? []) as IntegrationSyncJob[];
 }
 
@@ -109,7 +145,10 @@ export async function listAuditLogsForUser(ctx: AuthContext, limit = 40): Promis
     .eq("user_id", ctx.userId)
     .order("created_at", { ascending: false })
     .limit(limit);
-  if (error) throw new Error(`Failed loading audit logs: ${error.message}`);
+  if (error) {
+    if (isMissingIntegrationSchemaError(error)) return [];
+    throw new Error(`Failed loading audit logs: ${error.message}`);
+  }
   return (data ?? []) as IntegrationAuditLog[];
 }
 
@@ -154,7 +193,14 @@ async function saveConnection(ctx: AuthContext, connection: IntegrationConnectio
     .upsert(connection, { onConflict: "user_id,provider_id" })
     .select("*")
     .single();
-  if (error) throw new Error(`Failed saving connection: ${error.message}`);
+  if (error) {
+    if (isMissingIntegrationSchemaError(error)) {
+      throw new Error(
+        "Database migration supabase/migrations/0008_lifeos_connected_apps.sql has not been applied to Supabase yet."
+      );
+    }
+    throw new Error(`Failed saving connection: ${error.message}`);
+  }
   return data as IntegrationConnection;
 }
 

@@ -23,6 +23,7 @@ import { GET as oauthStartGet } from "@/app/api/connectors/oauth/[provider]/star
 import { POST as cronSyncPost } from "@/app/api/connectors/sync/route";
 import { POST as webhookPost } from "@/app/api/connectors/webhook/route";
 import { POST as aiPost } from "@/app/api/ai/route";
+import { listConnectionsWithSchemaStatus, listSyncJobsForUser } from "@/lib/connectors/sync-engine";
 import { DEMO_SESSION_COOKIE_NAME } from "@/lib/auth/constants";
 import { getDemoStore, resetDemoStore } from "@/lib/data/demo-store";
 
@@ -222,5 +223,41 @@ describe("Connected Apps API, Idempotent Sync, AI Permissions & Security Isolati
     );
     const rmJson = await rmRes.json();
     expect(rmJson.data.removedImportedCount).toBeGreaterThan(0);
+  });
+
+  it("gracefully degrades when live Supabase migration 0008 has not been run yet so plugins catalog stays visible", async () => {
+    const fakeQuery: {
+      select: () => typeof fakeQuery;
+      eq: () => typeof fakeQuery;
+      order: () => typeof fakeQuery;
+      limit: () => Promise<{ data: null; error: { code: string; message: string } }>;
+      then: (resolve: (v: unknown) => void) => void;
+    } = {
+      select: () => fakeQuery,
+      eq: () => fakeQuery,
+      order: () => fakeQuery,
+      limit: async () => ({
+        data: null,
+        error: { code: "PGRST205", message: "Could not find the table 'public.integration_connections' in the schema cache" },
+      }),
+      then: (resolve: (v: unknown) => void) =>
+        resolve({
+          data: null,
+          error: { code: "PGRST205", message: "Could not find the table 'public.integration_connections' in the schema cache" },
+        }),
+    };
+    const mockSupabase = { from: () => fakeQuery } as never;
+    const fakeCtx = {
+      userId: "live-user-1",
+      email: "user@example.com",
+      isDemo: false,
+      supabase: mockSupabase,
+    };
+
+    const res = await listConnectionsWithSchemaStatus(fakeCtx);
+    expect(res.schemaPending).toBe(true);
+    expect(res.connections).toEqual([]);
+    const jobs = await listSyncJobsForUser(fakeCtx);
+    expect(jobs).toEqual([]);
   });
 });

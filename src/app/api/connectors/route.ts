@@ -7,7 +7,7 @@ import {
   disconnectConnector,
   exportSummarySheetToDrive,
   listAuditLogsForUser,
-  listConnectionsForUser,
+  listConnectionsWithSchemaStatus,
   listSyncJobsForUser,
   runConnectorSync,
   updateConnectorSettings,
@@ -87,19 +87,20 @@ const ConnectorActionSchema = z.discriminatedUnion("action", [
 export async function GET() {
   try {
     const ctx = await requireAuthContext("connectors:get");
-    const [connections, syncJobs, auditLogs] = await Promise.all([
-      listConnectionsForUser(ctx),
+    const [connResult, syncJobs, auditLogs] = await Promise.all([
+      listConnectionsWithSchemaStatus(ctx),
       listSyncJobsForUser(ctx, 25),
       listAuditLogsForUser(ctx, 35),
     ]);
 
-    const connectors = listPublicConnectors(connections, ctx.isDemo);
+    const connectors = listPublicConnectors(connResult.connections, ctx.isDemo);
 
     return ok({
       connectors,
       syncJobs,
       auditLogs,
       isDemo: ctx.isDemo,
+      schemaPending: connResult.schemaPending,
       googlePickerAvailable: Boolean(
         process.env.GOOGLE_CLIENT_ID?.trim() && process.env.NEXT_PUBLIC_GOOGLE_PICKER_API_KEY?.trim()
       ),

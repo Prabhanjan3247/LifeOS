@@ -280,6 +280,13 @@ test.describe("LifeOS 2.0 Horizon end-to-end verification", () => {
     await aiInput.press("Enter");
     await expect(page.getByText(/Class Timetable for Tomorrow/i)).toBeVisible();
 
+    // ChatGPT-style Apps & Plugins selector directly inside LifeAI
+    await page.getByTestId("ai-plugins-trigger").click();
+    await expect(page.getByText(/LifeAI Apps & Plugins/i)).toBeVisible();
+    await expect(page.getByText(/Built-in LifeOS Workspace Plugins/i)).toBeVisible();
+    await expect(page.getByText("Google Calendar").first()).toBeVisible();
+    await page.getByRole("button", { name: "Close dialog" }).click();
+
     await page.getByRole("button", { name: /Weekly Review/i }).click();
     await expect(page.getByText(/Weekly & Monthly Personal Analytics/i)).toBeVisible();
 
