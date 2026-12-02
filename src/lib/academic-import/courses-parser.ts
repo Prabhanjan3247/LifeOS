@@ -30,12 +30,14 @@ export function parseMyCoursesDocument(rawText: string): {
       continue;
     }
 
-    // Handle CSV or TSV or multi-space row containing course code
-    const rawCells = line.includes(",")
-      ? line.split(",").map((c) => c.trim())
-      : line.includes("\t")
-        ? line.split("\t").map((c) => c.trim())
-        : null;
+    // Handle pipe-delimited, CSV, or TSV row containing course code
+    const rawCells = line.includes("|")
+      ? line.split("|").map((c) => c.trim())
+      : line.includes(",")
+        ? line.split(",").map((c) => c.trim())
+        : line.includes("\t")
+          ? line.split("\t").map((c) => c.trim())
+          : null;
 
     const candidateCode = extractCourseCodeCandidate(rawCells?.[0] || line);
     if (!candidateCode) continue;

@@ -83,7 +83,6 @@ function AcademicsContent() {
   const [data, setData] = React.useState<AcademicsData | null>(null);
   const [calendarEvents, setCalendarEvents] = React.useState<CalendarEvent[]>([]);
   const [userTimezone, setUserTimezone] = React.useState("Asia/Kolkata");
-  const [loading, setLoading] = React.useState(true);
   const [selectedSemesterId, setSelectedSemesterId] = React.useState<string>("");
   const [whatIfMarks, setWhatIfMarks] = React.useState<Record<string, number>>({});
   const [tab, setTab] = React.useState<
@@ -159,27 +158,22 @@ function AcademicsContent() {
   const [boundariesEdit, setBoundariesEdit] = React.useState<GradeBoundary[]>([]);
 
   const loadAcademics = React.useCallback(async () => {
-    setLoading(true);
-    try {
-      const [res, timeRes] = await Promise.all([fetch("/api/academics"), fetch("/api/time")]);
-      const json = await res.json();
-      if (json.ok) {
-        const d = json.data as AcademicsData;
-        setData(d);
-        setBoundariesEdit(d.gradingScheme.grade_boundaries);
-        setSelectedSemesterId((prev) => {
-          if (prev) return prev;
-          const current = d.semesters.find((s) => s.is_current) ?? d.semesters[0];
-          return current?.id ?? "";
-        });
-      }
-      const timeJson = await timeRes.json().catch(() => null);
-      if (timeJson?.ok) {
-        setCalendarEvents(timeJson.data.calendarEvents || []);
-        setUserTimezone(timeJson.data.timezone || "Asia/Kolkata");
-      }
-    } finally {
-      setLoading(false);
+    const [res, timeRes] = await Promise.all([fetch("/api/academics"), fetch("/api/time")]);
+    const json = await res.json();
+    if (json.ok) {
+      const d = json.data as AcademicsData;
+      setData(d);
+      setBoundariesEdit(d.gradingScheme.grade_boundaries);
+      setSelectedSemesterId((prev) => {
+        if (prev) return prev;
+        const current = d.semesters.find((s) => s.is_current) ?? d.semesters[0];
+        return current?.id ?? "";
+      });
+    }
+    const timeJson = await timeRes.json().catch(() => null);
+    if (timeJson?.ok) {
+      setCalendarEvents(timeJson.data.calendarEvents || []);
+      setUserTimezone(timeJson.data.timezone || "Asia/Kolkata");
     }
   }, []);
 
@@ -454,7 +448,7 @@ function AcademicsContent() {
     }
   }
 
-  if (loading || !data) {
+  if (!data) {
     return (
       <div className="space-y-4">
         <Skeleton className="h-10 w-64" />
@@ -614,6 +608,10 @@ function AcademicsContent() {
           semesters={data.semesters}
           selectedSemesterId={selectedSemesterId}
           onImportCommitted={() => void loadAcademics()}
+          onViewTimetable={() => {
+            setTab("timetable");
+            void loadAcademics();
+          }}
         />
       )}
 
@@ -1192,6 +1190,23 @@ function AcademicsContent() {
             events={calendarEvents}
             courses={semCourses}
             timezone={userTimezone}
+            onUpdateClassSlot={async (eventId, updates) => {
+              const res = await fetch("/api/time", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  kind: "update_event",
+                  id: eventId,
+                  ...updates,
+                }),
+              });
+              if (res.ok) {
+                toast.success(updates.is_cancelled ? "Class marked cancelled" : "Class slot updated");
+                void loadAcademics();
+              } else {
+                toast.error("Failed to update class slot");
+              }
+            }}
             onMarkClassAttendance={async (courseId, status, topic) => {
               const res = await fetch("/api/academics", {
                 method: "POST",

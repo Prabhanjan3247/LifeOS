@@ -3,8 +3,10 @@ import {
   normalizeCourseCode,
 } from "@/lib/academic-import/classify";
 import type {
+  ExtractedTimetableGrid,
   OcrWordBox,
   ParsedTimetableSlot,
+  TimetableGridColumnMeta,
   TimetableSlotCandidate,
 } from "@/lib/academic-import/types";
 
@@ -22,11 +24,24 @@ const WEEKDAYS: Array<{
   { name: "Sunday", short: /^(?:Sun|Sunday)\b/i, idx: 0 },
 ];
 
+/**
+ * Normalizes common OCR confusions inside time strings (e.g. `O8:00 AM`, `10.30AM–11:30AM`).
+ */
+function normalizeOcrTimeFragment(raw: string): string {
+  return raw
+    .replace(/\bO(\d)/g, "0$1")
+    .replace(/(\d)[oO](\d)/g, "$10$2")
+    .replace(/(\d)\.(\d{2})/g, "$1:$2")
+    .replace(/[–—~]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 const TIME_RANGE_REGEX =
-  /(\d{1,2}:\d{2}\s*(?:AM|PM)?)\s*[-–—to]+\s*(\d{1,2}:\d{2}\s*(?:AM|PM)?)/i;
+  /(\d{1,2}:\d{2}\s*(?:AM|PM)?)\s*(?:-|to)\s*(\d{1,2}:\d{2}\s*(?:AM|PM)?)/i;
 
 export function to24HourTime(raw: string): string {
-  const clean = raw.trim().toUpperCase().replace(/\s+/g, " ");
+  const clean = normalizeOcrTimeFragment(raw).toUpperCase();
   const m = clean.match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/);
   if (!m) return clean;
   let hh = Number(m[1]);
@@ -42,11 +57,12 @@ export function extractTimeSlotHeadersFromText(line: string): Array<{
   startTime: string;
   endTime: string;
 }> {
+  const norm = normalizeOcrTimeFragment(line);
   const globalRegex =
-    /(\d{1,2}:\d{2}\s*(?:AM|PM))\s*[-–—]\s*(\d{1,2}:\d{2}\s*(?:AM|PM))/gi;
+    /(\d{1,2}:\d{2}\s*(?:AM|PM))\s*(?:-|to)\s*(\d{1,2}:\d{2}\s*(?:AM|PM))/gi;
   const slots: Array<{ label: string; startTime: string; endTime: string }> = [];
   let m: RegExpExecArray | null;
-  while ((m = globalRegex.exec(line)) !== null) {
+  while ((m = globalRegex.exec(norm)) !== null) {
     slots.push({
       label: `${m[1].trim()}-${m[2].trim()}`,
       startTime: to24HourTime(m[1]),
@@ -56,24 +72,32 @@ export function extractTimeSlotHeadersFromText(line: string): Array<{
   return slots;
 }
 
+function isNonClassCellText(text: string): boolean {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (!clean) return true;
+  return /^(?:no\s*schedule|no\s*class(?:es)?|b\s*r\s*e\s*a\s*k|lunch(?:\s*break)?|free(?:\s*period)?|nil|-+|holiday|tbd)$/i.test(
+    clean
+  );
+}
+
 export function parseTimetableCellCandidates(
   cellText: string,
   defaultRoom: string = ""
 ): TimetableSlotCandidate[] {
   const clean = cellText.replace(/\s+/g, " ").trim();
-  if (
-    !clean ||
-    /^(?:no\s*schedule|break|lunch|free|nil|-+|holiday)$/i.test(clean)
-  ) {
+  if (isNonClassCellText(clean)) {
     return [];
   }
 
   // Split by course code occurrences within the cell (supports multiple elective subjects per slot!)
-  const codeRegex = /\b([A-Z]{2,4}\d{2}[A-Z]{1,4}\d{2,4}[A-Z0-9]{0,4})\b/gi;
+  // Handles separators like `UE24EC352A-COMPUTER`, `UE24EC352A_COMPUTER`, or whitespace
+  const codeRegex = /(?:^|[^A-Z0-9])([A-Z]{2,4}\d{2}[A-Z]{1,4}\d{2,4}[A-Z0-9]{0,4})(?=[^A-Z0-9]|$)/gi;
   const matches: Array<{ code: string; start: number; end: number }> = [];
   let m: RegExpExecArray | null;
   while ((m = codeRegex.exec(clean)) !== null) {
-    matches.push({ code: m[1].toUpperCase(), start: m.index, end: m.index + m[0].length });
+    const code = m[1].toUpperCase();
+    const codeStart = m.index + (m[0].length - m[1].length);
+    matches.push({ code, start: codeStart, end: codeStart + code.length });
   }
 
   if (matches.length === 0) {
@@ -84,7 +108,7 @@ export function parseTimetableCellCandidates(
   for (let i = 0; i < matches.length; i += 1) {
     const cur = matches[i];
     const nextStart = i + 1 < matches.length ? matches[i + 1].start : clean.length;
-    const slice = clean.slice(cur.end, nextStart).replace(/^[-–—:\s]+/, "").trim();
+    const slice = clean.slice(cur.end, nextStart).replace(/^[-–—_:\s]+/, "").trim();
 
     let titlePart = slice;
     const facultyNames: string[] = [];
@@ -92,19 +116,19 @@ export function parseTimetableCellCandidates(
 
     // Extract Room / Lab hint if explicitly present
     const roomMatch = slice.match(/\b(?:Room|Lab|Hall)\s*[:\-]\s*([A-Z0-9\- ]{2,24})/i);
-    if (roomMatch) {
+    if (roomMatch && !/no\s*class\s*-/i.test(roomMatch[1])) {
       location = roomMatch[1].trim();
       titlePart = titlePart.replace(roomMatch[0], " ");
     }
 
-    // Extract faculty after "F :" or "Faculty:"
-    const facSplit = titlePart.split(/\bF(?:aculty)?\s*:\s*/i);
+    // Extract faculty after "F :" or "Faculty:" (resilient to minor OCR punctuation drift)
+    const facSplit = titlePart.split(/\bF(?:aculty)?\s*[:;]\s*/i);
     const title = facSplit[0].replace(/[,;:\s]+$/, "").trim() || cur.code;
     if (facSplit[1]) {
       const facRaw = facSplit[1]
         .split(",")
-        .map((s) => s.trim())
-        .filter((s) => s.length >= 2 && !/^(?:no schedule|break)$/i.test(s));
+        .map((s) => s.replace(/[,;]+$/, "").trim())
+        .filter((s) => s.length >= 2 && !isNonClassCellText(s));
       facultyNames.push(...facRaw);
     }
 
@@ -123,6 +147,25 @@ export function parseTimetableCellCandidates(
   return candidates;
 }
 
+function findHeaderBandBaselineY(words: OcrWordBox[]): number | null {
+  const timeWords = words.filter((w) =>
+    /(\d{1,2}[:.]\d{2}|AM|PM)/i.test(normalizeOcrTimeFragment(w.text))
+  );
+  if (timeWords.length === 0) return null;
+
+  // Cluster along Y to pick the band with the MOST time tokens (avoids false header hits like timestamps)
+  let bestY = timeWords[0].bbox.y0;
+  let bestCount = 0;
+  for (const anchor of timeWords) {
+    const count = timeWords.filter((w) => Math.abs(w.bbox.y0 - anchor.bbox.y0) <= 32).length;
+    if (count > bestCount) {
+      bestCount = count;
+      bestY = anchor.bbox.y0;
+    }
+  }
+  return bestY;
+}
+
 export function reconstructTableFromWordBoxes(
   words: OcrWordBox[]
 ): Array<{
@@ -135,20 +178,15 @@ export function reconstructTableFromWordBoxes(
 }> {
   if (!words || words.length === 0) return [];
 
-  // 1. Identify header row containing time intervals (y in top band)
   const sortedByY = [...words].sort((a, b) => a.bbox.y0 - b.bbox.y0);
-  const timeTokenIndices = sortedByY.filter((w) =>
-    /(\d{1,2}:\d{2}|AM|PM)/i.test(w.text)
-  );
-  if (timeTokenIndices.length === 0) return [];
+  const headerBaselineY = findHeaderBandBaselineY(sortedByY);
+  if (headerBaselineY === null) return [];
 
-  // Cluster time tokens along Y to find the header row
-  const headerBaselineY = timeTokenIndices[0].bbox.y0;
   const headerWords = sortedByY
-    .filter((w) => Math.abs(w.bbox.y0 - headerBaselineY) <= 28)
+    .filter((w) => Math.abs(w.bbox.y0 - headerBaselineY) <= 44)
     .sort((a, b) => a.bbox.x0 - b.bbox.x0);
 
-  // Merge adjacent header tokens belonging to the same time slot column
+  // Merge adjacent header tokens belonging to the same time-slot column (handles 2-line wrapped headers!)
   const columns: Array<{
     label: string;
     startTime: string;
@@ -162,49 +200,66 @@ export function reconstructTableFromWordBoxes(
   let colX1 = 0;
 
   const flushCol = () => {
-    const trimmed = currentText.trim();
-    const range = trimmed.match(TIME_RANGE_REGEX);
+    const normalized = normalizeOcrTimeFragment(currentText);
+    const range = normalized.match(TIME_RANGE_REGEX);
     if (range) {
       columns.push({
         label: `${range[1].trim()}-${range[2].trim()}`,
         startTime: to24HourTime(range[1]),
         endTime: to24HourTime(range[2]),
-        xMin: colX0 - 12,
-        xMax: colX1 + 12,
+        xMin: colX0 - 14,
+        xMax: colX1 + 14,
       });
     }
     currentText = "";
   };
 
   for (const w of headerWords) {
+    const token = normalizeOcrTimeFragment(w.text);
+    const matchesTimeToken = /(\d{1,2}:\d{2}|AM|PM|-|to)/i.test(token);
+    if (!matchesTimeToken && !currentText) continue;
+
     if (!currentText) {
       currentText = w.text;
       colX0 = w.bbox.x0;
       colX1 = w.bbox.x1;
-    } else if (w.bbox.x0 - colX1 <= 32) {
-      currentText += " " + w.text;
-      colX1 = Math.max(colX1, w.bbox.x1);
     } else {
-      flushCol();
-      currentText = w.text;
-      colX0 = w.bbox.x0;
-      colX1 = w.bbox.x1;
+      const candidateMerged = normalizeOcrTimeFragment(`${currentText} ${w.text}`);
+      const sameHorizontalGroup =
+        w.bbox.x0 - colX1 <= 38 ||
+        (Math.abs((w.bbox.x0 + w.bbox.x1) / 2 - (colX0 + colX1) / 2) <= 55 &&
+          !TIME_RANGE_REGEX.test(normalizeOcrTimeFragment(currentText)));
+      if (sameHorizontalGroup && candidateMerged.length <= 28) {
+        currentText += " " + w.text;
+        colX0 = Math.min(colX0, w.bbox.x0);
+        colX1 = Math.max(colX1, w.bbox.x1);
+      } else {
+        flushCol();
+        currentText = matchesTimeToken ? w.text : "";
+        colX0 = w.bbox.x0;
+        colX1 = w.bbox.x1;
+      }
     }
   }
   flushCol();
 
   if (columns.length === 0) return [];
 
-  // Widen column boundaries halfway to adjacent column centers so wrapped cell lines stay aligned
-  for (let i = 0; i < columns.length; i += 1) {
-    if (i > 0) {
+  // Widen column boundaries proportionally without encroaching on empty Break gaps (> 70px empty band)
+  for (let i = 1; i < columns.length; i += 1) {
+    const gap = columns[i].xMin - columns[i - 1].xMax;
+    if (gap > 0) {
+      const mid = (columns[i - 1].xMax + columns[i].xMin) / 2;
+      columns[i - 1].xMax = mid;
+      columns[i].xMin = mid;
+    } else {
       const mid = (columns[i - 1].xMax + columns[i].xMin) / 2;
       columns[i - 1].xMax = mid;
       columns[i].xMin = mid;
     }
   }
 
-  // 2. Locate weekday labels along left margin
+  // Locate weekday labels along left margin
   const weekdayAnchors: Array<{
     weekday: ParsedTimetableSlot["weekday"];
     weekdayIndex: number;
@@ -212,9 +267,9 @@ export function reconstructTableFromWordBoxes(
   }> = [];
 
   for (const w of sortedByY) {
-    if (w.bbox.y0 <= headerBaselineY + 25) continue;
+    if (w.bbox.y0 <= headerBaselineY + 20) continue;
     const matchedDay = WEEKDAYS.find((d) => d.short.test(w.text.trim()));
-    if (matchedDay && w.bbox.x0 < columns[0].xMin + 60) {
+    if (matchedDay && w.bbox.x0 < columns[0].xMin + 80) {
       const existing = weekdayAnchors.find((a) => a.weekday === matchedDay.name);
       if (!existing) {
         weekdayAnchors.push({
@@ -229,20 +284,48 @@ export function reconstructTableFromWordBoxes(
   if (weekdayAnchors.length === 0) return [];
   weekdayAnchors.sort((a, b) => a.yCenter - b.yCenter);
 
-  // Build row Y bands from midpoints between weekday anchors
-  const rowBands = weekdayAnchors.map((anchor, idx) => {
-    const yMin =
-      idx === 0
-        ? headerBaselineY + 20
-        : (weekdayAnchors[idx - 1].yCenter + anchor.yCenter) / 2;
-    const yMax =
-      idx + 1 < weekdayAnchors.length
-        ? (anchor.yCenter + weekdayAnchors[idx + 1].yCenter) / 2
-        : Number.MAX_SAFE_INTEGER;
-    return { ...anchor, yMin, yMax };
-  });
+  // Use whitespace gap clustering in the table body (above symmetric midpoints!)
+  // so tall rows like double-elective Tuesday do not get sliced by midpoint math.
+  const bodyWords = sortedByY.filter(
+    (w) =>
+      w.bbox.y0 > headerBaselineY + 25 &&
+      (w.bbox.x0 + w.bbox.x1) / 2 >= columns[0].xMin - 8
+  );
+  const splitYs: number[] = [];
 
-  // 3. Assign every non-header word into (rowBand, colBand)
+  for (let idx = 1; idx < weekdayAnchors.length; idx += 1) {
+    const prevY = weekdayAnchors[idx - 1].yCenter;
+    const curY = weekdayAnchors[idx].yCenter;
+    const inBetween = bodyWords
+      .filter((w) => {
+        const cy = (w.bbox.y0 + w.bbox.y1) / 2;
+        return cy >= prevY - 10 && cy <= curY + 10;
+      })
+      .sort((a, b) => a.bbox.y0 - b.bbox.y0);
+
+    let bestGapY = (prevY + curY) / 2;
+    let bestGapSize = 0;
+
+    if (inBetween.length >= 2) {
+      let runningMaxY = inBetween[0].bbox.y1;
+      for (let k = 1; k < inBetween.length; k += 1) {
+        const gap = inBetween[k].bbox.y0 - runningMaxY;
+        if (gap > bestGapSize) {
+          bestGapSize = gap;
+          bestGapY = (runningMaxY + inBetween[k].bbox.y0) / 2;
+        }
+        runningMaxY = Math.max(runningMaxY, inBetween[k].bbox.y1);
+      }
+    }
+    splitYs.push(bestGapSize >= 8 ? bestGapY : (prevY + curY) / 2);
+  }
+
+  const rowBands = weekdayAnchors.map((anchor, idx) => ({
+    ...anchor,
+    yMin: idx === 0 ? headerBaselineY + 24 : splitYs[idx - 1],
+    yMax: idx + 1 < weekdayAnchors.length ? splitYs[idx] : Number.MAX_SAFE_INTEGER,
+  }));
+
   const cells: Array<{
     weekday: ParsedTimetableSlot["weekday"];
     weekdayIndex: number;
@@ -266,19 +349,83 @@ export function reconstructTableFromWordBoxes(
             : a.bbox.y0 - b.bbox.y0
         );
       if (boxWords.length > 0) {
-        cells.push({
-          weekday: row.weekday,
-          weekdayIndex: row.weekdayIndex,
-          slotLabel: col.label,
-          startTime: col.startTime,
-          endTime: col.endTime,
-          cellText: boxWords.map((w) => w.text).join(" "),
-        });
+        const joined = boxWords.map((w) => w.text).join(" ");
+        if (!isNonClassCellText(joined)) {
+          cells.push({
+            weekday: row.weekday,
+            weekdayIndex: row.weekdayIndex,
+            slotLabel: col.label,
+            startTime: col.startTime,
+            endTime: col.endTime,
+            cellText: joined,
+          });
+        }
       }
     }
   }
 
   return cells;
+}
+
+/**
+ * Infers structured column headers including break intervals between non-adjacent teaching slots.
+ */
+export function buildTimetableColumnsMeta(
+  slotHeaders: Array<{ label: string; startTime: string; endTime: string }>,
+  rawHeaders?: string[]
+): TimetableGridColumnMeta[] {
+  const seen = new Set<string>();
+  const cols: TimetableGridColumnMeta[] = [];
+
+  if (rawHeaders && rawHeaders.length > 0) {
+    for (const h of rawHeaders) {
+      const norm = normalizeOcrTimeFragment(h);
+      const range = norm.match(TIME_RANGE_REGEX);
+      if (range) {
+        const startTime = to24HourTime(range[1]);
+        const endTime = to24HourTime(range[2]);
+        const key = `${startTime}-${endTime}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          cols.push({
+            label: `${range[1].trim()}-${range[2].trim()}`,
+            startTime,
+            endTime,
+            isBreak: false,
+          });
+        }
+      } else if (/break|lunch/i.test(h)) {
+        cols.push({
+          label: "Break",
+          startTime: "",
+          endTime: "",
+          isBreak: true,
+        });
+      }
+    }
+    if (cols.length > 0) return cols;
+  }
+
+  const ordered = [...slotHeaders].sort((a, b) => a.startTime.localeCompare(b.startTime));
+  for (let i = 0; i < ordered.length; i += 1) {
+    const cur = ordered[i];
+    const key = `${cur.startTime}-${cur.endTime}`;
+    if (seen.has(key)) continue;
+    if (i > 0 && cols.length > 0) {
+      const prevEnd = cols[cols.length - 1].endTime;
+      if (prevEnd && cur.startTime > prevEnd) {
+        cols.push({
+          label: `Break (${prevEnd}–${cur.startTime})`,
+          startTime: prevEnd,
+          endTime: cur.startTime,
+          isBreak: true,
+        });
+      }
+    }
+    seen.add(key);
+    cols.push({ ...cur, isBreak: false });
+  }
+  return cols;
 }
 
 /**
@@ -315,6 +462,7 @@ function parseIcsTimetable(rawText: string): ParsedTimetableSlot[] {
       endTime,
       slotLabel: `${startTime}-${endTime}`,
       slotKey: `${weekdayDef.name}:${startTime}-${endTime}:${code}`,
+      classType: /\blab/i.test(summary) ? "lab" : "lecture",
       candidates: [
         {
           courseCode: code,
@@ -337,25 +485,71 @@ function parseIcsTimetable(rawText: string): ParsedTimetableSlot[] {
 export function parseTimetableDocument(options: {
   rawText: string;
   words?: OcrWordBox[];
-  enrolledCourses?: Array<{ id?: string | null; code: string; title: string }>;
+  tableGrid?: ExtractedTimetableGrid;
+  enrolledCourses?: Array<{ id?: string | null; code: string; title: string; courseType?: string }>;
   semesterNumber?: number | null;
   defaultRoom?: string;
 }): {
   slots: ParsedTimetableSlot[];
+  columnsMeta: TimetableGridColumnMeta[];
   warnings: string[];
 } {
-  const { rawText, words, enrolledCourses = [], semesterNumber, defaultRoom = "" } = options;
+  const { rawText, words, tableGrid, enrolledCourses = [], semesterNumber, defaultRoom = "" } = options;
   const warnings: string[] = [];
 
   if (/BEGIN:VCALENDAR/i.test(rawText) && /BEGIN:VEVENT/i.test(rawText)) {
     const icsSlots = applyElectiveFiltering(parseIcsTimetable(rawText), enrolledCourses);
-    return { slots: icsSlots, warnings };
+    const cols = buildTimetableColumnsMeta(
+      icsSlots.map((s) => ({ label: s.slotLabel, startTime: s.startTime, endTime: s.endTime }))
+    );
+    return { slots: icsSlots, columnsMeta: cols, warnings };
   }
 
   let parsedSlots: ParsedTimetableSlot[] = [];
+  let rawHeadersForMeta: string[] | undefined;
 
-  // 1. Prefer bounding-box table reconstruction when OCR word coordinates exist
-  if (words && words.length > 0) {
+  // 1. Prefer exact pixel-grid cell extraction when canvas table borders were detected
+  if (tableGrid && tableGrid.headers.length >= 2 && tableGrid.rows.length > 0) {
+    rawHeadersForMeta = tableGrid.headers;
+    const headerDefs = tableGrid.headers.map((hdr) => {
+      const norm = normalizeOcrTimeFragment(hdr);
+      const range = norm.match(TIME_RANGE_REGEX);
+      return range
+        ? {
+            isBreak: false,
+            label: `${range[1].trim()}-${range[2].trim()}`,
+            startTime: to24HourTime(range[1]),
+            endTime: to24HourTime(range[2]),
+          }
+        : { isBreak: true, label: hdr, startTime: "", endTime: "" };
+    });
+
+    for (const row of tableGrid.rows) {
+      const dayMatch = WEEKDAYS.find((d) => d.short.test(row.weekday.trim()));
+      if (!dayMatch) continue;
+      for (let colIdx = 0; colIdx < row.cells.length; colIdx += 1) {
+        const hdr = headerDefs[colIdx];
+        if (!hdr || hdr.isBreak) continue;
+        const cands = parseTimetableCellCandidates(row.cells[colIdx], defaultRoom);
+        if (cands.length === 0) continue;
+        parsedSlots.push({
+          weekday: dayMatch.name,
+          weekdayIndex: dayMatch.idx,
+          startTime: hdr.startTime,
+          endTime: hdr.endTime,
+          slotLabel: hdr.label,
+          slotKey: `sem-${semesterNumber ?? "x"}:${dayMatch.name}:${hdr.startTime}-${hdr.endTime}`,
+          candidates: cands,
+          rawText: row.cells[colIdx],
+          confidence: 0.94,
+          warnings: [],
+        });
+      }
+    }
+  }
+
+  // 2. Next prefer bounding-box table reconstruction when OCR word coordinates exist
+  if (parsedSlots.length === 0 && words && words.length > 0) {
     const gridCells = reconstructTableFromWordBoxes(words);
     for (const cell of gridCells) {
       const candidates = parseTimetableCellCandidates(cell.cellText, defaultRoom);
@@ -375,7 +569,7 @@ export function parseTimetableDocument(options: {
     }
   }
 
-  // 2. Fallback: structured pipe/tab/text rows with weekday headers & time columns
+  // 3. Fallback: structured pipe/tab/text rows with weekday headers & time columns
   if (parsedSlots.length === 0) {
     const lines = rawText
       .replace(/\r/g, "")
@@ -383,7 +577,6 @@ export function parseTimetableDocument(options: {
       .map((l) => l.trim())
       .filter(Boolean);
 
-    // Find header row with multiple time slots
     let headerSlots: Array<{ label: string; startTime: string; endTime: string }> = [];
     for (const line of lines) {
       const found = extractTimeSlotHeadersFromText(line);
@@ -393,7 +586,6 @@ export function parseTimetableDocument(options: {
       }
     }
 
-    // Track pipe-delimited rows OR slot-prefixed lines (e.g. "Monday | 08:00 AM-09:00 AM | UE24EC352A-...")
     let currentDay: (typeof WEEKDAYS)[number] | null = null;
 
     for (const line of lines) {
@@ -406,8 +598,7 @@ export function parseTimetableDocument(options: {
 
         const dayMatch = WEEKDAYS.find((d) => d.short.test(parts[0] || ""));
         if (dayMatch) {
-          // If second cell is itself an explicit time range (line-by-line table export)
-          const explicitTime = parts[1]?.match(TIME_RANGE_REGEX);
+          const explicitTime = normalizeOcrTimeFragment(parts[1] || "").match(TIME_RANGE_REGEX);
           if (explicitTime) {
             const cands = parseTimetableCellCandidates(parts.slice(2).join(" "), defaultRoom);
             if (cands.length > 0) {
@@ -429,7 +620,6 @@ export function parseTimetableDocument(options: {
             continue;
           }
 
-          // Multi-column horizontal row aligned to headerSlots
           const cellCols = parts.slice(1);
           for (let colIdx = 0; colIdx < cellCols.length; colIdx += 1) {
             const slotMeta = headerSlots[colIdx];
@@ -453,14 +643,13 @@ export function parseTimetableDocument(options: {
         }
       }
 
-      // Line-oriented fallback: e.g. "Monday" then "08:00 AM-09:00 AM UE24EC352A-..."
       const leadingDay = WEEKDAYS.find((d) =>
         new RegExp(`^${d.name}\\b|^${d.name.slice(0, 3)}\\b`, "i").test(line)
       );
       if (leadingDay) {
         currentDay = leadingDay;
       }
-      const lineTimeMatch = line.match(TIME_RANGE_REGEX);
+      const lineTimeMatch = normalizeOcrTimeFragment(line).match(TIME_RANGE_REGEX);
       if (currentDay && lineTimeMatch) {
         const afterTime = line
           .slice((lineTimeMatch.index ?? 0) + lineTimeMatch[0].length)
@@ -486,7 +675,7 @@ export function parseTimetableDocument(options: {
     }
   }
 
-  // Mark consecutive periods of the same primary course code on the same day
+  // Apply elective cross-referencing & infer class types + consecutive lab continuations
   parsedSlots = applyElectiveFiltering(parsedSlots, enrolledCourses);
   const byDay = new Map<string, ParsedTimetableSlot[]>();
   for (const s of parsedSlots) {
@@ -496,38 +685,71 @@ export function parseTimetableDocument(options: {
   }
   for (const list of byDay.values()) {
     list.sort((a, b) => a.startTime.localeCompare(b.startTime));
-    for (let i = 1; i < list.length; i += 1) {
-      const prevPrimary = list[i - 1].candidates.find((c) => c.selectedForSchedule) ?? list[i - 1].candidates[0];
-      const curPrimary = list[i].candidates.find((c) => c.selectedForSchedule) ?? list[i].candidates[0];
-      if (
-        prevPrimary &&
-        curPrimary &&
-        normalizeCourseCode(prevPrimary.courseCode) === normalizeCourseCode(curPrimary.courseCode) &&
-        list[i - 1].endTime === list[i].startTime
-      ) {
-        list[i].isConsecutiveContinuation = true;
+    for (let i = 0; i < list.length; i += 1) {
+      const slot = list[i];
+      const primary = slot.candidates.find((c) => c.selectedForSchedule) ?? slot.candidates[0];
+      const matchedCourse = primary
+        ? enrolledCourses.find(
+            (c) => normalizeCourseCode(c.code) === normalizeCourseCode(primary.courseCode)
+          )
+        : undefined;
+
+      if (i > 0) {
+        const prevPrimary =
+          list[i - 1].candidates.find((c) => c.selectedForSchedule) ?? list[i - 1].candidates[0];
+        if (
+          prevPrimary &&
+          primary &&
+          normalizeCourseCode(prevPrimary.courseCode) === normalizeCourseCode(primary.courseCode) &&
+          list[i - 1].endTime === slot.startTime
+        ) {
+          slot.isConsecutiveContinuation = true;
+          list[i - 1].classType =
+            list[i - 1].classType === "elective" ? "elective" : "lab";
+          slot.classType = "lab";
+        }
+      }
+
+      if (!slot.classType) {
+        if (slot.candidates.length > 1 || matchedCourse?.courseType === "EC") {
+          slot.classType = "elective";
+        } else if (
+          primary &&
+          (/\blab(?:oratory)?\b/i.test(primary.courseTitle) || primary.facultyNames.length >= 2)
+        ) {
+          slot.classType = "lab";
+        } else {
+          slot.classType = "lecture";
+        }
       }
     }
   }
 
   if (parsedSlots.length === 0) {
     warnings.push(
-      "Could not detect weekday/time-slot cells. Ensure the column time headers and weekday rows are visible or use manual timetable entry."
+      "Could not detect weekday/time-slot cells from this screenshot. Verify column time headers and weekday rows are visible, paste table text, or add slots manually below."
     );
   }
 
   if (enrolledCourses.length === 0 && parsedSlots.length > 0) {
     warnings.push(
-      "Import your My Courses screenshot first so elective slots can be automatically matched and filtered."
+      "Import your My Courses screenshot alongside the timetable so elective slots and unregistered subjects are verified accurately."
     );
   }
 
-  return { slots: parsedSlots, warnings };
+  const slotHeaders = parsedSlots.map((s) => ({
+    label: s.slotLabel,
+    startTime: s.startTime,
+    endTime: s.endTime,
+  }));
+  const columnsMeta = buildTimetableColumnsMeta(slotHeaders, rawHeadersForMeta);
+
+  return { slots: parsedSlots, columnsMeta, warnings };
 }
 
 export function applyElectiveFiltering(
   slots: ParsedTimetableSlot[],
-  enrolledCourses: Array<{ id?: string | null; code: string; title: string }>
+  enrolledCourses: Array<{ id?: string | null; code: string; title: string; courseType?: string }>
 ): ParsedTimetableSlot[] {
   const enrolledMap = new Map<string, { id?: string | null; code: string; title: string }>();
   for (const c of enrolledCourses) {
@@ -569,10 +791,22 @@ export function applyElectiveFiltering(
 
     const slotWarnings = [...slot.warnings];
     if (!anyEnrolled && finalCandidates.length > 0) {
-      const codes = finalCandidates.map((c) => c.courseCode).join(", ");
-      slotWarnings.push(
-        `Course ${codes} not in enrolled My Courses list — skipped from automatic scheduling until manually resolved.`
-      );
+      for (const c of finalCandidates) {
+        const normCode = normalizeCourseCode(c.courseCode);
+        const prefix = normCode.slice(0, Math.max(6, normCode.length - 3));
+        const relatedEnrolled = enrolledCourses.find((ec) =>
+          normalizeCourseCode(ec.code).startsWith(prefix)
+        );
+        if (relatedEnrolled) {
+          slotWarnings.push(
+            `Elective/registration discrepancy: timetable shows unregistered ${c.courseCode} (${c.courseTitle}), while you are registered for ${relatedEnrolled.code} (${relatedEnrolled.title}). Review & confirm before scheduling.`
+          );
+        } else {
+          slotWarnings.push(
+            `Course ${c.courseCode} (${c.courseTitle}) is not in your enrolled My Courses list — held from automatic scheduling until confirmed.`
+          );
+        }
+      }
     }
 
     return {

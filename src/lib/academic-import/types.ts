@@ -19,6 +19,21 @@ export interface OcrWordBox {
   };
 }
 
+export interface TimetableGridColumnMeta {
+  label: string;
+  startTime: string;
+  endTime: string;
+  isBreak: boolean;
+}
+
+export interface ExtractedTimetableGrid {
+  headers: string[];
+  rows: Array<{
+    weekday: string;
+    cells: string[];
+  }>;
+}
+
 export interface AcademicImportInputDocument {
   fileId: string;
   fileName: string;
@@ -26,6 +41,7 @@ export interface AcademicImportInputDocument {
   sizeBytes?: number;
   extractedText: string;
   words?: OcrWordBox[];
+  tableGrid?: ExtractedTimetableGrid;
   overallConfidence?: number;
   isCroppedHint?: boolean;
   screenshotDateHint?: string;
@@ -77,6 +93,7 @@ export interface ParsedTimetableSlot {
   endTime: string; // HH:MM 24h e.g. "09:00"
   slotLabel: string; // Original column header e.g. "08:00 AM-09:00 AM"
   slotKey: string; // Stable key e.g. "sem-5:Monday:08:00-09:00"
+  classType?: "lecture" | "lab" | "tutorial" | "elective";
   candidates: TimetableSlotCandidate[];
   diffStatus?: "new" | "changed" | "unchanged" | "unmatched";
   isConsecutiveContinuation?: boolean;
@@ -179,6 +196,15 @@ export interface AcademicImportPreviewResponse {
   documents: ParsedDocumentPreview[];
   courses: ParsedCourseItem[];
   timetableSlots: ParsedTimetableSlot[];
+  timetableColumns?: TimetableGridColumnMeta[];
+  electiveConflicts?: Array<{
+    slotKey: string;
+    weekday: string;
+    slotLabel: string;
+    keptCode: string;
+    rejectedCodes: string[];
+    reason: string;
+  }>;
   attendance: ParsedAttendanceItem[];
   results: ParsedResultItem[];
   exams: ParsedExamItem[];
@@ -192,6 +218,7 @@ export interface AcademicImportPreviewResponse {
     coursesCount: number;
     timetableSlotsCount: number;
     unmatchedTimetableCount: number;
+    electiveConflictsCount?: number;
     attendanceCount: number;
     resultsCount: number;
     examsCount: number;

@@ -8,6 +8,7 @@ import { parseExamTimetableDocument } from "@/lib/academic-import/exam-parser";
 import { parseResultsDocument } from "@/lib/academic-import/results-parser";
 import {
   applyElectiveFiltering,
+  buildTimetableColumnsMeta,
   parseTimetableDocument,
 } from "@/lib/academic-import/timetable-parser";
 import type {
@@ -19,6 +20,7 @@ import type {
   ParsedExamItem,
   ParsedResultItem,
   ParsedTimetableSlot,
+  TimetableGridColumnMeta,
 } from "@/lib/academic-import/types";
 import { zonedDateTimeToUtcIso } from "@/lib/utils";
 import type {
@@ -117,20 +119,21 @@ export function buildAcademicImportPreview(
   }
 
   // Combined enrolled course lookup: newly parsed My Courses + existing semester courses
-  const enrolledPool: Array<{ id?: string | null; code: string; title: string }> = [
+  const enrolledPool: Array<{ id?: string | null; code: string; title: string; courseType?: string }> = [
     ...Array.from(courseMap.values()).map((c) => ({
       id: c.existingCourseId ?? null,
       code: c.courseCode,
       title: c.courseTitle,
+      courseType: c.courseType,
     })),
     ...semCourses
       .filter((c) => !courseMap.has(normalizeCourseCode(c.code)))
-      .map((c) => ({ id: c.id, code: c.code, title: c.title })),
+      .map((c) => ({ id: c.id, code: c.code, title: c.title, courseType: c.course_type })),
   ];
 
   // Existing imported timetable events for diff comparison
   const existingImportedEvents = ctx.calendarEvents.filter(
-    (e) => e.source === "smart_import" && e.timetable_slot_key
+    (e) => e.source === "smart_import" && e.timetable_slot_key && !e.is_cancelled
   );
   const existingSlotByKey = new Map<string, CalendarEvent>();
   for (const ev of existingImportedEvents) {
@@ -141,6 +144,7 @@ export function buildAcademicImportPreview(
 
   // 3. Parse Timetable, Attendance, Results & Exams using the resolved enrolled course list
   const allTimetableSlots = new Map<string, ParsedTimetableSlot>();
+  let combinedTimetableColumns: TimetableGridColumnMeta[] = [];
   const allAttendance = new Map<string, ParsedAttendanceItem>();
   const allResults: ParsedResultItem[] = [];
   const allExams: ParsedExamItem[] = [];
@@ -154,10 +158,14 @@ export function buildAcademicImportPreview(
       const parsed = parseTimetableDocument({
         rawText: classification.sanitizedText,
         words: doc.words,
+        tableGrid: doc.tableGrid,
         enrolledCourses: enrolledPool,
         semesterNumber: resolvedSemesterNumber ?? classification.semesterNumber,
         defaultRoom: classification.room,
       });
+      if (parsed.columnsMeta.length > combinedTimetableColumns.length) {
+        combinedTimetableColumns = parsed.columnsMeta;
+      }
 
       const diffedSlots = parsed.slots.map((slot) => {
         const primary = slot.candidates.find((c) => c.selectedForSchedule);
@@ -381,14 +389,49 @@ export function buildAcademicImportPreview(
     const primary = s.candidates.find((c) => c.selectedForSchedule);
     if (!primary) return { ...s, diffStatus: "unmatched" as const };
     if (!existingEv) return { ...s, diffStatus: "new" as const };
-    if (
+
+    const sameCode =
       normalizeCourseCode(existingEv.course_code || "") ===
-      normalizeCourseCode(primary.courseCode)
-    ) {
+      normalizeCourseCode(primary.courseCode);
+    const existingLoc = (existingEv.location || "").trim();
+    const proposedLoc = (primary.location || "").trim();
+    const existingFacLine = (existingEv.description || "")
+      .split("\n")
+      .find((l) => l.startsWith("Faculty:"))
+      ?.replace("Faculty:", "")
+      .trim() || "";
+    const proposedFacLine = primary.facultyNames.join(", ").trim();
+
+    if (sameCode && existingLoc === proposedLoc && existingFacLine === proposedFacLine) {
       return { ...s, diffStatus: "unchanged" as const };
     }
     return { ...s, diffStatus: "changed" as const };
   });
+
+  const electiveConflicts = finalSlots
+    .filter((s) => s.candidates.some((c) => c.matchStatus === "elective_rejected"))
+    .map((s) => {
+      const kept = s.candidates.find((c) => c.selectedForSchedule);
+      const rejected = s.candidates.filter((c) => c.matchStatus === "elective_rejected");
+      return {
+        slotKey: s.slotKey,
+        weekday: s.weekday,
+        slotLabel: s.slotLabel,
+        keptCode: kept?.courseCode ?? "",
+        rejectedCodes: rejected.map((r) => r.courseCode),
+        reason: `Auto-selected enrolled ${kept?.courseCode ?? ""} (${kept?.courseTitle ?? ""}); excluded ${rejected.map((r) => r.courseCode).join(", ")}.`,
+      };
+    });
+
+  if (combinedTimetableColumns.length === 0 && finalSlots.length > 0) {
+    combinedTimetableColumns = buildTimetableColumnsMeta(
+      finalSlots.map((s) => ({
+        label: s.slotLabel,
+        startTime: s.startTime,
+        endTime: s.endTime,
+      }))
+    );
+  }
 
   // Identify potentially removed slots ONLY when a full uncropped timetable was uploaded
   const removedTimetableSlots =
@@ -439,6 +482,8 @@ export function buildAcademicImportPreview(
     documents: orderedDocPreviews,
     courses: coursesList,
     timetableSlots: finalSlots,
+    timetableColumns: combinedTimetableColumns,
+    electiveConflicts,
     attendance: attendanceList,
     results: allResults,
     exams: allExams,
@@ -447,6 +492,7 @@ export function buildAcademicImportPreview(
       coursesCount: coursesList.length,
       timetableSlotsCount: finalSlots.length,
       unmatchedTimetableCount,
+      electiveConflictsCount: electiveConflicts.length,
       attendanceCount: attendanceList.length,
       resultsCount: allResults.length,
       examsCount: allExams.length,
@@ -508,7 +554,7 @@ export function expandWeeklyTimetableEvents(options: {
       user_id: userId,
       title: `${courseCode} — ${courseTitle}`,
       description: [
-        "Imported Class Timetable (User-provided PESU screenshot)",
+        `Imported Class Timetable (${slot.classType ? slot.classType.toUpperCase() : "LECTURE"})`,
         facultyNames.length > 0 ? `Faculty: ${facultyNames.join(", ")}` : "",
       ]
         .filter(Boolean)

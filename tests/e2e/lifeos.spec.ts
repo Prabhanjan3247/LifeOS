@@ -108,6 +108,118 @@ test.describe("LifeOS 2.0 Horizon end-to-end verification", () => {
     await page.getByLabel("Marks obtained UE24EC351A ISA 1").fill("45.5");
     await expect(page.getByText(/cannot exceed maximum marks \(40\)/i).first()).toBeVisible();
     await expect(page.getByRole("button", { name: /Approve & Save Import/i })).toBeDisabled();
+    await page.getByRole("button", { name: /Cancel Review/i }).click();
+
+    // Real PNG image OCR + Weekly Timetable Grid + Persistence + Reload + TimeOS Sync
+    const pngBase64 = await page.evaluate(() => {
+      const c = document.createElement("canvas");
+      c.width = 1480;
+      c.height = 540;
+      const ctx = c.getContext("2d")!;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, c.width, c.height);
+
+      ctx.fillStyle = "#111827";
+      ctx.font = "bold 24px Arial";
+      ctx.fillText("Time Table", 30, 42);
+      ctx.font = "18px Arial";
+      ctx.fillText("Class Name: Sem-5    Section: Section B", 30, 76);
+
+      const xCols = [30, 190, 560, 930, 1050, 1440];
+      const yRows = [100, 160, 340, 510];
+      ctx.strokeStyle = "#9ca3af";
+      ctx.lineWidth = 2;
+      for (const y of yRows) {
+        ctx.beginPath();
+        ctx.moveTo(xCols[0], y);
+        ctx.lineTo(xCols[xCols.length - 1], y);
+        ctx.stroke();
+      }
+      for (const x of xCols) {
+        ctx.beginPath();
+        ctx.moveTo(x, yRows[0]);
+        ctx.lineTo(x, yRows[yRows.length - 1]);
+        ctx.stroke();
+      }
+
+      ctx.font = "bold 17px Arial";
+      ctx.fillText("Day", 55, 136);
+      ctx.fillText("08:00 AM-09:00 AM", 220, 136);
+      ctx.fillText("09:00 AM-10:00 AM", 590, 136);
+      ctx.fillText("Break", 955, 136);
+      ctx.fillText("10:30 AM-11:30 AM", 1085, 136);
+
+      ctx.font = "bold 17px Arial";
+      ctx.fillText("Monday", 55, 250);
+      ctx.fillText("Tuesday", 55, 425);
+
+      ctx.font = "16px Arial";
+      // Monday
+      ctx.fillText("UE24EC352A-COMPUTER", 205, 200);
+      ctx.fillText("ORGANIZATION AND DESIGN", 205, 224);
+      ctx.fillText("F : MAHESH A AWATI,", 205, 252);
+
+      ctx.fillText("UE24EC341A-DIGITAL", 575, 200);
+      ctx.fillText("COMMUNICATION", 575, 224);
+      ctx.fillText("F : SIREESHA B,", 575, 252);
+
+      ctx.fillText("Break", 962, 250);
+      ctx.fillText("No Schedule", 1120, 250);
+
+      // Tuesday (with two electives in 08:00 AM slot!)
+      ctx.fillText("UE24EC342AB3-LINEAR", 205, 376);
+      ctx.fillText("INTEGRATED CIRCUITS", 205, 398);
+      ctx.fillText("F : DR. SHASHIDHAR TANTRY,", 205, 420);
+      ctx.fillText("UE24EC342AC1-DIGITAL IMAGE", 205, 452);
+      ctx.fillText("PROCESSING", 205, 474);
+      ctx.fillText("F : DR SUBHASH KULKARNI,", 205, 496);
+
+      ctx.fillText("No Schedule", 630, 425);
+      ctx.fillText("Break", 962, 425);
+      ctx.fillText("UE24EC351A-COMPUTER", 1068, 396);
+      ctx.fillText("COMMUNICATION NETWORKS", 1068, 420);
+      ctx.fillText("F : KAILASAM P K,", 1068, 448);
+
+      return c.toDataURL("image/png").split(",")[1];
+    });
+
+    await page.getByRole("button", { name: "Remove sample-attendance-sem5.txt" }).click();
+    await page.getByRole("button", { name: "Remove sample-results-sem5.txt" }).click();
+    await page.getByRole("button", { name: /\+ My Courses \(Sample Sem-5\)/i }).click();
+    const fileInput = page.locator('input[type="file"]').first();
+    await fileInput.setInputFiles({
+      name: "pesu-timetable-test.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(pngBase64, "base64"),
+    });
+
+    const reviewBtn = page.getByRole("button", { name: /^Review Changes/i });
+    await expect(reviewBtn).toBeEnabled({ timeout: 45_000 });
+    await reviewBtn.click();
+
+    await expect(page.getByText(/2\. Class Timetable Grid & Slot Editor/i)).toBeVisible();
+    await expect(page.getByText(/Elective Filtering Applied/i)).toBeVisible();
+
+    // Fill required credits for imported Sem-5 courses
+    for (const code of ["UE24EC341A", "UE24EC342AB3", "UE24EC343AB1", "UE24EC351A", "UE24EC352A"]) {
+      const creditInput = page.getByLabel(`Credits for ${code}`);
+      if (await creditInput.isVisible()) {
+        await creditInput.fill("4");
+      }
+    }
+    await page.getByLabel(/I confirm these are my own academic screenshots/i).check();
+    await page.getByRole("button", { name: /Approve & Import Timetable/i }).click();
+
+    await expect(page.getByText(/Academic Import Verified & Synced Across LifeOS/i)).toBeVisible();
+    await page.getByRole("button", { name: /View Timetable/i }).click();
+    await expect(page.getByText(/Weekly Class Timetable/i)).toBeVisible();
+    await expect(page.getByText(/UE24EC352A/i).first()).toBeVisible();
+
+    // Reload and confirm persistence in DB
+    await page.reload();
+    await page.getByRole("button", { name: /Class & Exam Timetable/i }).click();
+    await expect(page.getByText(/Weekly Class Timetable/i)).toBeVisible();
+    await expect(page.getByText(/UE24EC342AB3/i).first()).toBeVisible();
 
     // Time: flight 07:00 am IST + AI Daily Planner
     await nav.getByRole("link", { name: "Calendar & Tasks" }).click();

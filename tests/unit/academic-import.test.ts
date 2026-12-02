@@ -3,7 +3,8 @@ import { classifyAcademicDocument } from "@/lib/academic-import/classify";
 import { parseMyAttendanceDocument } from "@/lib/academic-import/attendance-parser";
 import { parseMyCoursesDocument } from "@/lib/academic-import/courses-parser";
 import { parseExamTimetableDocument } from "@/lib/academic-import/exam-parser";
-import { buildAcademicImportPreview } from "@/lib/academic-import/reconcile";
+import { extractWordsFromTesseractData } from "@/lib/academic-import/ocr-client";
+import { buildAcademicImportPreview, expandWeeklyTimetableEvents } from "@/lib/academic-import/reconcile";
 import { parseResultsDocument } from "@/lib/academic-import/results-parser";
 import { parseTimetableDocument } from "@/lib/academic-import/timetable-parser";
 import { computeAttendanceStats, simulateFutureAttendance } from "@/lib/domain/academic";
@@ -267,5 +268,87 @@ describe("Academic Smart Import Parsers & Privacy-First Reconciliation", () => {
     });
     expect(future.projectedPct).toBe(79.31);
     expect(future.meetsTarget).toBe(true);
+  });
+
+  it("extracts Tesseract v7 nested block words, reconstructs tall double-elective grid rows, flags unregistered RTOS discrepancy, and expands IST events", () => {
+    const nestedWords = extractWordsFromTesseractData({
+      blocks: [
+        {
+          paragraphs: [
+            {
+              lines: [
+                {
+                  words: [
+                    { text: "08:00", confidence: 92, bbox: { x0: 150, y0: 20, x1: 200, y1: 38 } },
+                    { text: "AM-09:00", confidence: 91, bbox: { x0: 204, y0: 20, x1: 278, y1: 38 } },
+                    { text: "AM", confidence: 94, bbox: { x0: 282, y0: 20, x1: 310, y1: 38 } },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(nestedWords).toHaveLength(3);
+    expect(nestedWords[0].text).toBe("08:00");
+
+    // TableGrid + RTOS vs Verification of Digital Systems discrepancy + Break skipping
+    const enrolled = [
+      { id: "c1", code: "UE24EC342AB3", title: "Linear Integrated Circuits", courseType: "EC" },
+      { id: "c2", code: "UE24EC343AB1", title: "Verification of Digital Systems", courseType: "EC" },
+    ];
+    const parsedGrid = parseTimetableDocument({
+      rawText: "Time Table Sem-5 Section: Section B",
+      tableGrid: {
+        headers: ["08:00 AM-09:00 AM", "Break", "10:30 AM-11:30 AM"],
+        rows: [
+          {
+            weekday: "Tuesday",
+            cells: [
+              "UE24EC342AB3-LINEAR INTEGRATED CIRCUITS F : DR. SHASHIDHAR TANTRY, UE24EC342AC1-DIGITAL IMAGE PROCESSING F : DR SUBHASH KULKARNI,",
+              "Break",
+              "No Schedule",
+            ],
+          },
+          {
+            weekday: "Thursday",
+            cells: [
+              "UE24EC343AB2-REAL TIME OPERATING SYSTEMS F : ARPITA THAKRE,",
+              "Break",
+              "No Schedule",
+            ],
+          },
+        ],
+      },
+      enrolledCourses: enrolled,
+      semesterNumber: 5,
+    });
+
+    expect(parsedGrid.columnsMeta.some((c) => c.isBreak)).toBe(true);
+    expect(parsedGrid.slots).toHaveLength(2);
+    const tueElective = parsedGrid.slots.find((s) => s.weekday === "Tuesday");
+    expect(tueElective?.candidates.find((c) => c.courseCode === "UE24EC342AB3")?.selectedForSchedule).toBe(true);
+    expect(tueElective?.candidates.find((c) => c.courseCode === "UE24EC342AC1")?.matchStatus).toBe("elective_rejected");
+
+    const thuRtos = parsedGrid.slots.find((s) => s.weekday === "Thursday");
+    expect(thuRtos?.diffStatus).toBe("unmatched");
+    expect(thuRtos?.warnings[0]).toContain("UE24EC343AB1");
+
+    // Asia/Kolkata conversion: Monday 08:00 IST == 02:30 UTC
+    const events = expandWeeklyTimetableEvents({
+      userId: "u1",
+      semesterId: "sem-5",
+      slot: tueElective!,
+      courseCode: "UE24EC342AB3",
+      courseTitle: "Linear Integrated Circuits",
+      facultyNames: ["Dr. Shashidhar Tantry"],
+      location: "Room B-204",
+      semesterStart: "2026-12-01",
+      semesterEnd: "2026-12-08",
+      timezone: "Asia/Kolkata",
+    });
+    expect(events.length).toBeGreaterThanOrEqual(1);
+    expect(events[0].start_at).toContain("T02:30:00");
   });
 });

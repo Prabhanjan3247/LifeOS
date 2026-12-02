@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { toast } from "sonner";
 import {
   AlertTriangle,
@@ -14,6 +15,7 @@ import {
   GraduationCap,
   History,
   Loader2,
+  Plus,
   RotateCcw,
   ShieldCheck,
   Sparkles,
@@ -72,9 +74,11 @@ interface EditableTimetableRow {
   slotLabel: string;
   courseCode: string;
   courseTitle: string;
+  classType: "lecture" | "lab" | "tutorial" | "elective";
   facultyText: string;
   location: string;
   matchState: string;
+  warnings: string[];
   alternatives: Array<{ courseCode: string; courseTitle: string; facultyNames: string[]; matchStatus: string }>;
   include: boolean;
 }
@@ -185,10 +189,12 @@ export function SmartImportWizard({
   semesters,
   selectedSemesterId,
   onImportCommitted,
+  onViewTimetable,
 }: {
   semesters: Semester[];
   selectedSemesterId: string;
   onImportCommitted: () => void;
+  onViewTimetable?: () => void;
 }) {
   const [targetSemId, setTargetSemId] = React.useState(selectedSemesterId || semesters[0]?.id || "");
   const [stripPortalBanner, setStripPortalBanner] = React.useState(true);
@@ -202,6 +208,7 @@ export function SmartImportWizard({
   const [preview, setPreview] = React.useState<AcademicImportPreviewResponse | null>(null);
   const [coursesDraft, setCoursesDraft] = React.useState<EditableCourseRow[]>([]);
   const [timetableDraft, setTimetableDraft] = React.useState<EditableTimetableRow[]>([]);
+  const [selectedGridSlotIdx, setSelectedGridSlotIdx] = React.useState<number | null>(null);
   const [attendanceDraft, setAttendanceDraft] = React.useState<EditableAttendanceRow[]>([]);
   const [resultsDraft, setResultsDraft] = React.useState<EditableResultRow[]>([]);
   const [examsDraft, setExamsDraft] = React.useState<EditableExamRow[]>([]);
@@ -230,6 +237,12 @@ export function SmartImportWizard({
   React.useEffect(() => {
     if (selectedSemesterId) setTargetSemId(selectedSemesterId);
   }, [selectedSemesterId]);
+
+  React.useEffect(() => {
+    const sem = semesters.find((s) => s.id === targetSemId);
+    if (sem?.start_date) setSemesterStart(sem.start_date);
+    if (sem?.end_date) setSemesterEnd(sem.end_date);
+  }, [targetSemId, semesters]);
 
   const loadHistory = React.useCallback(async () => {
     try {
@@ -269,6 +282,7 @@ export function SmartImportWizard({
                 ...q,
                 extractedText: ocr.extractedText,
                 words: ocr.words,
+                tableGrid: ocr.tableGrid,
                 overallConfidence: ocr.overallConfidence,
                 previewObjectUrl: ocr.previewObjectUrl,
                 extracting: false,
@@ -384,6 +398,7 @@ export function SmartImportWizard({
             sizeBytes: d.sizeBytes,
             extractedText: d.extractedText,
             words: d.words,
+            tableGrid: d.tableGrid,
             overallConfidence: d.overallConfidence,
             forcedDocType: d.forcedDocType,
           })),
@@ -438,6 +453,7 @@ export function SmartImportWizard({
         }))
       );
 
+      setSelectedGridSlotIdx(null);
       setTimetableDraft(
         prevData.timetableSlots.map((slot) => {
           const primary =
@@ -451,12 +467,14 @@ export function SmartImportWizard({
             slotLabel: slot.slotLabel,
             courseCode: primary?.courseCode || "",
             courseTitle: primary?.courseTitle || "",
+            classType: slot.classType ?? "lecture",
             facultyText: (primary?.facultyNames || []).join(", "),
             location: primary?.location || "",
             matchState:
               primary?.matchStatus === "enrolled_match"
                 ? "matched"
                 : slot.diffStatus || "unmatched",
+            warnings: slot.warnings ?? [],
             alternatives: slot.candidates.map((c) => ({
               courseCode: c.courseCode,
               courseTitle: c.courseTitle,
@@ -659,6 +677,19 @@ export function SmartImportWizard({
       return;
     }
 
+    const hasTimetableCommit = timetableDraft.some((t) => t.include && t.courseCode.trim());
+    const hasAnySelection =
+      coursesDraft.some((c) => c.include) ||
+      hasTimetableCommit ||
+      attendanceDraft.some((a) => a.include) ||
+      resultsDraft.some((r) => r.include && r.obtainedMarks.trim() !== "") ||
+      examsDraft.some((ex) => ex.include && ex.examDate);
+
+    if (!hasAnySelection) {
+      toast.error("No extracted records are selected for import. Add or select at least one record.");
+      return;
+    }
+
     setCommitting(true);
     try {
       const res = await fetch("/api/academics/import", {
@@ -675,6 +706,7 @@ export function SmartImportWizard({
           semesterStart,
           semesterEnd,
           confirmedRemovedSlotKeys: confirmedRemovedSlots,
+          electiveConflictsCount: preview?.electiveConflicts?.length ?? 0,
           docTypes: preview?.documents.map((d) => d.classification.docType) ?? [],
           courses: coursesDraft
             .filter((c) => c.include)
@@ -698,6 +730,7 @@ export function SmartImportWizard({
               endTime: t.endTime,
               courseCode: t.courseCode.trim(),
               courseTitle: t.courseTitle.trim() || t.courseCode.trim(),
+              classType: t.classType,
               facultyNames: t.facultyText
                 .split(",")
                 .map((s) => s.trim())
@@ -752,6 +785,18 @@ export function SmartImportWizard({
       if (!json.ok) {
         toast.error(json.error?.message || "Commit failed.");
         return;
+      }
+
+      if (hasTimetableCommit) {
+        const verifyRes = await fetch("/api/academics/import");
+        const verifyJson = await verifyRes.json().catch(() => null);
+        const persistedCount = Array.isArray(verifyJson?.data?.importedEvents)
+          ? verifyJson.data.importedEvents.filter((ev: { is_cancelled?: boolean }) => !ev.is_cancelled).length
+          : 0;
+        if (persistedCount === 0) {
+          toast.error("Import completed, but no saved timetable events were found on verification.");
+          return;
+        }
       }
 
       setCommitSummary(json.data.summary);
@@ -1058,11 +1103,21 @@ export function SmartImportWizard({
               <Button
                 type="button"
                 className="w-full"
-                disabled={previewing || queuedFiles.every((q) => !q.selected || q.extracting)}
+                disabled={
+                  previewing ||
+                  queuedFiles.every((q) => !q.selected) ||
+                  queuedFiles.some((q) => q.selected && q.extracting)
+                }
                 onClick={() => void runBatchPreview()}
               >
-                {previewing ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
-                Review Changes ({queuedFiles.filter((q) => q.selected).length} selected)
+                {previewing || queuedFiles.some((q) => q.selected && q.extracting) ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-4 w-4" />
+                )}
+                {queuedFiles.some((q) => q.selected && q.extracting)
+                  ? "Extracting screenshot OCR..."
+                  : `Review Changes (${queuedFiles.filter((q) => q.selected).length} selected)`}
               </Button>
             </div>
           )}
@@ -1105,18 +1160,59 @@ export function SmartImportWizard({
       {/* Commit Summary Banner */}
       {commitSummary && (
         <Card className="border-emerald-500/40 bg-emerald-500/10">
-          <CardContent className="pt-4 text-xs space-y-1">
+          <CardContent className="pt-4 text-xs space-y-3">
             <div className="font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
-              <Check className="h-4 w-4" /> Batch Import Committed Across LifeOS
+              <Check className="h-4 w-4" /> Academic Import Verified &amp; Synced Across LifeOS
+            </div>
+            <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6">
+              <div className="rounded-lg border border-border/60 bg-card/80 p-2">
+                <div className="text-[10px] text-muted-foreground">Classes Imported</div>
+                <div className="text-base font-bold">
+                  {String(commitSummary.classesImported ?? commitSummary.timetableEventsCreated ?? 0)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-border/60 bg-card/80 p-2">
+                <div className="text-[10px] text-muted-foreground">Classes Updated</div>
+                <div className="text-base font-bold">{String(commitSummary.classesUpdated ?? 0)}</div>
+              </div>
+              <div className="rounded-lg border border-border/60 bg-card/80 p-2">
+                <div className="text-[10px] text-muted-foreground">Courses Matched</div>
+                <div className="text-base font-bold">
+                  {String(commitSummary.coursesMatched ?? commitSummary.coursesAdded ?? 0)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-border/60 bg-card/80 p-2">
+                <div className="text-[10px] text-muted-foreground">Elective Conflicts</div>
+                <div className="text-base font-bold">{String(commitSummary.electiveConflicts ?? 0)}</div>
+              </div>
+              <div className="rounded-lg border border-border/60 bg-card/80 p-2">
+                <div className="text-[10px] text-muted-foreground">Skipped Slots</div>
+                <div className="text-base font-bold">{String(commitSummary.skippedSlots ?? 0)}</div>
+              </div>
+              <div className="rounded-lg border border-border/60 bg-card/80 p-2">
+                <div className="text-[10px] text-muted-foreground">Calendar Instances</div>
+                <div className="text-base font-bold">
+                  {String(commitSummary.timetableEventsCreated ?? commitSummary.verifiedPersistedEvents ?? 0)}
+                </div>
+              </div>
             </div>
             <p className="text-muted-foreground">
-              Added <strong>{String(commitSummary.coursesAdded ?? 0)}</strong> course(s) • Updated{" "}
-              <strong>{String(commitSummary.coursesUpdated ?? 0)}</strong> course(s) • Attendance baselines:{" "}
+              Courses: <strong>+{String(commitSummary.coursesAdded ?? 0)}</strong> added /{" "}
+              <strong>{String(commitSummary.coursesUpdated ?? 0)}</strong> updated • Attendance baselines:{" "}
               <strong>{String(commitSummary.attendanceUpdated ?? 0)}</strong> • Results:{" "}
-              <strong>{String(commitSummary.resultsImported ?? 0)}</strong> • Timetable events:{" "}
-              <strong>{String(commitSummary.timetableEventsCreated ?? 0)}</strong> • Exams:{" "}
+              <strong>{String(commitSummary.resultsImported ?? 0)}</strong> • Exams:{" "}
               <strong>{String(commitSummary.examsCreated ?? 0)}</strong>
             </p>
+            <div className="flex flex-wrap gap-2">
+              {onViewTimetable && (
+                <Button type="button" size="sm" onClick={onViewTimetable} className="h-8 text-xs">
+                  <Calendar className="h-3.5 w-3.5" /> View Timetable
+                </Button>
+              )}
+              <Button type="button" size="sm" variant="outline" asChild className="h-8 text-xs">
+                <Link href="/time?tab=calendar">Open Calendar</Link>
+              </Button>
+            </div>
           </CardContent>
         </Card>
       )}
@@ -1157,9 +1253,9 @@ export function SmartImportWizard({
 
             {/* Side-by-Side Source Image Reference Strip when screenshots were uploaded */}
             {imageRefs.length > 0 && (
-              <details className="rounded-xl border border-border bg-muted/20 p-3">
+              <details open={timetableDraft.length > 0} className="rounded-xl border border-border bg-muted/20 p-3">
                 <summary className="cursor-pointer font-semibold">
-                  Source Screenshot Reference ({imageRefs.length} image{imageRefs.length > 1 ? "s" : ""})
+                  Original Screenshot Reference ({imageRefs.length} image{imageRefs.length > 1 ? "s" : ""})
                 </summary>
                 <div className="mt-2 grid gap-2 sm:grid-cols-2">
                   {imageRefs.map((img) => (
@@ -1169,12 +1265,73 @@ export function SmartImportWizard({
                       <img
                         src={img.previewObjectUrl}
                         alt={`Source screenshot ${img.fileName}`}
-                        className="max-h-52 w-full rounded object-contain"
+                        className="max-h-64 w-full rounded object-contain"
                       />
                     </div>
                   ))}
                 </div>
               </details>
+            )}
+
+            {/* Zero Timetable Slots Error + Manual Fallback Prompt */}
+            {preview.documents.some((d) => d.classification.docType === "timetable") &&
+              timetableDraft.length === 0 && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 space-y-2 text-rose-800 dark:text-rose-200"
+                >
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <XCircle className="h-4 w-4" /> Zero Timetable Slots Extracted
+                  </div>
+                  <p className="text-[11px]">
+                    On-device OCR could not extract structured class slots from this image. Add class slots manually below or paste the copied timetable rows in the fallback box — no empty timetable will be imported.
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      setTimetableDraft([
+                        {
+                          slotKey: `manual:Monday:08:00-09:00:${Date.now()}`,
+                          weekday: "Monday",
+                          weekdayIndex: 1,
+                          startTime: "08:00",
+                          endTime: "09:00",
+                          slotLabel: "08:00-09:00",
+                          courseCode: coursesDraft[0]?.courseCode || "COURSE101",
+                          courseTitle: coursesDraft[0]?.courseTitle || "New Class",
+                          classType: "lecture",
+                          facultyText: "",
+                          location: "",
+                          matchState: coursesDraft.length > 0 ? "matched" : "unmatched",
+                          warnings: [],
+                          alternatives: [],
+                          include: true,
+                        },
+                      ])
+                    }
+                    className="h-7 text-[11px]"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add Class Slot Manually
+                  </Button>
+                </div>
+              )}
+
+            {/* Elective Cross-Reference Resolution Banner */}
+            {(preview.electiveConflicts?.length ?? 0) > 0 && (
+              <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-3 space-y-1 text-sky-900 dark:text-sky-200">
+                <div className="font-semibold">
+                  Elective Filtering Applied ({preview.electiveConflicts!.length} slot(s))
+                </div>
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                  {preview.electiveConflicts!.map((ec) => (
+                    <li key={ec.slotKey}>
+                      {ec.weekday} ({ec.slotLabel}): {ec.reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
 
             {blockingErrorsList.length > 0 && (
@@ -1319,12 +1476,12 @@ export function SmartImportWizard({
               </div>
             )}
 
-            {/* 2. Timetable Preview & Full Inline Editing */}
+            {/* 2. Weekly Timetable Grid Preview & Full Inline Editing */}
             {timetableDraft.length > 0 && (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-semibold">
-                    2. Class Timetable Slots ({timetableDraft.length})
+                    2. Class Timetable Grid &amp; Slot Editor ({timetableDraft.length} slots)
                   </h3>
                   <div className="flex flex-wrap items-center gap-2">
                     <label className="flex items-center gap-1 text-[11px]">
@@ -1345,8 +1502,166 @@ export function SmartImportWizard({
                         className="h-7 w-34 text-xs"
                       />
                     </label>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setTimetableDraft((prev) => [
+                          ...prev,
+                          {
+                            slotKey: `manual:Monday:08:00-09:00:${Date.now()}`,
+                            weekday: "Monday",
+                            weekdayIndex: 1,
+                            startTime: "08:00",
+                            endTime: "09:00",
+                            slotLabel: "08:00-09:00",
+                            courseCode: coursesDraft[0]?.courseCode || "COURSE101",
+                            courseTitle: coursesDraft[0]?.courseTitle || "New Class",
+                            classType: "lecture",
+                            facultyText: "",
+                            location: "",
+                            matchState: "matched",
+                            warnings: [],
+                            alternatives: [],
+                            include: true,
+                          },
+                        ]);
+                      }}
+                      className="h-7 text-[11px]"
+                    >
+                      <Plus className="h-3 w-3" /> Add Slot
+                    </Button>
                   </div>
                 </div>
+
+                {/* Actual Weekly Grid Matrix (Weekdays x Period/Break Columns) */}
+                {(() => {
+                  const gridCols =
+                    preview?.timetableColumns && preview.timetableColumns.length > 0
+                      ? preview.timetableColumns
+                      : Array.from(
+                          new Map(
+                            timetableDraft
+                              .map((s) => [
+                                `${s.startTime}-${s.endTime}`,
+                                {
+                                  label: `${s.startTime}–${s.endTime}`,
+                                  startTime: s.startTime,
+                                  endTime: s.endTime,
+                                  isBreak: false,
+                                },
+                              ])
+                          ).values()
+                        ).sort((a, b) => a.startTime.localeCompare(b.startTime));
+                  const weekdaysList: EditableTimetableRow["weekday"][] = [
+                    "Monday",
+                    "Tuesday",
+                    "Wednesday",
+                    "Thursday",
+                    "Friday",
+                    "Saturday",
+                  ];
+                  return (
+                    <div className="overflow-x-auto rounded-xl border border-border bg-card">
+                      <table className="w-full min-w-[680px] text-left text-[11px]">
+                        <thead className="bg-muted/60 text-muted-foreground">
+                          <tr>
+                            <th className="p-2 font-semibold">Day</th>
+                            {gridCols.map((col, cIdx) => (
+                              <th
+                                key={`${col.label}-${cIdx}`}
+                                className={`p-2 font-semibold ${col.isBreak ? "bg-muted text-center w-16" : ""}`}
+                              >
+                                {col.isBreak ? "Break" : col.label}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {weekdaysList.map((day) => (
+                            <tr key={day} className="border-t border-border">
+                              <td className="p-2 font-semibold whitespace-nowrap bg-muted/20">
+                                {day}
+                              </td>
+                              {gridCols.map((col, cIdx) => {
+                                if (col.isBreak) {
+                                  return (
+                                    <td
+                                      key={`${day}-brk-${cIdx}`}
+                                      className="p-1.5 text-center text-[10px] text-muted-foreground bg-muted/30"
+                                    >
+                                      Break
+                                    </td>
+                                  );
+                                }
+                                const slotIdx = timetableDraft.findIndex(
+                                  (s) =>
+                                    s.weekday === day &&
+                                    s.startTime === col.startTime &&
+                                    s.endTime === col.endTime
+                                );
+                                if (slotIdx === -1) {
+                                  return (
+                                    <td
+                                      key={`${day}-free-${cIdx}`}
+                                      className="p-1.5 text-center text-[10px] text-muted-foreground/70 border-l border-border/50"
+                                    >
+                                      No Schedule
+                                    </td>
+                                  );
+                                }
+                                const slot = timetableDraft[slotIdx];
+                                const isFocused = selectedGridSlotIdx === slotIdx;
+                                const isUnmatched = slot.matchState === "unmatched" && !slot.include;
+                                return (
+                                  <td
+                                    key={`${day}-${col.startTime}-${cIdx}`}
+                                    className="p-1 border-l border-border/50 align-top"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedGridSlotIdx(slotIdx)}
+                                      className={`w-full rounded-md border p-1.5 text-left transition-colors ${
+                                        isFocused
+                                          ? "ring-2 ring-primary border-primary bg-primary/10"
+                                          : !slot.include
+                                            ? "border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200"
+                                            : isUnmatched
+                                              ? "border-amber-500/40 bg-amber-500/10"
+                                              : "border-emerald-500/35 bg-emerald-500/10"
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-1 font-mono font-semibold text-[10px]">
+                                        <span>{slot.courseCode}</span>
+                                        <span className="uppercase text-[9px] opacity-80">
+                                          {slot.classType}
+                                        </span>
+                                      </div>
+                                      <div className="line-clamp-2 font-medium text-[10px] leading-tight">
+                                        {slot.courseTitle}
+                                      </div>
+                                      {slot.facultyText && (
+                                        <div className="truncate text-[9px] text-muted-foreground">
+                                          {slot.facultyText}
+                                        </div>
+                                      )}
+                                      {!slot.include && (
+                                        <div className="mt-0.5 text-[9px] font-semibold text-amber-700 dark:text-amber-300">
+                                          Confirm / Excluded
+                                        </div>
+                                      )}
+                                    </button>
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                })()}
 
                 <div className="overflow-x-auto rounded-xl border border-border">
                   <table className="w-full text-left text-xs">
@@ -1355,7 +1670,7 @@ export function SmartImportWizard({
                         <th className="p-2">Schedule</th>
                         <th className="p-2">Weekday &amp; Time</th>
                         <th className="p-2">Course Code &amp; Subject</th>
-                        <th className="p-2">Faculty &amp; Room</th>
+                        <th className="p-2">Faculty, Room &amp; Type</th>
                         <th className="p-2">Status</th>
                       </tr>
                     </thead>
@@ -1365,10 +1680,15 @@ export function SmartImportWizard({
                         const statusInfo = !rowVal.valid
                           ? { label: "Conflict", variant: "destructive" as const }
                           : slot.matchState === "matched"
-                            ? { label: "New record", variant: "success" as const }
-                            : { label: "Missing information", variant: "warning" as const };
+                            ? { label: "Enrolled Match", variant: "success" as const }
+                            : { label: "Unregistered / Confirm", variant: "warning" as const };
                         return (
-                          <tr key={`${slot.slotKey}-${idx}`} className="border-t border-border">
+                          <tr
+                            key={`${slot.slotKey}-${idx}`}
+                            className={`border-t border-border ${
+                              selectedGridSlotIdx === idx ? "bg-primary/5" : ""
+                            }`}
+                          >
                             <td className="p-2">
                               <input
                                 type="checkbox"
@@ -1494,20 +1814,49 @@ export function SmartImportWizard({
                                 }
                                 className="h-7 text-xs"
                               />
-                              <Input
-                                aria-label={`Room for slot ${idx + 1}`}
-                                placeholder="Classroom / Lab"
-                                value={slot.location}
-                                onChange={(e) =>
-                                  setTimetableDraft((prev) =>
-                                    prev.map((x, i) => (i === idx ? { ...x, location: e.target.value } : x))
-                                  )
-                                }
-                                className="h-7 text-xs"
-                              />
+                              <div className="flex gap-1">
+                                <Input
+                                  aria-label={`Room for slot ${idx + 1}`}
+                                  placeholder="Classroom / Lab"
+                                  value={slot.location}
+                                  onChange={(e) =>
+                                    setTimetableDraft((prev) =>
+                                      prev.map((x, i) => (i === idx ? { ...x, location: e.target.value } : x))
+                                    )
+                                  }
+                                  className="h-7 text-xs flex-1"
+                                />
+                                <Select
+                                  aria-label={`Class type for slot ${idx + 1}`}
+                                  value={slot.classType}
+                                  onChange={(e) =>
+                                    setTimetableDraft((prev) =>
+                                      prev.map((x, i) =>
+                                        i === idx
+                                          ? {
+                                              ...x,
+                                              classType: e.target.value as EditableTimetableRow["classType"],
+                                            }
+                                          : x
+                                      )
+                                    )
+                                  }
+                                  className="h-7 w-24 text-xs"
+                                >
+                                  <option value="lecture">Lecture</option>
+                                  <option value="lab">Lab</option>
+                                  <option value="tutorial">Tutorial</option>
+                                  <option value="elective">Elective</option>
+                                </Select>
+                              </div>
                             </td>
                             <td className="p-2 space-y-1">
                               <Badge variant={statusInfo.variant}>{statusInfo.label}</Badge>
+                              {slot.warnings?.length > 0 && (
+                                <div className="text-[10px] text-amber-700 dark:text-amber-300 max-w-[220px]">
+                                  {slot.warnings[0]}
+                                </div>
+                              )}
                               {!rowVal.valid && rowVal.blockingError && (
                                 <div className="text-[10px] text-rose-600 dark:text-rose-400">
                                   {rowVal.blockingError}
@@ -1927,7 +2276,9 @@ export function SmartImportWizard({
                   onClick={() => void handleCommitImport()}
                 >
                   {committing ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
-                  Approve &amp; Save Import
+                  {timetableDraft.some((t) => t.include)
+                    ? "Approve & Import Timetable"
+                    : "Approve & Save Import"}
                 </Button>
                 <Button type="button" variant="outline" onClick={() => setPreview(null)}>
                   Cancel Review

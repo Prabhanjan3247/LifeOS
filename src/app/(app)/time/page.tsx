@@ -58,6 +58,7 @@ function TimeContent() {
   >("daily_plan");
   const [plannerBusy, setPlannerBusy] = React.useState(false);
   const [calendarScope, setCalendarScope] = React.useState<"daily" | "weekly" | "monthly">("monthly");
+  const [calendarOverlay, setCalendarOverlay] = React.useState<"all" | "academic" | "personal">("all");
   const [anchorDate, setAnchorDate] = React.useState(() => new Date());
   const [draggedTaskId, setDraggedTaskId] = React.useState<string | null>(null);
 
@@ -459,20 +460,26 @@ function TimeContent() {
   const totalFocusMinutes = focusSessions.reduce((acc, s) => acc + s.duration_minutes, 0);
   const nowMs = Date.now();
 
-  // Chronological sorting + conflict detection
-  const sortedEvents = [...events].sort(
-    (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime()
-  );
+  // Chronological sorting + conflict detection + academic timetable overlay filter
+  const sortedEvents = [...events]
+    .filter((ev) => {
+      if (calendarOverlay === "academic") return ev.source === "smart_import";
+      if (calendarOverlay === "personal") return ev.source !== "smart_import";
+      return true;
+    })
+    .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
+
+  const activeForConflicts = events.filter((e) => !e.is_cancelled);
   const conflictIds = new Set<string>();
-  for (let i = 0; i < sortedEvents.length; i += 1) {
-    for (let j = i + 1; j < sortedEvents.length; j += 1) {
-      const s1 = new Date(sortedEvents[i].start_at).getTime();
-      const e1 = new Date(sortedEvents[i].end_at).getTime();
-      const s2 = new Date(sortedEvents[j].start_at).getTime();
-      const e2 = new Date(sortedEvents[j].end_at).getTime();
+  for (let i = 0; i < activeForConflicts.length; i += 1) {
+    for (let j = i + 1; j < activeForConflicts.length; j += 1) {
+      const s1 = new Date(activeForConflicts[i].start_at).getTime();
+      const e1 = new Date(activeForConflicts[i].end_at).getTime();
+      const s2 = new Date(activeForConflicts[j].start_at).getTime();
+      const e2 = new Date(activeForConflicts[j].end_at).getTime();
       if (s1 < e2 && e1 > s2) {
-        conflictIds.add(sortedEvents[i].id);
-        conflictIds.add(sortedEvents[j].id);
+        conflictIds.add(activeForConflicts[i].id);
+        conflictIds.add(activeForConflicts[j].id);
       }
     }
   }
@@ -753,6 +760,16 @@ function TimeContent() {
                     {s}
                   </Button>
                 ))}
+                <Select
+                  aria-label="Timetable Overlay Filter"
+                  value={calendarOverlay}
+                  onChange={(e) => setCalendarOverlay(e.target.value as typeof calendarOverlay)}
+                  className="h-8 w-40 text-xs"
+                >
+                  <option value="all">All + Timetable Overlay</option>
+                  <option value="academic">Academic Classes Only</option>
+                  <option value="personal">Personal Events Only</option>
+                </Select>
               </div>
             </CardHeader>
 
@@ -1301,9 +1318,35 @@ function TimeContent() {
                 />
               </div>
             </div>
-            <Button type="submit" className="w-full">
-              {editingEvent ? "Update Event" : "Save Event"}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button type="submit" className="flex-1">
+                {editingEvent ? "Save / Reschedule" : "Save Event"}
+              </Button>
+              {editingEvent && (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  onClick={async () => {
+                    const res = await fetch("/api/time", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        kind: "update_event",
+                        id: editingEvent.id,
+                        is_cancelled: !editingEvent.is_cancelled,
+                      }),
+                    });
+                    if (res.ok) {
+                      toast.success(editingEvent.is_cancelled ? "Class restored" : "Class cancelled");
+                      setEventModal(false);
+                      void loadTime();
+                    }
+                  }}
+                >
+                  {editingEvent.is_cancelled ? "Restore" : "Cancel Class"}
+                </Button>
+              )}
+            </div>
           </form>
         </DialogContent>
       </Dialog>

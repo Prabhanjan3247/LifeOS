@@ -73,6 +73,8 @@ const UpdateEventSchema = z.object({
   start_at: z.string().optional(),
   end_at: z.string().optional(),
   location: z.string().max(150).optional(),
+  description: z.string().max(500).optional(),
+  is_cancelled: z.boolean().optional(),
   category: z
     .enum(["general", "exam", "deadline", "interview", "travel", "study", "personal"])
     .optional(),
@@ -325,6 +327,8 @@ export async function POST(req: Request) {
       if (body.start_at !== undefined) updates.start_at = new Date(body.start_at).toISOString();
       if (body.end_at !== undefined) updates.end_at = new Date(body.end_at).toISOString();
       if (body.location !== undefined) updates.location = body.location;
+      if (body.description !== undefined) updates.description = body.description;
+      if (body.is_cancelled !== undefined) updates.is_cancelled = body.is_cancelled;
       if (body.category !== undefined) updates.category = body.category;
 
       if (ctx.isDemo || !ctx.supabase) {

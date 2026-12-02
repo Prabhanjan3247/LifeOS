@@ -1,3 +1,4 @@
+import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { ApiError, handleApiError, ok } from "@/lib/api/http";
 import { normalizeCourseCode } from "@/lib/academic-import/classify";
@@ -16,7 +17,7 @@ import { requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore } from "@/lib/data/demo-store";
 import { getProfile, listTable, recordAuditLog } from "@/lib/data/repository";
 import { getSuggestedTemplateForCourse } from "@/lib/domain/academic";
-import { zonedDateTimeToUtcIso } from "@/lib/utils";
+import { formatDateKeyInTz, zonedDateTimeToUtcIso } from "@/lib/utils";
 import type {
   AcademicImportHistoryItem,
   Assessment,
@@ -38,6 +39,12 @@ const OcrWordSchema = z.object({
   }),
 });
 
+function assertDbOk(res: { error?: { message: string } | null } | null | undefined, action: string) {
+  if (res?.error) {
+    throw new ApiError(500, "DATABASE_WRITE_FAILED", `${action} failed: ${res.error.message}`);
+  }
+}
+
 const PreviewDocSchema = z.object({
   fileId: z.string().min(1),
   fileName: z.string().min(1).max(200),
@@ -45,6 +52,12 @@ const PreviewDocSchema = z.object({
   sizeBytes: z.number().optional(),
   extractedText: z.string().max(120_000),
   words: z.array(OcrWordSchema).max(6000).optional(),
+  tableGrid: z
+    .object({
+      headers: z.array(z.string()),
+      rows: z.array(z.object({ weekday: z.string(), cells: z.array(z.string()) })),
+    })
+    .optional(),
   overallConfidence: z.number().min(0).max(100).optional(),
   isCroppedHint: z.boolean().optional(),
   screenshotDateHint: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -78,6 +91,7 @@ const CommitTimetableSlotSchema = z.object({
   endTime: z.string().regex(/^\d{2}:\d{2}$/),
   courseCode: z.string().min(1).max(30),
   courseTitle: z.string().min(1).max(150),
+  classType: z.enum(["lecture", "lab", "tutorial", "elective"]).default("lecture"),
   facultyNames: z.array(z.string()).default([]),
   location: z.string().max(100).default(""),
   include: z.boolean().default(true),
@@ -132,6 +146,7 @@ const CommitRequestSchema = z.object({
   semesterStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   semesterEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   confirmedRemovedSlotKeys: z.array(z.string()).default([]),
+  electiveConflictsCount: z.number().int().min(0).optional(),
   docTypes: z.array(z.string()).default([]),
   courses: z.array(CommitCourseSchema).default([]),
   timetableSlots: z.array(CommitTimetableSlotSchema).default([]),
@@ -480,10 +495,16 @@ export async function POST(req: Request) {
     const summary = {
       coursesAdded: 0,
       coursesUpdated: 0,
+      coursesMatched: 0,
       attendanceUpdated: 0,
       resultsImported: 0,
       timetableEventsCreated: 0,
       timetableEventsRemoved: 0,
+      classesImported: 0,
+      classesUpdated: 0,
+      electiveConflicts: body.electiveConflictsCount ?? 0,
+      skippedSlots: body.timetableSlots.filter((s) => !s.include).length,
+      verifiedPersistedEvents: 0,
       examsCreated: 0,
       unchangedSkipped: 0,
       warnings: [] as string[],
@@ -573,9 +594,9 @@ export async function POST(req: Request) {
           store.courses.push(createdCourse);
           store.assessments.push(...createdAss);
         } else {
-          await ctx.supabase.from("courses").insert(createdCourse);
+          assertDbOk(await ctx.supabase.from("courses").insert(createdCourse), "Insert course");
           if (createdAss.length > 0) {
-            await ctx.supabase.from("assessments").insert(createdAss);
+            assertDbOk(await ctx.supabase.from("assessments").insert(createdAss), "Insert assessments");
           }
         }
         workingCourses.push(createdCourse);
@@ -638,7 +659,10 @@ export async function POST(req: Request) {
       if (ctx.isDemo || !ctx.supabase) {
         getDemoStore().courseAttendanceSnapshots.push(snapRow);
       } else {
-        await ctx.supabase.from("course_attendance_snapshots").insert(snapRow);
+        assertDbOk(
+          await ctx.supabase.from("course_attendance_snapshots").insert(snapRow),
+          "Insert attendance snapshot"
+        );
       }
       undoSnapshot.createdSnapshotIds.push(snapRow.id);
       summary.attendanceUpdated += 1;
@@ -741,6 +765,9 @@ export async function POST(req: Request) {
 
     // STEP 4: Timetable Recurring Events (bounded strictly between semesterStart and semesterEnd)
     const activeSlots = body.timetableSlots.filter((s) => s.include);
+    const matchedCourseCodesSet = new Set<string>();
+    let workingCalendarEvents = [...calendarEvents];
+
     if (activeSlots.length > 0) {
       if (!body.semesterStart || !body.semesterEnd) {
         throw new ApiError(
@@ -750,11 +777,28 @@ export async function POST(req: Request) {
         );
       }
 
+      // Persist confirmed semester date range if target semester lacked start/end dates
+      if (targetSem.start_date !== body.semesterStart || targetSem.end_date !== body.semesterEnd) {
+        if (ctx.isDemo || !ctx.supabase) {
+          targetSem.start_date = body.semesterStart;
+          targetSem.end_date = body.semesterEnd;
+        } else {
+          assertDbOk(
+            await ctx.supabase
+              .from("semesters")
+              .update({ start_date: body.semesterStart, end_date: body.semesterEnd })
+              .eq("id", targetSem.id)
+              .eq("user_id", ctx.userId),
+            "Update semester dates"
+          );
+        }
+      }
+
       // Remove only explicitly confirmed removed slots
       if (body.confirmedRemovedSlotKeys.length > 0) {
         const remSet = new Set(body.confirmedRemovedSlotKeys);
         const nowIso = new Date().toISOString();
-        const toDeleteIds = calendarEvents
+        const toDeleteIds = workingCalendarEvents
           .filter(
             (e) =>
               e.source === "smart_import" &&
@@ -765,49 +809,54 @@ export async function POST(req: Request) {
           )
           .map((e) => e.id);
         if (toDeleteIds.length > 0) {
+          const delSet = new Set(toDeleteIds);
           if (ctx.isDemo || !ctx.supabase) {
-            const delSet = new Set(toDeleteIds);
             getDemoStore().calendarEvents = getDemoStore().calendarEvents.filter(
               (e) => !delSet.has(e.id)
             );
           } else {
-            await ctx.supabase.from("calendar_events").delete().in("id", toDeleteIds).eq("user_id", ctx.userId);
+            assertDbOk(
+              await ctx.supabase
+                .from("calendar_events")
+                .delete()
+                .in("id", toDeleteIds)
+                .eq("user_id", ctx.userId),
+              "Delete removed timetable slots"
+            );
           }
+          workingCalendarEvents = workingCalendarEvents.filter((e) => !delSet.has(e.id));
           summary.timetableEventsRemoved += toDeleteIds.length;
         }
       }
 
       for (const slot of activeSlots) {
-        const existingForSlot = calendarEvents.filter(
-          (e) => e.source === "smart_import" && e.timetable_slot_key === slot.slotKey
+        if (findOrMatchCourse(slot.courseCode)) {
+          matchedCourseCodesSet.add(normalizeCourseCode(slot.courseCode));
+        }
+
+        const existingForSlot = workingCalendarEvents.filter(
+          (e) =>
+            e.source === "smart_import" &&
+            e.timetable_slot_key === slot.slotKey &&
+            !e.is_cancelled
         );
-        const alreadySameCourse =
-          existingForSlot.length > 0 &&
-          normalizeCourseCode(existingForSlot[0].course_code || "") ===
-            normalizeCourseCode(slot.courseCode);
+        const expectedTitle = `${slot.courseCode.toUpperCase()} — ${slot.courseTitle}`;
+        const expectedFaculty = slot.facultyNames.join(", ").trim();
+        const sampleEv = existingForSlot[0];
+        const sampleFaculty =
+          (sampleEv?.description || "")
+            .split("\n")
+            .find((l) => l.startsWith("Faculty:"))
+            ?.replace("Faculty:", "")
+            .trim() || "";
 
-        if (alreadySameCourse) {
-          summary.unchangedSkipped += 1;
-          continue;
-        }
-
-        // If slot course changed on future events, replace non-cancelled future imported instances cleanly
-        if (existingForSlot.length > 0) {
-          const nowIso = new Date().toISOString();
-          const replaceIds = existingForSlot
-            .filter((e) => e.start_at >= nowIso && !e.is_cancelled)
-            .map((e) => e.id);
-          if (replaceIds.length > 0) {
-            if (ctx.isDemo || !ctx.supabase) {
-              const repSet = new Set(replaceIds);
-              getDemoStore().calendarEvents = getDemoStore().calendarEvents.filter(
-                (e) => !repSet.has(e.id)
-              );
-            } else {
-              await ctx.supabase.from("calendar_events").delete().in("id", replaceIds).eq("user_id", ctx.userId);
-            }
-          }
-        }
+        const alreadyExactMatch =
+          Boolean(sampleEv) &&
+          normalizeCourseCode(sampleEv.course_code || "") ===
+            normalizeCourseCode(slot.courseCode) &&
+          sampleEv.title === expectedTitle &&
+          (sampleEv.location || "").trim() === (slot.location || "").trim() &&
+          sampleFaculty === expectedFaculty;
 
         const expanded = expandWeeklyTimetableEvents({
           userId: ctx.userId,
@@ -829,25 +878,74 @@ export async function POST(req: Request) {
           timezone,
         });
 
-        // Deduplicate against already-present dates/starts
+        let slotWasUpdated = false;
+        if (existingForSlot.length > 0 && !alreadyExactMatch) {
+          // Slot details (course, title, faculty, or classroom) changed -> replace future non-cancelled instances cleanly
+          const nowIso = new Date().toISOString();
+          const replaceIds = existingForSlot
+            .filter((e) => e.start_at >= nowIso && !e.is_cancelled)
+            .map((e) => e.id);
+          if (replaceIds.length > 0) {
+            const repSet = new Set(replaceIds);
+            if (ctx.isDemo || !ctx.supabase) {
+              getDemoStore().calendarEvents = getDemoStore().calendarEvents.filter(
+                (e) => !repSet.has(e.id)
+              );
+            } else {
+              assertDbOk(
+                await ctx.supabase
+                  .from("calendar_events")
+                  .delete()
+                  .in("id", replaceIds)
+                  .eq("user_id", ctx.userId),
+                "Replace updated timetable slots"
+              );
+            }
+            workingCalendarEvents = workingCalendarEvents.filter((e) => !repSet.has(e.id));
+            slotWasUpdated = true;
+          }
+        }
+
+        // Deduplicate against remaining non-deleted events using local timezone date keys
         const existingSignatures = new Set(
-          calendarEvents.map((e) => `${e.source || ""}:${e.timetable_slot_key || ""}:${e.start_at.slice(0, 10)}`)
+          workingCalendarEvents.map(
+            (e) =>
+              `${e.source || ""}:${e.timetable_slot_key || ""}:${formatDateKeyInTz(e.start_at, timezone)}`
+          )
         );
         const freshEvents = expanded.filter(
           (ev) =>
-            !existingSignatures.has(`${ev.source}:${ev.timetable_slot_key}:${ev.start_at.slice(0, 10)}`)
+            !existingSignatures.has(
+              `${ev.source}:${ev.timetable_slot_key}:${formatDateKeyInTz(ev.start_at, timezone)}`
+            )
         );
 
         if (freshEvents.length > 0) {
           if (ctx.isDemo || !ctx.supabase) {
             getDemoStore().calendarEvents.push(...freshEvents);
           } else {
-            await ctx.supabase.from("calendar_events").insert(freshEvents);
+            for (let i = 0; i < freshEvents.length; i += 100) {
+              const chunk = freshEvents.slice(i, i + 100);
+              assertDbOk(
+                await ctx.supabase.from("calendar_events").insert(chunk),
+                "Insert timetable calendar events"
+              );
+            }
           }
+          workingCalendarEvents.push(...freshEvents);
           undoSnapshot.createdEventIds.push(...freshEvents.map((e) => e.id));
           summary.timetableEventsCreated += freshEvents.length;
+          if (slotWasUpdated) {
+            summary.classesUpdated += 1;
+          } else {
+            summary.classesImported += 1;
+          }
+        } else if (alreadyExactMatch) {
+          summary.unchangedSkipped += 1;
         }
       }
+
+      summary.coursesMatched = matchedCourseCodesSet.size;
     }
 
     // STEP 5: Exams & Revision Tasks
@@ -883,7 +981,7 @@ export async function POST(req: Request) {
       if (ctx.isDemo || !ctx.supabase) {
         getDemoStore().calendarEvents.push(examEvent);
       } else {
-        await ctx.supabase.from("calendar_events").insert(examEvent);
+        assertDbOk(await ctx.supabase.from("calendar_events").insert(examEvent), "Insert exam event");
       }
       undoSnapshot.createdEventIds.push(examEvent.id);
       summary.examsCreated += 1;
@@ -903,11 +1001,21 @@ export async function POST(req: Request) {
         if (ctx.isDemo || !ctx.supabase) {
           getDemoStore().tasks.push(revTask);
         } else {
-          await ctx.supabase.from("tasks").insert(revTask);
+          assertDbOk(await ctx.supabase.from("tasks").insert(revTask), "Insert revision task");
         }
         undoSnapshot.createdTaskIds.push(revTask.id);
       }
     }
+
+    // Re-read saved calendar events to guarantee real DB retrieval before reporting success
+    const verifiedCalendarEvents = await listTable<CalendarEvent>(
+      ctx,
+      "calendar_events",
+      (s) => s.calendarEvents
+    );
+    summary.verifiedPersistedEvents = verifiedCalendarEvents.filter(
+      (e) => e.source === "smart_import" && !e.is_cancelled
+    ).length;
 
     const historyRow: AcademicImportHistoryItem = {
       id: crypto.randomUUID(),
@@ -923,7 +1031,18 @@ export async function POST(req: Request) {
     if (ctx.isDemo || !ctx.supabase) {
       getDemoStore().academicImportHistory.unshift(historyRow);
     } else {
-      await ctx.supabase.from("academic_import_history").insert(historyRow);
+      assertDbOk(
+        await ctx.supabase.from("academic_import_history").insert(historyRow),
+        "Insert import history"
+      );
+    }
+
+    try {
+      revalidatePath("/academics");
+      revalidatePath("/time");
+      revalidatePath("/dashboard");
+    } catch {
+      // ignore outside Next request context (e.g. Vitest)
     }
 
     await recordAuditLog(ctx, {
@@ -935,9 +1054,12 @@ export async function POST(req: Request) {
         docTypes: body.docTypes,
         coursesAdded: summary.coursesAdded,
         coursesUpdated: summary.coursesUpdated,
+        classesImported: summary.classesImported,
+        classesUpdated: summary.classesUpdated,
         attendanceUpdated: summary.attendanceUpdated,
         resultsImported: summary.resultsImported,
         timetableEventsCreated: summary.timetableEventsCreated,
+        verifiedPersistedEvents: summary.verifiedPersistedEvents,
         examsCreated: summary.examsCreated,
       },
     });

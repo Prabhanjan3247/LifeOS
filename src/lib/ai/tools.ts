@@ -17,7 +17,13 @@ import {
   MIN_RAG_RELEVANCE_THRESHOLD,
 } from "@/lib/domain/rag";
 import { wrapUntrustedDocumentForPrompt } from "@/lib/security/sanitize";
-import { formatCurrencyMinor, getCurrentMonthKey, parseToMinorUnits } from "@/lib/utils";
+import {
+  formatCurrencyMinor,
+  formatDateKeyInTz,
+  formatTimeInTz,
+  getCurrentMonthKey,
+  parseToMinorUnits,
+} from "@/lib/utils";
 import type {
   Assessment,
   AttendanceRecord,
@@ -340,7 +346,7 @@ export function runDeterministicLifeAiQuery(
 
   // Domain intent detection (prompt first, inheriting from prior turn on follow-up)
   const financeRegex = /spend|spent|expense|food|grocer|travel|budget|income|savings|money|subscription|renew|how much/;
-  const scheduleRegex = /deadline|task|event|schedule|upcoming|study|plan|week|calendar|exam/;
+  const scheduleRegex = /deadline|task|event|schedule|upcoming|study|plan|week|calendar|exam|class|classes|timetable|free\s*period|lecture|lab|faculty|tomorrow|today/;
   const academicRegex = /sgpa|cgpa|grade|marks|attendance|course|isa|esa/;
   const habitRegex = /habit|streak|weekly|progress|routine/;
   const careerRegex = /resume|job|jd|skill|career|interview|eligibility/;
@@ -539,13 +545,43 @@ export function runDeterministicLifeAiQuery(
     }
   }
 
-  // 2. Tasks, Deadlines & Calendar Events
+  // 2. Tasks, Deadlines, Class Timetable & Calendar Events
   if (useSchedule) {
     const now = Date.now();
-    const upcomingEvents = snapshot.calendarEvents
+    const todayYmd = formatDateKeyInTz(new Date(now), tz);
+    const activeCalendarEvents = snapshot.calendarEvents.filter((e) => !e.is_cancelled);
+
+    const upcomingEvents = activeCalendarEvents
       .filter((e) => new Date(e.end_at).getTime() >= now)
       .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime())
-      .slice(0, 5);
+      .slice(0, 6);
+
+    const importedClassEvents = activeCalendarEvents.filter(
+      (e) => e.source === "smart_import" && Boolean(e.timetable_slot_key)
+    );
+    const todaysClasses = importedClassEvents
+      .filter((e) => formatDateKeyInTz(e.start_at, tz) === todayYmd)
+      .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
+
+    const freePeriodsToday: string[] = [];
+    for (let i = 0; i + 1 < todaysClasses.length; i += 1) {
+      const gapMins = Math.round(
+        (new Date(todaysClasses[i + 1].start_at).getTime() -
+          new Date(todaysClasses[i].end_at).getTime()) /
+          60_000
+      );
+      if (gapMins >= 25) {
+        freePeriodsToday.push(
+          `${formatTimeInTz(todaysClasses[i].end_at, tz, locale)}–${formatTimeInTz(todaysClasses[i + 1].start_at, tz, locale)} (${gapMins}m)`
+        );
+      }
+    }
+
+    const nextClass =
+      importedClassEvents
+        .filter((e) => new Date(e.start_at).getTime() > now)
+        .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime())[0] ?? null;
+
     const pendingTasks = snapshot.tasks
       .filter((t) => t.status !== "done")
       .sort((a, b) => (a.due_at || "9999").localeCompare(b.due_at || "9999"))
@@ -554,8 +590,8 @@ export function runDeterministicLifeAiQuery(
     toolsUsed.push({
       tool: "get_upcoming_events",
       mode: "read_only",
-      input: { limit: 5 },
-      outputSummary: `${upcomingEvents.length} upcoming events`,
+      input: { limit: 6 },
+      outputSummary: `${upcomingEvents.length} upcoming events (${todaysClasses.length} classes today)`,
     });
     toolsUsed.push({
       tool: "get_pending_tasks",
@@ -564,10 +600,37 @@ export function runDeterministicLifeAiQuery(
       outputSummary: `${pendingTasks.length} pending tasks`,
     });
 
+    if (importedClassEvents.length > 0) {
+      if (todaysClasses.length > 0) {
+        sections.push(
+          `**Today's Class Timetable (${todayYmd}, ${tz}):**\n${todaysClasses
+            .map(
+              (c) =>
+                `- **${c.title}** — ${formatTimeInTz(c.start_at, tz, locale)}–${formatTimeInTz(c.end_at, tz, locale)}` +
+                (c.location ? ` @ ${c.location}` : "")
+            )
+            .join("\n")}` +
+            (freePeriodsToday.length > 0
+              ? `\n- **Free Periods Today:** ${freePeriodsToday.join(", ")}`
+              : "")
+        );
+      } else {
+        sections.push(
+          `**Class Timetable:** No classes scheduled today (${todayYmd}).` +
+            (nextClass
+              ? ` Next upcoming class is **${nextClass.title}** on ${formatDateKeyInTz(nextClass.start_at, tz)} at ${formatTimeInTz(nextClass.start_at, tz, locale)}.`
+              : "")
+        );
+      }
+    }
+
     if (upcomingEvents.length > 0) {
       sections.push(
         `**Upcoming Calendar Events:**\n${upcomingEvents
-          .map((e) => `- **${e.title}** (${e.category}) — ${e.start_at.slice(0, 10)}${e.location ? ` @ ${e.location}` : ""}`)
+          .map(
+            (e) =>
+              `- **${e.title}** (${e.source === "smart_import" ? "Class" : e.category}) — ${formatDateKeyInTz(e.start_at, tz)} ${formatTimeInTz(e.start_at, tz, locale)}${e.location ? ` @ ${e.location}` : ""}`
+          )
           .join("\n")}`
       );
     }

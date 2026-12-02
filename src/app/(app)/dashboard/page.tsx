@@ -26,7 +26,10 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { computeTimetableInsights } from "@/components/academics/timetable-insights";
+import {
+  computeTimetableInsights,
+  extractFacultyFromEventDescription,
+} from "@/components/academics/timetable-insights";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -502,25 +505,48 @@ export default function DashboardPage() {
                   <CardContent className="space-y-2.5 text-xs">
                     {timetableInsights.todaysClasses.length > 0 ? (
                       <div className="space-y-1.5">
-                        {timetableInsights.todaysClasses.slice(0, 4).map((cls) => (
-                          <div key={cls.id} className="flex items-center justify-between rounded-lg border border-border px-2.5 py-1.5">
-                            <span className="font-medium truncate">{cls.title}</span>
-                            <span className="font-mono text-[11px] text-primary shrink-0">
-                              {formatTimeInTz(cls.start_at, timezone, locale)}
-                            </span>
+                        {timetableInsights.todaysClasses.slice(0, 4).map((cls) => {
+                          const faculty = extractFacultyFromEventDescription(cls.description);
+                          return (
+                            <div key={cls.id} className="flex items-center justify-between gap-2 rounded-lg border border-border px-2.5 py-1.5">
+                              <div className="min-w-0">
+                                <div className="font-medium truncate">{cls.title}</div>
+                                {faculty && (
+                                  <div className="text-[10px] text-muted-foreground truncate">{faculty}</div>
+                                )}
+                              </div>
+                              <span className="font-mono text-[11px] text-primary shrink-0">
+                                {formatTimeInTz(cls.start_at, timezone, locale)}–{formatTimeInTz(cls.end_at, timezone, locale)}
+                              </span>
+                            </div>
+                          );
+                        })}
+                        {timetableInsights.nextClass && (
+                          <div className="text-[11px] text-muted-foreground">
+                            Next up: <strong>{timetableInsights.nextClass.title}</strong> at{" "}
+                            {formatTimeInTz(timetableInsights.nextClass.start_at, timezone, locale)}
                           </div>
-                        ))}
+                        )}
                       </div>
                     ) : (
                       <div className="rounded-lg border border-dashed border-border p-3 text-center space-y-1.5">
                         <p className="text-muted-foreground">
-                          {timetableInsights.nextClass
-                            ? `Next class: ${timetableInsights.nextClass.title} (${formatRelativeDate(timetableInsights.nextClass.start_at, timezone, locale)})`
-                            : "No timetable screenshots imported yet."}
+                          {timetableInsights.hasTimetableImported ? (
+                            <>
+                              <strong>No classes today.</strong>
+                              {timetableInsights.nextClass
+                                ? ` Next class: ${timetableInsights.nextClass.title} (${formatRelativeDate(timetableInsights.nextClass.start_at, timezone, locale)} at ${formatTimeInTz(timetableInsights.nextClass.start_at, timezone, locale)})`
+                                : ""}
+                            </>
+                          ) : (
+                            "No timetable screenshots imported yet."
+                          )}
                         </p>
-                        <Button size="sm" variant="outline" asChild className="h-7 text-[11px]">
-                          <Link href="/academics?tab=smart_import">Import PESU Timetable</Link>
-                        </Button>
+                        {!timetableInsights.hasTimetableImported && (
+                          <Button size="sm" variant="outline" asChild className="h-7 text-[11px]">
+                            <Link href="/academics?tab=smart_import">Import PESU Timetable</Link>
+                          </Button>
+                        )}
                       </div>
                     )}
                     {timetableInsights.freePeriods.length > 0 && (

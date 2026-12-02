@@ -20,7 +20,11 @@ import { POST as demoAuthPost } from "@/app/api/auth/demo/route";
 import { POST as importPost } from "@/app/api/academics/import/route";
 import { GET as academicsGet } from "@/app/api/academics/route";
 import { POST as automationsPost } from "@/app/api/automations/route";
+import { POST as timePost } from "@/app/api/time/route";
+import { runDeterministicLifeAiQuery } from "@/lib/ai/tools";
+import { requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore, resetDemoStore } from "@/lib/data/demo-store";
+import { loadFullSnapshot } from "@/lib/data/repository";
 
 describe("Academic Smart Import API Idempotency, Partial Protection & Safe Undo", () => {
   beforeEach(async () => {
@@ -271,5 +275,119 @@ describe("Academic Smart Import API Idempotency, Partial Protection & Safe Undo"
     ).json();
     expect(eval2.ok).toBe(true);
     expect(eval2.data.executedRuns).toBe(0);
+
+    // 9. Re-import updates faculty/room cleanly, preserves personal events & allows cancelling a class + LifeAI schedule awareness
+    const personalEventCountBefore = store.calendarEvents.filter(
+      (e) => e.source !== "smart_import"
+    ).length;
+
+    const firstImport = await (
+      await importPost(
+        new Request("http://localhost/api/academics/import", {
+          method: "POST",
+          body: JSON.stringify({
+            kind: "commit",
+            userAuthorizedImport: true,
+            targetSemesterId: semId,
+            semesterStart: "2026-12-01",
+            semesterEnd: "2026-12-28",
+            docTypes: ["timetable"],
+            timetableSlots: [
+              {
+                slotKey: "sem-5:Wednesday:08:00-09:00",
+                weekday: "Wednesday",
+                weekdayIndex: 3,
+                startTime: "08:00",
+                endTime: "09:00",
+                courseCode: "UE23CS302",
+                courseTitle: "Database Management Systems",
+                classType: "lecture",
+                facultyNames: ["Prof. Old"],
+                location: "M-101",
+                include: true,
+              },
+            ],
+          }),
+        })
+      )
+    ).json();
+    expect(firstImport.ok).toBe(true);
+    expect(firstImport.data.summary.classesImported).toBe(1);
+
+    const updatedImport = await (
+      await importPost(
+        new Request("http://localhost/api/academics/import", {
+          method: "POST",
+          body: JSON.stringify({
+            kind: "commit",
+            userAuthorizedImport: true,
+            targetSemesterId: semId,
+            semesterStart: "2026-12-01",
+            semesterEnd: "2026-12-28",
+            docTypes: ["timetable"],
+            timetableSlots: [
+              {
+                slotKey: "sem-5:Wednesday:08:00-09:00",
+                weekday: "Wednesday",
+                weekdayIndex: 3,
+                startTime: "08:00",
+                endTime: "09:00",
+                courseCode: "UE23CS302",
+                courseTitle: "Database Management Systems",
+                classType: "lecture",
+                facultyNames: ["Prof. Updated"],
+                location: "M-305",
+                include: true,
+              },
+            ],
+          }),
+        })
+      )
+    ).json();
+    expect(updatedImport.ok).toBe(true);
+    expect(updatedImport.data.summary.classesUpdated).toBe(1);
+    expect(
+      store.calendarEvents.filter((e) => e.source !== "smart_import").length
+    ).toBe(personalEventCountBefore);
+
+    const nowIso = new Date().toISOString();
+    const wedClass = store.calendarEvents.find(
+      (e) =>
+        e.timetable_slot_key === "sem-5:Wednesday:08:00-09:00" &&
+        e.start_at >= nowIso
+    );
+    expect(wedClass).toBeDefined();
+    expect(wedClass?.location).toBe("M-305");
+    expect(wedClass?.description).toContain("Prof. Updated");
+
+    // Cancel one class via /api/time and verify LifeAI schedule awareness
+    const cancelRes = await timePost(
+      new Request("http://localhost/api/time", {
+        method: "POST",
+        body: JSON.stringify({
+          kind: "update_event",
+          id: wedClass!.id,
+          is_cancelled: true,
+        }),
+      })
+    );
+    expect(cancelRes.status).toBe(200);
+    expect(store.calendarEvents.find((e) => e.id === wedClass!.id)?.is_cancelled).toBe(true);
+
+    const ctx = await requireAuthContext("ai:post");
+    const snap = await loadFullSnapshot(ctx);
+    const aiTimetableReply = runDeterministicLifeAiQuery("What classes do I have today?", snap);
+    expect(aiTimetableReply.toolsUsed.some((t) => t.tool === "get_upcoming_events")).toBe(true);
+    expect(aiTimetableReply.answer).toMatch(/Class Timetable|UE23CS302/i);
+
+    // Unauthenticated isolation check
+    mockCookies.clear();
+    const unauthGet = await importPost(
+      new Request("http://localhost/api/academics/import", {
+        method: "POST",
+        body: JSON.stringify({ kind: "preview", documents: [] }),
+      })
+    );
+    expect(unauthGet.status).toBe(401);
   });
 });
