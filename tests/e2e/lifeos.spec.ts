@@ -262,12 +262,14 @@ test.describe("LifeOS 2.0 Horizon end-to-end verification", () => {
     await expect(page.getByText(/AcademicOS Class/i).first()).toBeVisible({ timeout: 10_000 });
     await page.keyboard.press("Escape");
 
-    // LifeAI: empty-conversation suggestions, greeting fast-path, historical, context follow-up, Weekly Review
+    // LifeAI: empty-conversation suggestions, immediate activation on first send, greeting fast-path, historical, context follow-up, Weekly Review
     await nav.getByRole("link", { name: "LifeAI" }).click();
     await expect(page).toHaveURL(/\/ai/);
     await page.getByRole("button", { name: /New Chat/i }).click();
     await page.getByRole("button", { name: "How much did I spend on food in November 2026?" }).first().click();
     await expect(page.getByText(/Food & Dining \(2026-11\)/i)).toBeVisible();
+    await expect(page).toHaveURL(/\/ai\?conversationId=/);
+    await expect(page.getByText(/Welcome to LifeAI/i)).toHaveCount(0);
 
     const aiInput = page.getByPlaceholder(/Ask LifeAI/i);
     await aiInput.fill("And in October 2026?");
@@ -281,7 +283,7 @@ test.describe("LifeOS 2.0 Horizon end-to-end verification", () => {
     await page.getByRole("button", { name: /Weekly Review/i }).click();
     await expect(page.getByText(/Weekly & Monthly Personal Analytics/i)).toBeVisible();
 
-    // Settings: Defaults to Profile, dedicated sections for Appearance (12 themes + Teal HEX sync), LifeAI Draft vs Saved & Automations
+    // Settings: Defaults to Profile, dedicated sections for Appearance (12 themes + Teal HEX sync), Connected Apps Marketplace, LifeAI Draft vs Saved & Automations
     await nav.getByRole("link", { name: "Settings" }).click();
     await expect(page).toHaveURL(/\/settings/);
     await expect(page.getByText(/Profile & Regional Settings/i)).toBeVisible();
@@ -294,6 +296,18 @@ test.describe("LifeOS 2.0 Horizon end-to-end verification", () => {
     await expect(page.getByText(/Active Accent:/i)).toContainText("#2DD4BF");
     await page.getByTestId("theme-card-horizon").click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "horizon");
+
+    await settingsNav.getByRole("button", { name: "Imports & Integrations" }).click();
+    await expect(page.getByText(/Imports & Integrations Center/i)).toBeVisible();
+    const gcalCard = page.getByTestId("connector-card-google_calendar");
+    await expect(gcalCard).toBeVisible();
+    await gcalCard.getByRole("button", { name: /Connect \(Demo Sandbox\)/i }).click();
+    await expect(gcalCard.getByText("Connected", { exact: true })).toBeVisible();
+    await expect(gcalCard.getByRole("button", { name: /Sync Now/i })).toBeVisible();
+    await page.getByRole("button", { name: /Integration Permissions/i }).click();
+    await expect(page.getByText(/Allow LifeAI to read authorized content/i).first()).toBeVisible();
+    await page.getByRole("button", { name: /Synchronization History/i }).click();
+    await expect(page.getByText(/Recent Sync Runs/i)).toBeVisible();
 
     await settingsNav.getByRole("button", { name: "LifeAI" }).click();
     await expect(page.getByText(/LifeAI Configuration/i)).toBeVisible();

@@ -48,6 +48,14 @@ import type {
   UserProfile,
   VaultDocument,
 } from "@/types/lifeos";
+import type {
+  IntegrationAuditLog,
+  IntegrationConnection,
+  IntegrationCredentialRecord,
+  IntegrationExternalMapping,
+  IntegrationSyncCursor,
+  IntegrationSyncJob,
+} from "@/lib/connectors/types";
 
 export interface DemoStoreState {
   profile: UserProfile;
@@ -86,6 +94,12 @@ export interface DemoStoreState {
   auditLogs: AuditLogItem[];
   automationRules: AutomationRule[];
   automationRuns: AutomationRun[];
+  integrationConnections: IntegrationConnection[];
+  integrationCredentials: IntegrationCredentialRecord[];
+  integrationSyncCursors: IntegrationSyncCursor[];
+  integrationExternalMappings: IntegrationExternalMapping[];
+  integrationSyncJobs: IntegrationSyncJob[];
+  integrationAuditLogs: IntegrationAuditLog[];
 }
 
 function dateOnlyDaysFromNow(days: number, timezone: string = "Asia/Kolkata"): string {
@@ -1107,6 +1121,12 @@ function createInitialDemoState(): DemoStoreState {
       },
     ],
     automationRuns: [],
+    integrationConnections: [],
+    integrationCredentials: [],
+    integrationSyncCursors: [],
+    integrationExternalMappings: [],
+    integrationSyncJobs: [],
+    integrationAuditLogs: [],
   };
 }
 

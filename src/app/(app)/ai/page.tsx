@@ -158,16 +158,19 @@ export default function LifeAiPage() {
 
   const abortControllerRef = React.useRef<AbortController | null>(null);
   const chatScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const userStartedChatRef = React.useRef(false);
 
-  const loadConversations = React.useCallback(async (convId?: string | null) => {
+  const loadConversations = React.useCallback(async (convId?: string | null, force = false) => {
     try {
       const query = convId ? `?conversationId=${encodeURIComponent(convId)}` : "";
-      const res = await fetch(`/api/ai${query}`);
+      const res = await fetch(`/api/ai${query}`, { cache: "no-store" });
       const json = await res.json();
       if (!json.ok) return;
       setConfiguredProvider(json.data.configuredProvider || "none");
       if (json.data.aiConfig) setAiConfig(json.data.aiConfig);
       setConversations(json.data.conversations || []);
+      // Do not clobber an active user-initiated chat if initial background history resolves late
+      if (!force && userStartedChatRef.current) return;
       setActiveConvId(json.data.activeConversationId ?? null);
 
       const msgs = (json.data.messages || []) as AiMessage[];
@@ -203,9 +206,15 @@ export default function LifeAiPage() {
   }, [turns, streamingStatus]);
 
   function startNewConversation() {
+    userStartedChatRef.current = true;
     setActiveConvId(null);
     setTurns([]);
     setInput("");
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("conversationId");
+      window.history.replaceState({}, "", url.toString());
+    }
   }
 
   function stopStreaming() {
@@ -270,6 +279,7 @@ export default function LifeAiPage() {
   async function sendPrompt(promptText: string, options?: { regenerate?: boolean }) {
     const trimmed = promptText.trim();
     if (!trimmed || sending) return;
+    userStartedChatRef.current = true;
 
     const assistantTurnId = crypto.randomUUID();
     if (options?.regenerate) {
@@ -338,15 +348,28 @@ export default function LifeAiPage() {
 
         while (true) {
           const { value, done } = await reader.read();
-          if (done) break;
-          sseBuffer += decoder.decode(value, { stream: true });
+          if (value) {
+            sseBuffer += decoder.decode(value, { stream: !done });
+          } else if (done) {
+            sseBuffer += decoder.decode();
+          }
+          if (done && sseBuffer.trim() && !sseBuffer.endsWith("\n\n")) {
+            sseBuffer += "\n\n";
+          }
           const { events, rest } = extractSseBlocks(sseBuffer);
           sseBuffer = rest;
 
           for (const evt of events) {
             const payload = JSON.parse(evt.data);
             if (evt.event === "meta") {
-              if (payload.conversationId) setActiveConvId(payload.conversationId);
+              if (payload.conversationId) {
+                setActiveConvId(payload.conversationId);
+                if (typeof window !== "undefined") {
+                  const url = new URL(window.location.href);
+                  url.searchParams.set("conversationId", payload.conversationId);
+                  window.history.replaceState({}, "", url.toString());
+                }
+              }
               if (payload.createdConversation) {
                 setConversations((prev) => [
                   payload.createdConversation as AiConversation,
@@ -363,6 +386,15 @@ export default function LifeAiPage() {
                 )
               );
             } else if (evt.event === "done") {
+              if (payload.conversationId) {
+                setActiveConvId(payload.conversationId);
+              }
+              if (payload.createdConversation) {
+                setConversations((prev) => [
+                  payload.createdConversation as AiConversation,
+                  ...prev.filter((c) => c.id !== payload.createdConversation.id),
+                ]);
+              }
               const proposals = (payload.proposals || []) as ApprovalRequest[];
               setProposalEdits((prev) => ({
                 ...prev,
@@ -417,6 +449,7 @@ export default function LifeAiPage() {
               toast.error(payload.message || "Streaming error occurred");
             }
           }
+          if (done) break;
         }
       } else {
         const json = await res.json();
@@ -425,7 +458,20 @@ export default function LifeAiPage() {
           setTurns((prev) => prev.filter((t) => t.id !== assistantTurnId));
           return;
         }
-        if (json.data.conversationId) setActiveConvId(json.data.conversationId);
+        if (json.data.conversationId) {
+          setActiveConvId(json.data.conversationId);
+          if (typeof window !== "undefined") {
+            const url = new URL(window.location.href);
+            url.searchParams.set("conversationId", json.data.conversationId);
+            window.history.replaceState({}, "", url.toString());
+          }
+        }
+        if (json.data.createdConversation) {
+          setConversations((prev) => [
+            json.data.createdConversation as AiConversation,
+            ...prev.filter((c) => c.id !== json.data.createdConversation.id),
+          ]);
+        }
         const proposals = (json.data.proposals || []) as ApprovalRequest[];
         setProposalEdits((prev) => ({ ...prev, ...buildInitialProposalEdits(proposals) }));
         setTurns((prev) =>
@@ -619,7 +665,7 @@ export default function LifeAiPage() {
           <Button size="sm" variant="outline" onClick={startNewConversation}>
             <MessageSquarePlus className="h-3.5 w-3.5" /> New Chat
           </Button>
-          <Button size="sm" variant="outline" onClick={() => void loadConversations(activeConvId)}>
+          <Button size="sm" variant="outline" onClick={() => void loadConversations(activeConvId, true)}>
             <RefreshCw className="h-3.5 w-3.5" /> Refresh
           </Button>
         </div>
@@ -704,7 +750,7 @@ export default function LifeAiPage() {
                       <>
                         <button
                           type="button"
-                          onClick={() => void loadConversations(c.id)}
+                          onClick={() => void loadConversations(c.id, true)}
                           className="flex-1 truncate text-left"
                         >
                           {c.title}

@@ -14,6 +14,10 @@ import {
 } from "@/lib/ai/gemini-tools";
 import { getAiProviderAdapter } from "@/lib/ai/provider";
 import { runDeterministicLifeAiQuery } from "@/lib/ai/tools";
+import {
+  loadConnectorAiRuntime,
+  runDeterministicConnectorIntent,
+} from "@/lib/ai/connector-tools";
 import { requireAuthContext, type AuthContext } from "@/lib/auth/session";
 import { getDemoStore } from "@/lib/data/demo-store";
 import { listTable, loadFullSnapshot, recordAuditLog } from "@/lib/data/repository";
@@ -296,18 +300,47 @@ export async function POST(req: Request) {
       abortSignal?: AbortSignal;
     }) => {
       const isGreeting = isSimpleGreetingOrGeneralChat(message);
+      const connectorRuntime = await loadConnectorAiRuntime(ctx, snapshot);
+      const authorizedProviders = new Set(
+        connectorRuntime.connections
+          .filter((c) => c.status === "connected" && c.allow_ai_access)
+          .map((c) => c.provider_id)
+      );
+
+      const executeDeterministicWithConnectors = async () => {
+        const deterministic = runDeterministicLifeAiQuery(message, snapshot, recentUserTurns);
+        const connectorSections = await runDeterministicConnectorIntent({
+          prompt: message,
+          runtime: connectorRuntime,
+          toolsUsed: deterministic.toolsUsed,
+          citations: deterministic.citations,
+          proposals: deterministic.proposals,
+        });
+        let finalReply = deterministic.answer;
+        if (connectorSections.length > 0) {
+          const genericEmpty = finalReply.startsWith(
+            "I checked your LifeOS workspace using read-only tools and could not find matching records"
+          );
+          finalReply = genericEmpty
+            ? connectorSections.join("\n\n")
+            : `${finalReply}\n\n${connectorSections.join("\n\n")}`;
+        }
+        return { deterministic, finalReply };
+      };
 
       if (useGemini && creds.apiKey) {
         const adapter = getAiProviderAdapter("gemini");
         const relevantTools = selectRelevantGeminiTools(
           message,
           recentUserTurns,
-          creds.modulePermissions
+          creds.modulePermissions,
+          authorizedProviders
         );
         const runner = createGeminiToolRunner({
           snapshot,
           shareSensitiveContext: creds.shareSensitiveContext,
           modulePermissions: creds.modulePermissions,
+          connectorRuntime,
         });
 
         const systemInstruction = buildCompactSystemInstruction({
@@ -359,13 +392,13 @@ export async function POST(req: Request) {
           };
         }
 
-        const deterministic = runDeterministicLifeAiQuery(message, snapshot, recentUserTurns);
+        const { deterministic, finalReply } = await executeDeterministicWithConnectors();
         const proposals = await persistProposals(ctx, deterministic.proposals, nowIso);
         const fallbackBanner = execResult.fallbackReason
           ? `> *Gemini fallback notice: ${execResult.fallbackReason} Executed locally.*\n\n`
           : "";
         return {
-          reply: `${fallbackBanner}${deterministic.answer}`,
+          reply: `${fallbackBanner}${finalReply}`,
           providerUsed: "deterministic-fallback",
           modelUsed: "deterministic",
           fallbackReason: execResult.fallbackReason,
@@ -380,7 +413,7 @@ export async function POST(req: Request) {
       if (isGreeting) {
         return {
           reply:
-            "Hi! I'm **LifeAI** running locally in **Deterministic Mode** (zero tokens used). Ask about expenses, SGPA, Required ESA, attendance recovery, schedules, notes, or say e.g. *\"Log ₹450 expense at Cafe Coffee Day\"*.",
+            "Hi! I'm **LifeAI** running locally in **Deterministic Mode** (zero tokens used). Ask about expenses, SGPA, Required ESA, attendance recovery, schedules, notes, connected apps, or say e.g. *\"Log ₹450 expense at Cafe Coffee Day\"*.",
           providerUsed: "deterministic",
           modelUsed: "deterministic",
           fallbackReason: budgetExceeded
@@ -394,10 +427,10 @@ export async function POST(req: Request) {
         };
       }
 
-      const deterministic = runDeterministicLifeAiQuery(message, snapshot, recentUserTurns);
+      const { deterministic, finalReply } = await executeDeterministicWithConnectors();
       const proposals = await persistProposals(ctx, deterministic.proposals, nowIso);
       return {
-        reply: deterministic.answer,
+        reply: finalReply,
         providerUsed: "deterministic",
         modelUsed: "deterministic",
         fallbackReason: budgetExceeded
@@ -498,6 +531,7 @@ export async function POST(req: Request) {
 
             sendEvent("done", {
               conversationId: targetConvId,
+              createdConversation,
               reply: outcome.reply,
               providerUsed: outcome.providerUsed,
               modelUsed: outcome.modelUsed,
@@ -579,6 +613,7 @@ export async function POST(req: Request) {
 
     return ok({
       conversationId: targetConvId,
+      createdConversation,
       reply: outcome.reply,
       providerUsed: outcome.providerUsed,
       modelUsed: outcome.modelUsed,

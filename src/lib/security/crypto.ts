@@ -106,6 +106,10 @@ export function maskKeyLast4(last4: string | null | undefined): string | null {
 export function redactSecrets(input: string): string {
   return input
     .replace(/AIza[0-9A-Za-z\-_]{12,}/g, "AIza••••[REDACTED]")
+    .replace(/ya29\.[0-9A-Za-z\-_.]{12,}/g, "ya29.••••[REDACTED]")
+    .replace(/1\/\/[0-9A-Za-z\-_.]{12,}/g, "1//••••[REDACTED]")
+    .replace(/gh[pousr]_[0-9A-Za-z_]{12,}/g, "gh_••••[REDACTED]")
+    .replace(/github_pat_[0-9A-Za-z_]{12,}/g, "github_pat_••••[REDACTED]")
     .replace(/sk-[0-9A-Za-z\-_]{12,}/g, "sk-••••[REDACTED]")
     .replace(/Bearer\s+[0-9A-Za-z\-._~+/]+=*/gi, "Bearer [REDACTED]");
 }

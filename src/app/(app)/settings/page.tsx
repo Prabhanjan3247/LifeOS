@@ -34,6 +34,7 @@ import { Input, Select } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AppearancePanel } from "@/components/settings/appearance-panel";
 import { AutomationsPanel } from "@/components/settings/automations-panel";
+import { ConnectedAppsPanel } from "@/components/settings/connected-apps-panel";
 import type {
   AiModulePermissions,
   UserAiConfigSummary,
@@ -97,6 +98,8 @@ export default function SettingsPage() {
     ok: boolean;
     message: string;
   } | null>(null);
+  const [connectorNotice, setConnectorNotice] = React.useState<string | null>(null);
+  const [connectorError, setConnectorError] = React.useState<string | null>(null);
 
   const loadAll = React.useCallback(async () => {
     const [profRes, aiRes] = await Promise.all([fetch("/api/profile"), fetch("/api/ai/config")]);
@@ -123,7 +126,8 @@ export default function SettingsPage() {
 
   React.useEffect(() => {
     if (typeof window !== "undefined") {
-      const sec = new URLSearchParams(window.location.search).get("section");
+      const qs = new URLSearchParams(window.location.search);
+      const sec = qs.get("section");
       if (
         sec &&
         [
@@ -140,6 +144,10 @@ export default function SettingsPage() {
       ) {
         setSection(sec as SettingsSection);
       }
+      const conn = qs.get("connected");
+      const connErr = qs.get("connectorError");
+      if (conn) setConnectorNotice(conn);
+      if (connErr) setConnectorError(connErr);
     }
     void loadAll();
   }, [loadAll]);
@@ -878,57 +886,10 @@ export default function SettingsPage() {
       )}
 
       {showSection("integrations") && (
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Calendar className="h-4 w-4 text-primary" />
-                Imports &amp; Integrations Center
-              </CardTitle>
-              <CardDescription>
-                Opt-in data portability tools — screenshots &amp; files processed safely without portal logins
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="grid gap-3 sm:grid-cols-2 text-xs">
-              <div className="rounded-xl border border-border p-3 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold">Academic Smart Import (Screenshots)</span>
-                  <Badge variant="success">Available</Badge>
-                </div>
-                <p className="text-muted-foreground">
-                  Upload My Courses, Class Timetable, Attendance &amp; Results screenshots directly in AcademicOS.
-                </p>
-                <Button size="sm" variant="outline" asChild>
-                  <a href="/academics?tab=smart_import">Open Smart Import</a>
-                </Button>
-              </div>
-              <div className="rounded-xl border border-border p-3 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold">ICS Calendar Sync</span>
-                  <Badge variant="success">Available</Badge>
-                </div>
-                <p className="text-muted-foreground">
-                  Export your TimeOS &amp; exam schedule as standard `.ics` or import external `.ics` events safely.
-                </p>
-                <Button size="sm" variant="outline" asChild>
-                  <a href="/api/time/ics">
-                    <Download className="h-3.5 w-3.5" /> Download Calendar (.ics)
-                  </a>
-                </Button>
-              </div>
-              <div className="rounded-xl border border-border p-3 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold">Bank &amp; UPI Statement CSV</span>
-                  <Badge variant="success">Available</Badge>
-                </div>
-                <p className="text-muted-foreground">
-                  Import CSV statements with column mapping &amp; duplicate detection without sharing banking logins.
-                </p>
-                <Button size="sm" variant="outline" asChild>
-                  <a href="/finance">Open Finance CSV Import</a>
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
+        <ConnectedAppsPanel
+          initialSearchNotice={connectorNotice}
+          initialSearchError={connectorError}
+        />
       )}
 
       {showSection("automations") && <AutomationsPanel />}

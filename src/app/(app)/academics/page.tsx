@@ -684,6 +684,12 @@ function AcademicsContent() {
           onImportCommitted={() => void loadAcademics()}
           onViewTimetable={() => {
             setTab("timetable");
+            if (typeof window !== "undefined") {
+              const url = new URL(window.location.href);
+              url.searchParams.set("tab", "timetable");
+              window.history.replaceState({}, "", url.toString());
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }
             void loadAcademics();
           }}
         />

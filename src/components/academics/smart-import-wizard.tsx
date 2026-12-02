@@ -235,6 +235,18 @@ export function SmartImportWizard({
   const [committing, setCommitting] = React.useState(false);
   const [commitSummary, setCommitSummary] = React.useState<Record<string, unknown> | null>(null);
   const [history, setHistory] = React.useState<AcademicImportHistoryItem[]>([]);
+  const [legacyRepairSlots, setLegacyRepairSlots] = React.useState<
+    Array<{
+      slotKey: string;
+      weekday: EditableTimetableRow["weekday"];
+      courseCode: string;
+      courseTitle: string;
+      location: string;
+      facultyText: string;
+      classType: EditableTimetableRow["classType"];
+      storedHm: string;
+    }>
+  >([]);
   const [previewThumbOpen, setPreviewThumbOpen] = React.useState<string | null>(null);
 
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -252,9 +264,86 @@ export function SmartImportWizard({
 
   const loadHistory = React.useCallback(async () => {
     try {
-      const res = await fetch("/api/academics/import");
+      const res = await fetch("/api/academics/import", { cache: "no-store" });
       const json = await res.json();
-      if (json.ok) setHistory(json.data.history || []);
+      if (json.ok) {
+        setHistory(json.data.history || []);
+        const evs = (json.data.importedEvents || []) as Array<{
+          id: string;
+          title: string;
+          description?: string;
+          start_at: string;
+          end_at: string;
+          location?: string;
+          course_code?: string;
+          timetable_slot_key?: string | null;
+          recurrence_rule?: string | null;
+          is_cancelled?: boolean;
+        }>;
+        const activeBySlot = new Map<
+          string,
+          {
+            slotKey: string;
+            weekday: EditableTimetableRow["weekday"];
+            courseCode: string;
+            courseTitle: string;
+            location: string;
+            facultyText: string;
+            classType: EditableTimetableRow["classType"];
+            storedHm: string;
+          }
+        >();
+        let nineToTenCount = 0;
+        let mismatchedSlotKeyTime = false;
+        const tzFmt = new Intl.DateTimeFormat("en-GB", {
+          timeZone: "Asia/Kolkata",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        });
+        for (const ev of evs) {
+          if (ev.is_cancelled || !ev.timetable_slot_key) continue;
+          if (activeBySlot.has(ev.timetable_slot_key)) continue;
+          const startHm = tzFmt.format(new Date(ev.start_at));
+          const endHm = tzFmt.format(new Date(ev.end_at));
+          const storedHm = `${startHm}-${endHm}`;
+          if (storedHm === "09:00-10:00") nineToTenCount += 1;
+          const keyTime = ev.timetable_slot_key.match(/(\d{2}:\d{2}-\d{2}:\d{2})/)?.[1];
+          if (keyTime && keyTime !== storedHm) mismatchedSlotKeyTime = true;
+          const wdMatch = ev.timetable_slot_key.match(
+            /\b(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/i
+          )?.[1] as EditableTimetableRow["weekday"] | undefined;
+          const code = (ev.course_code || "COURSE").toUpperCase();
+          const titleClean = ev.title.startsWith(`${code} — `)
+            ? ev.title.slice(`${code} — `.length)
+            : ev.title;
+          const facLine =
+            (ev.description || "")
+              .split("\n")
+              .find((l) => /^faculty\s*:/i.test(l.trim()))
+              ?.replace(/^faculty\s*:\s*/i, "") || "";
+          const cType: EditableTimetableRow["classType"] = /\(ELECTIVE\)/i.test(ev.description || "")
+            ? "elective"
+            : /\(LAB\)/i.test(ev.description || "")
+              ? "lab"
+              : /\(TUTORIAL\)/i.test(ev.description || "")
+                ? "tutorial"
+                : "lecture";
+          activeBySlot.set(ev.timetable_slot_key, {
+            slotKey: ev.timetable_slot_key,
+            weekday: wdMatch || "Monday",
+            courseCode: code,
+            courseTitle: titleClean,
+            location: ev.location || "",
+            facultyText: facLine,
+            classType: cType,
+            storedHm,
+          });
+        }
+        const suspectLegacy =
+          mismatchedSlotKeyTime || (nineToTenCount >= 3 && activeBySlot.size === nineToTenCount);
+        setLegacyRepairSlots(suspectLegacy ? Array.from(activeBySlot.values()) : []);
+      }
     } catch {
       // ignore
     }
@@ -605,14 +694,21 @@ export function SmartImportWizard({
   const timetableRowValidations = React.useMemo(
     () =>
       timetableDraft.map((t, i) => {
+        // Validate strict fields on included rows AND always reject reversed/invalid times anywhere in the draft
         const res = validateTimetableSlotInput({
           weekday: t.weekday,
           startTime: t.startTime,
           endTime: t.endTime,
           courseCode: t.courseCode,
           courseTitle: t.courseTitle,
-          include: t.include,
+          include: true,
         });
+        if (!t.include) {
+          if (t.startTime && t.endTime && (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t.startTime) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t.endTime) || t.startTime >= t.endTime)) {
+            return res;
+          }
+          return { valid: true, blockingError: null, warnings: [] };
+        }
         if (timetableOverlaps.has(i) && res.valid) {
           return { valid: false, blockingError: "Overlaps with another selected class slot." };
         }
@@ -621,8 +717,9 @@ export function SmartImportWizard({
     [timetableDraft, timetableOverlaps]
   );
 
-  const hasIncludedTimetable = timetableDraft.some((t) => t.include);
-  const semesterDateError = hasIncludedTimetable
+  const hasTimetableReviewContext =
+    timetableDraft.length > 0 || coursesDraft.some((c) => c.include);
+  const semesterDateError = hasTimetableReviewContext
     ? validateSemesterDateRange(semesterStart, semesterEnd)
     : null;
 
@@ -666,8 +763,10 @@ export function SmartImportWizard({
     });
     if (semesterDateError) errs.push(semesterDateError);
     timetableDraft.forEach((t, i) => {
-      if (t.include && !timetableRowValidations[i]?.valid) {
-        errs.push(`${t.weekday} ${t.startTime}: ${timetableRowValidations[i].blockingError}`);
+      if (!timetableRowValidations[i]?.valid) {
+        errs.push(
+          `${t.weekday} ${t.startTime || "--:--"}: ${timetableRowValidations[i].blockingError}`
+        );
       }
     });
     if (ambiguousExamDateError) {
@@ -880,6 +979,98 @@ export function SmartImportWizard({
 
   return (
     <div className="space-y-4">
+      {legacyRepairSlots.length > 0 && !preview && (
+        <Card className="border-amber-500/50 bg-amber-500/10">
+          <CardContent className="pt-4 text-xs space-y-2.5">
+            <div className="font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+              <AlertTriangle className="h-4 w-4 text-amber-500" />
+              Legacy Timetable Timings Detected ({legacyRepairSlots.length} slot(s) currently stored at 09:00–10:00)
+            </div>
+            <p className="text-amber-900/90 dark:text-amber-200/90">
+              Earlier imports collapsed class timings to 09:00–10:00. LifeOS will never guess your original timings — upload your timetable screenshot or edit the affected slots below. Historical attendance, past classes, exams, manual edits, and unrelated calendar events remain untouched.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  const activeSem = semesters.find((s) => s.id === targetSemId) ?? semesters[0];
+                  setImportMode("replace_future");
+                  setPreview({
+                    semesterNumber: activeSem?.term_number ?? null,
+                    semesterLabel: activeSem?.name || "Target Semester",
+                    detectedSemesterNumber: activeSem?.term_number ?? null,
+                    targetSemesterNumber: activeSem?.term_number ?? null,
+                    targetSemesterMismatch: false,
+                    hasEnrolledCoursesContext: true,
+                    enrolledCourseCodes: legacyRepairSlots.map((s) => s.courseCode),
+                    documents: [],
+                    courses: [],
+                    timetableSlots: [],
+                    timetableColumns: [],
+                    electiveConflicts: [],
+                    attendance: [],
+                    results: [],
+                    exams: [],
+                    removedTimetableSlots: [],
+                    summary: {
+                      coursesCount: 0,
+                      timetableSlotsCount: legacyRepairSlots.length,
+                      classesDetected: legacyRepairSlots.length,
+                      classesScheduled: legacyRepairSlots.length,
+                      unmatchedTimetableCount: 0,
+                      electiveConflictsCount: 0,
+                      skippedElectivesCount: 0,
+                      duplicatesCount: 0,
+                      attendanceCount: 0,
+                      resultsCount: 0,
+                      examsCount: 0,
+                      warningsCount: 0,
+                    },
+                    warnings: [],
+                  });
+                  setCoursesDraft([]);
+                  setAttendanceDraft([]);
+                  setResultsDraft([]);
+                  setExamsDraft([]);
+                  setTimetableDraft(
+                    legacyRepairSlots.map((s) => ({
+                      slotKey: s.slotKey,
+                      weekday: s.weekday,
+                      weekdayIndex: WEEKDAY_INDEX[s.weekday],
+                      startTime: "",
+                      endTime: "",
+                      slotLabel: "Enter true timing",
+                      courseCode: s.courseCode,
+                      courseTitle: s.courseTitle,
+                      classType: s.classType,
+                      facultyText: s.facultyText,
+                      location: s.location,
+                      matchState: "matched",
+                      warnings: [`Previously stored as ${s.storedHm} — enter your actual start and end time.`],
+                      alternatives: [],
+                      include: true,
+                    }))
+                  );
+                }}
+              >
+                Repair Affected Slots (Preserve History)
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setImportMode("replace_future");
+                  fileInputRef.current?.click();
+                }}
+              >
+                Re-Import Timetable Screenshot
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
           <div>
@@ -1246,7 +1437,13 @@ export function SmartImportWizard({
                 <div className="text-base font-bold">{String(commitSummary.weeklyOccurrences ?? 0)}</div>
               </div>
               <div className="rounded-lg border border-border/60 bg-card/80 p-2">
-                <div className="text-[10px] text-muted-foreground">Total Occurrences</div>
+                <div className="text-[10px] text-muted-foreground">Newly Generated</div>
+                <div className="text-base font-bold">
+                  +{String(commitSummary.timetableEventsCreated ?? 0)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-border/60 bg-card/80 p-2">
+                <div className="text-[10px] text-muted-foreground">Total Active Scheduled</div>
                 <div className="text-base font-bold">
                   {String(commitSummary.verifiedPersistedEvents ?? commitSummary.timetableEventsCreated ?? 0)}
                 </div>
@@ -1664,19 +1861,21 @@ export function SmartImportWizard({
                     <label className="flex items-center gap-1 text-[11px]">
                       Semester Start
                       <Input
+                        aria-label="Semester Start"
                         type="date"
                         value={semesterStart}
                         onChange={(e) => setSemesterStart(e.target.value)}
-                        className="h-7 w-34 text-xs"
+                        className={`h-7 w-34 text-xs ${semesterDateError ? "border-rose-500" : ""}`}
                       />
                     </label>
                     <label className="flex items-center gap-1 text-[11px]">
                       Semester End
                       <Input
+                        aria-label="Semester End"
                         type="date"
                         value={semesterEnd}
                         onChange={(e) => setSemesterEnd(e.target.value)}
-                        className="h-7 w-34 text-xs"
+                        className={`h-7 w-34 text-xs ${semesterDateError ? "border-rose-500" : ""}`}
                       />
                     </label>
                     <Button
@@ -1730,6 +1929,15 @@ export function SmartImportWizard({
                     </Button>
                   </div>
                 </div>
+
+                {semesterDateError && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-[11px] font-medium text-rose-400"
+                  >
+                    {semesterDateError}
+                  </div>
+                )}
 
                 {/* Editable Break Intervals */}
                 {breaksDraft.length > 0 && (
@@ -2617,20 +2825,38 @@ export function SmartImportWizard({
                 </span>
               </label>
 
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  disabled={committing || !userAuthorized || blockingErrorsList.length > 0}
-                  onClick={() => void handleCommitImport()}
-                >
-                  {committing ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
-                  {timetableDraft.some((t) => t.include)
-                    ? "Approve & Import Timetable"
-                    : "Approve & Save Import"}
-                </Button>
-                <Button type="button" variant="outline" onClick={() => setPreview(null)}>
-                  Cancel Review
-                </Button>
+              <div className="space-y-2">
+                {blockingErrorsList.length > 0 && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-[11px] text-rose-700 dark:text-rose-300 space-y-1"
+                  >
+                    <div className="font-semibold flex items-center gap-1.5">
+                      <XCircle className="h-3.5 w-3.5 shrink-0" />
+                      Fix {blockingErrorsList.length} validation error(s) before approval:
+                    </div>
+                    <ul className="list-disc pl-4 space-y-0.5">
+                      {blockingErrorsList.slice(0, 6).map((err, i) => (
+                        <li key={i}>{err}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    disabled={committing || !userAuthorized || blockingErrorsList.length > 0}
+                    onClick={() => void handleCommitImport()}
+                  >
+                    {committing ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+                    {timetableDraft.some((t) => t.include)
+                      ? "Approve & Import Timetable"
+                      : "Approve & Save Import"}
+                  </Button>
+                  <Button type="button" variant="outline" onClick={() => setPreview(null)}>
+                    Cancel Review
+                  </Button>
+                </div>
               </div>
             </div>
           </CardContent>

@@ -9,6 +9,7 @@ import type {
   Semester,
 } from "@/types/lifeos";
 import type { DemoStoreState } from "@/lib/data/demo-store";
+import type { ConnectorProviderId, ConnectorSyncMode } from "@/lib/connectors/types";
 
 export const DEMO_SESSION_COOKIE_NAME = "lifeos_demo_sid";
 export const DEMO_SYNC_COOKIE_NAME = "lifeos_demo_sync";
@@ -40,6 +41,17 @@ export interface CompactDemoDelta {
   cancelledEventIds?: string[];
   deletedEventIds?: string[];
   customEvents?: CalendarEvent[];
+  connectors?: Array<{
+    id: string;
+    provider_id: ConnectorProviderId;
+    status: "connected" | "expired" | "revoked" | "error" | "disconnected";
+    account_email: string;
+    account_name: string;
+    sync_mode: ConnectorSyncMode;
+    auto_sync_enabled: boolean;
+    allow_ai_access: boolean;
+    last_synced_at?: string | null;
+  }>;
 }
 
 export function extractDemoTimetableRules(events: CalendarEvent[], semesters: Semester[], timezone: string = "Asia/Kolkata"): DemoTimetableRule[] {
@@ -200,6 +212,18 @@ export function encodeDemoSyncDelta(
     return JSON.stringify(orig) !== JSON.stringify(e);
   });
 
+  const connectorsDelta = (store.integrationConnections ?? []).map((c) => ({
+    id: c.id,
+    provider_id: c.provider_id,
+    status: c.status,
+    account_email: c.account_email,
+    account_name: c.account_name,
+    sync_mode: c.sync_mode,
+    auto_sync_enabled: c.auto_sync_enabled,
+    allow_ai_access: c.allow_ai_access,
+    last_synced_at: c.last_synced_at ?? null,
+  }));
+
   const delta: CompactDemoDelta = {
     v: 1,
     ...(semDelta.length ? { semesters: semDelta } : {}),
@@ -210,6 +234,7 @@ export function encodeDemoSyncDelta(
     ...(cancelledEventIds.length ? { cancelledEventIds } : {}),
     ...(deletedEventIds.length ? { deletedEventIds } : {}),
     ...(customEvents.length ? { customEvents: customEvents.slice(0, 15) } : {}),
+    ...(connectorsDelta.length ? { connectors: connectorsDelta } : {}),
   };
 
   try {
@@ -336,6 +361,34 @@ export function decodeAndApplyDemoSyncDelta(
     targetStore.calendarEvents.sort(
       (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime()
     );
+
+    if (Array.isArray(delta.connectors) && delta.connectors.length > 0) {
+      for (const c of delta.connectors) {
+        if (targetStore.integrationConnections.some((x) => x.provider_id === c.provider_id)) continue;
+        targetStore.integrationConnections.push({
+          id: c.id,
+          user_id: targetStore.profile.id,
+          provider_id: c.provider_id,
+          status: c.status,
+          account_email: c.account_email,
+          account_name: c.account_name,
+          account_avatar_url: "",
+          external_account_id: `demo-${c.provider_id}`,
+          granted_scopes: [],
+          sync_mode: c.sync_mode,
+          auto_sync_enabled: c.auto_sync_enabled,
+          sync_interval_minutes: 60,
+          allow_ai_access: c.allow_ai_access,
+          selected_resources: [],
+          retention_policy: "keep_on_disconnect",
+          last_synced_at: c.last_synced_at ?? null,
+          last_error: null,
+          metadata: { demoFixture: true },
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        });
+      }
+    }
 
     return true;
   } catch {

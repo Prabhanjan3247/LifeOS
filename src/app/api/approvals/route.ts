@@ -3,6 +3,11 @@ import { ApiError, handleApiError, ok } from "@/lib/api/http";
 import { persistDemoSyncCookie, requireAuthContext } from "@/lib/auth/session";
 import { getDemoStore } from "@/lib/data/demo-store";
 import { getProfile, listTable, recordAuditLog } from "@/lib/data/repository";
+import {
+  getConnectionByProvider,
+  getValidConnectorAccessToken,
+} from "@/lib/connectors/sync-engine";
+import { createGoogleCalendarEvent, createGoogleTask } from "@/lib/connectors/providers/google";
 import { parseUserDateTimeToUtcIso } from "@/lib/utils";
 import type {
   ApprovalRequest,
@@ -224,15 +229,44 @@ export async function POST(req: Request) {
         createdEntityType = "transaction";
         createdEntityId = tx.id;
       } else if (approval.action_type === "create_task") {
+        let externalProvider: string | undefined;
+        let externalTaskNote = String(p.description || approval.summary);
+        if (p.syncToGoogle === true) {
+          const gTasksConn = await getConnectionByProvider(ctx, "google_tasks");
+          if (
+            gTasksConn &&
+            gTasksConn.status === "connected" &&
+            (gTasksConn.sync_mode === "two_way" || gTasksConn.sync_mode === "export_only")
+          ) {
+            externalProvider = "google_tasks";
+            if (!ctx.isDemo) {
+              const token = await getValidConnectorAccessToken(ctx, gTasksConn);
+              if (token) {
+                const listId =
+                  gTasksConn.selected_resources.find((r) => r.selected)?.id || "@default";
+                const createdTask = await createGoogleTask(token, listId, {
+                  title: String(p.title || approval.title),
+                  notes: externalTaskNote,
+                  dueIso: p.due_at ? String(p.due_at) : undefined,
+                });
+                externalTaskNote = `${externalTaskNote}\n[Synced to Google Tasks #${createdTask.id}]`;
+              }
+            }
+          }
+        }
         const task: TaskItem = {
           id: crypto.randomUUID(),
           user_id: ctx.userId,
           title: String(p.title || approval.title),
-          description: String(p.description || approval.summary),
+          description: externalTaskNote,
           status: "todo",
           priority: (p.priority as TaskItem["priority"]) || "medium",
           due_at: p.due_at ? String(p.due_at) : null,
-          tags: Array.isArray(p.tags) ? (p.tags as string[]) : ["approved"],
+          tags: Array.isArray(p.tags)
+            ? (p.tags as string[])
+            : externalProvider
+              ? ["approved", "google-tasks"]
+              : ["approved"],
           subtasks: [],
           created_at: new Date().toISOString(),
         };
@@ -245,6 +279,35 @@ export async function POST(req: Request) {
         createdEntityType = "task";
         createdEntityId = task.id;
       } else if (approval.action_type === "create_calendar_event") {
+        let extProvider: string | null = null;
+        let extEventId: string | null = null;
+        if (p.syncToGoogle === true) {
+          const gCalConn = await getConnectionByProvider(ctx, "google_calendar");
+          if (
+            gCalConn &&
+            gCalConn.status === "connected" &&
+            (gCalConn.sync_mode === "two_way" || gCalConn.sync_mode === "export_only")
+          ) {
+            extProvider = "google_calendar";
+            if (!ctx.isDemo) {
+              const token = await getValidConnectorAccessToken(ctx, gCalConn);
+              if (token) {
+                const calId =
+                  gCalConn.selected_resources.find((r) => r.selected)?.id || "primary";
+                const createdRemote = await createGoogleCalendarEvent(token, calId, {
+                  summary: String(p.title || approval.title),
+                  description: String(p.description || approval.summary),
+                  location: String(p.location || ""),
+                  startTime: String(p.start_at || new Date().toISOString()),
+                  endTime: String(p.end_at || new Date(Date.now() + 3600_000).toISOString()),
+                });
+                extEventId = createdRemote.id;
+              }
+            } else {
+              extEventId = `demo-exported-${Date.now()}`;
+            }
+          }
+        }
         const ev: CalendarEvent = {
           id: crypto.randomUUID(),
           user_id: ctx.userId,
@@ -255,6 +318,7 @@ export async function POST(req: Request) {
           all_day: false,
           location: String(p.location || ""),
           category: (p.category as CalendarEvent["category"]) || "general",
+          ...(extProvider ? { external_provider: extProvider, external_event_id: extEventId } : {}),
         };
         if (ctx.isDemo || !ctx.supabase) {
           getDemoStore(ctx).calendarEvents.push(ev);
@@ -289,19 +353,23 @@ export async function POST(req: Request) {
         createdEntityType = "subscription";
         createdEntityId = sub.id;
       } else if (approval.action_type === "create_job_application") {
+        const validStages = ["wishlist", "applied", "assessment", "interview", "selected", "rejected"];
+        const stageVal = validStages.includes(String(p.stage))
+          ? (String(p.stage) as JobApplication["stage"])
+          : "wishlist";
         const job: JobApplication = {
           id: crypto.randomUUID(),
           user_id: ctx.userId,
           company: String(p.company || "Target Company"),
           role: String(p.role || approval.title),
-          location: "",
-          stage: "wishlist",
+          location: String(p.location || ""),
+          stage: stageVal,
           job_type: "internship",
           compensation_text: "",
           job_url: "",
           job_description: String(p.job_description || ""),
           checklist: [],
-          notes: "Created via Smart Capture",
+          notes: String(p.notes || "Created via Smart Capture"),
           created_at: new Date().toISOString(),
         };
         if (ctx.isDemo || !ctx.supabase) {

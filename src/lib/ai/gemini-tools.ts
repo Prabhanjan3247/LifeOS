@@ -40,6 +40,13 @@ import {
   parseToMinorUnits,
 } from "@/lib/utils";
 import { wrapUntrustedDocumentForPrompt } from "@/lib/security/sanitize";
+import {
+  CONNECTOR_GEMINI_DECLARATIONS,
+  CONNECTOR_TOOL_NAMES,
+  runConnectorToolCall,
+  type ConnectorAiRuntime,
+} from "@/lib/ai/connector-tools";
+import type { ConnectorProviderId } from "@/lib/connectors/types";
 import type { AiModulePermissions, KnowledgeNote, VaultDocument } from "@/types/lifeos";
 
 export function isSimpleGreetingOrGeneralChat(prompt: string): boolean {
@@ -72,6 +79,32 @@ const TOOL_MODULE_MAP: Record<string, keyof AiModulePermissions> = {
   propose_habit_log: "habits",
   search_vault_and_notes: "notes",
   propose_note: "notes",
+  google_calendar_list_events: "time",
+  google_calendar_find_free_slots: "time",
+  google_calendar_propose_event: "time",
+  google_tasks_list: "time",
+  google_tasks_propose_task: "time",
+  google_drive_search_selected_files: "notes",
+  google_drive_read_selected_document: "notes",
+  github_list_repositories: "career",
+  github_list_issues: "career",
+  github_get_project_summary: "career",
+  gmail_find_authorized_messages: "career",
+  gmail_extract_interview_details: "career",
+};
+
+const TOOL_CONNECTOR_PROVIDER_MAP: Record<string, ConnectorProviderId[]> = {
+  google_calendar_list_events: ["google_calendar"],
+  google_calendar_propose_event: ["google_calendar"],
+  google_tasks_list: ["google_tasks"],
+  google_tasks_propose_task: ["google_tasks"],
+  google_drive_search_selected_files: ["google_drive", "google_docs_sheets"],
+  google_drive_read_selected_document: ["google_drive", "google_docs_sheets"],
+  github_list_repositories: ["github"],
+  github_list_issues: ["github"],
+  github_get_project_summary: ["github"],
+  gmail_find_authorized_messages: ["gmail"],
+  gmail_extract_interview_details: ["gmail"],
 };
 
 /**
@@ -81,7 +114,8 @@ const TOOL_MODULE_MAP: Record<string, keyof AiModulePermissions> = {
 export function selectRelevantGeminiTools(
   prompt: string,
   recentUserTurns: string[],
-  permissions: AiModulePermissions
+  permissions: AiModulePermissions,
+  authorizedConnectorProviders?: Set<ConnectorProviderId>
 ): FunctionDeclaration[] {
   if (isSimpleGreetingOrGeneralChat(prompt)) {
     return [];
@@ -130,21 +164,40 @@ export function selectRelevantGeminiTools(
     ].forEach((n) => selectedNames.add(n));
   }
   if (wantsTime) {
-    ["get_tasks_and_events", "propose_task", "propose_calendar_event", "propose_record_update"].forEach(
-      (n) => selectedNames.add(n)
-    );
+    [
+      "get_tasks_and_events",
+      "propose_task",
+      "propose_calendar_event",
+      "propose_record_update",
+      "google_calendar_list_events",
+      "google_calendar_find_free_slots",
+      "google_calendar_propose_event",
+      "google_tasks_list",
+      "google_tasks_propose_task",
+    ].forEach((n) => selectedNames.add(n));
   }
   if (wantsCareer) {
-    selectedNames.add("check_career_eligibility");
-    selectedNames.add("calculate_academic_snapshot");
+    [
+      "check_career_eligibility",
+      "calculate_academic_snapshot",
+      "github_list_repositories",
+      "github_list_issues",
+      "github_get_project_summary",
+      "gmail_find_authorized_messages",
+      "gmail_extract_interview_details",
+    ].forEach((n) => selectedNames.add(n));
   }
   if (wantsHabits) {
     selectedNames.add("analyze_habits");
     selectedNames.add("propose_habit_log");
   }
   if (wantsKnowledge) {
-    selectedNames.add("search_vault_and_notes");
-    selectedNames.add("propose_note");
+    [
+      "search_vault_and_notes",
+      "propose_note",
+      "google_drive_search_selected_files",
+      "google_drive_read_selected_document",
+    ].forEach((n) => selectedNames.add(n));
   }
 
   // Fallback compact read set for broad daily planning / review prompts
@@ -156,6 +209,13 @@ export function selectRelevantGeminiTools(
 
   return GEMINI_FUNCTION_DECLARATIONS.filter((decl) => {
     if (!decl.name || !selectedNames.has(decl.name)) return false;
+    const requiredProviders = TOOL_CONNECTOR_PROVIDER_MAP[decl.name];
+    if (requiredProviders) {
+      if (!authorizedConnectorProviders) return false;
+      if (!requiredProviders.some((p) => authorizedConnectorProviders.has(p))) {
+        return false;
+      }
+    }
     const mod = TOOL_MODULE_MAP[decl.name];
     if (!mod) return true;
     if (decl.name === "search_vault_and_notes") {
@@ -431,6 +491,7 @@ export const GEMINI_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
       required: ["entityType", "entityId"],
     },
   },
+  ...CONNECTOR_GEMINI_DECLARATIONS,
 ];
 
 function formatDateTimeInTimezone(iso: string, tz: string, locale: string): string {
@@ -451,8 +512,9 @@ export function createGeminiToolRunner(params: {
   snapshot: UserDataSnapshot;
   shareSensitiveContext: boolean;
   modulePermissions?: AiModulePermissions;
+  connectorRuntime?: ConnectorAiRuntime;
 }) {
-  const { snapshot, shareSensitiveContext, modulePermissions } = params;
+  const { snapshot, shareSensitiveContext, modulePermissions, connectorRuntime } = params;
   const effectivePermissions: AiModulePermissions = modulePermissions ?? {
     finance: true,
     academics: true,
@@ -1197,6 +1259,23 @@ export function createGeminiToolRunner(params: {
         });
         result = { proposed: true, status: "pending_approval", entityId: parsed.entity_id };
         outputSummary = "Created record update proposal for approval";
+        break;
+      }
+
+      default: {
+        if (CONNECTOR_TOOL_NAMES.has(name) && connectorRuntime) {
+          const out = await runConnectorToolCall({
+            name,
+            args,
+            runtime: connectorRuntime,
+            proposals,
+            toolsUsed,
+            citations,
+          });
+          result = out.result;
+          mode = out.mode;
+          outputSummary = out.outputSummary;
+        }
         break;
       }
     }
