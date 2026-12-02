@@ -14,8 +14,11 @@ import {
   Pencil,
   Plus,
   Settings2,
+  Sparkles,
   Trash2,
 } from "lucide-react";
+import { SmartImportWizard } from "@/components/academics/smart-import-wizard";
+import { TimetableInsightsPanel } from "@/components/academics/timetable-insights";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -27,6 +30,7 @@ import { formatRelativeDate } from "@/lib/utils";
 import type {
   Assessment,
   AttendanceRecord,
+  CalendarEvent,
   Course,
   GradeBoundary,
   GradingScheme,
@@ -60,18 +64,31 @@ interface AcademicsData {
     isShortage: boolean;
     classesNeededToRecover: number;
     safeToSkipClasses: number;
+    hasPortalBaseline?: boolean;
   }>;
 }
 
 function AcademicsContent() {
   const searchParams = useSearchParams();
   const highlightedCourseId = searchParams.get("courseId");
+  const initialTabParam = searchParams.get("tab");
 
   const [data, setData] = React.useState<AcademicsData | null>(null);
+  const [calendarEvents, setCalendarEvents] = React.useState<CalendarEvent[]>([]);
+  const [userTimezone, setUserTimezone] = React.useState("Asia/Kolkata");
   const [loading, setLoading] = React.useState(true);
   const [selectedSemesterId, setSelectedSemesterId] = React.useState<string>("");
   const [whatIfMarks, setWhatIfMarks] = React.useState<Record<string, number>>({});
-  const [tab, setTab] = React.useState<"courses" | "attendance" | "timetable" | "copilot" | "scheme">("courses");
+  const [tab, setTab] = React.useState<
+    "courses" | "smart_import" | "attendance" | "timetable" | "copilot" | "scheme"
+  >(
+    initialTabParam &&
+      ["courses", "smart_import", "attendance", "timetable", "copilot", "scheme"].includes(
+        initialTabParam
+      )
+      ? (initialTabParam as "courses" | "smart_import" | "attendance" | "timetable" | "copilot" | "scheme")
+      : "courses"
+  );
   const [copilotCourseId, setCopilotCourseId] = React.useState("");
   const [copilotData, setCopilotData] = React.useState<{
     course: string;
@@ -125,7 +142,7 @@ function AcademicsContent() {
   const loadAcademics = React.useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/academics");
+      const [res, timeRes] = await Promise.all([fetch("/api/academics"), fetch("/api/time")]);
       const json = await res.json();
       if (json.ok) {
         const d = json.data as AcademicsData;
@@ -136,6 +153,11 @@ function AcademicsContent() {
           const current = d.semesters.find((s) => s.is_current) ?? d.semesters[0];
           return current?.id ?? "";
         });
+      }
+      const timeJson = await timeRes.json().catch(() => null);
+      if (timeJson?.ok) {
+        setCalendarEvents(timeJson.data.calendarEvents || []);
+        setUserTimezone(timeJson.data.timezone || "Asia/Kolkata");
       }
     } finally {
       setLoading(false);
@@ -545,8 +567,9 @@ function AcademicsContent() {
       <div className="flex flex-wrap gap-2 border-b border-border pb-2">
         {[
           { id: "courses", label: "Courses & What-If Calculator", icon: Calculator },
+          { id: "smart_import", label: "Smart Import (Screenshots)", icon: Sparkles },
           { id: "attendance", label: "Attendance History & Bulk Entry", icon: History },
-          { id: "timetable", label: "Exam Timetable", icon: Calendar },
+          { id: "timetable", label: "Class & Exam Timetable", icon: Calendar },
           { id: "copilot", label: "Study Copilot", icon: GraduationCap },
           { id: "scheme", label: "Grade Boundaries & Semesters", icon: Settings2 },
         ].map((item) => (
@@ -554,8 +577,10 @@ function AcademicsContent() {
             key={item.id}
             type="button"
             onClick={() => setTab(item.id as typeof tab)}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
-              tab === item.id ? "bg-indigo-600 text-white" : "bg-muted text-muted-foreground"
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+              tab === item.id
+                ? "bg-primary text-primary-foreground"
+                : "bg-muted text-muted-foreground hover:text-foreground"
             }`}
           >
             <item.icon className="h-3.5 w-3.5" />
@@ -563,6 +588,14 @@ function AcademicsContent() {
           </button>
         ))}
       </div>
+
+      {tab === "smart_import" && (
+        <SmartImportWizard
+          semesters={data.semesters}
+          selectedSemesterId={selectedSemesterId}
+          onImportCommitted={() => void loadAcademics()}
+        />
+      )}
 
       {tab === "courses" && (
         <div className="grid gap-4 lg:grid-cols-2">
@@ -665,11 +698,18 @@ function AcademicsContent() {
                     {att && (
                       <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-2 text-xs">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-medium">
-                            Attendance:{" "}
-                            {att.percentage !== null
-                              ? `${att.percentage}% (${att.present}/${att.conducted})`
-                              : att.displayPercentage}
+                          <span className="font-medium flex flex-wrap items-center gap-1.5">
+                            <span>
+                              Attendance:{" "}
+                              {att.percentage !== null
+                                ? `${att.percentage}% (${att.present}/${att.conducted})`
+                                : att.displayPercentage}
+                            </span>
+                            {att.hasPortalBaseline && (
+                              <Badge variant="outline" className="text-[10px]">
+                                Screenshot Baseline
+                              </Badge>
+                            )}
                           </span>
                           <div className="flex gap-1.5">
                             <Button
@@ -943,10 +983,13 @@ function AcademicsContent() {
       )}
 
       {tab === "timetable" && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Examination &amp; Assessment Timetable</CardTitle>
-          </CardHeader>
+        <div className="space-y-4">
+          <TimetableInsightsPanel events={calendarEvents} timezone={userTimezone} />
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Examination &amp; Assessment Timetable</CardTitle>
+            </CardHeader>
           <CardContent className="space-y-2">
             {upcomingExams.length === 0 ? (
               <p className="py-8 text-center text-xs text-muted-foreground">
@@ -987,6 +1030,7 @@ function AcademicsContent() {
             )}
           </CardContent>
         </Card>
+        </div>
       )}
 
       {tab === "scheme" && (

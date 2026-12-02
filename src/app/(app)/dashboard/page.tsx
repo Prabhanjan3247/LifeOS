@@ -26,11 +26,12 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { computeTimetableInsights } from "@/components/academics/timetable-insights";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { formatCurrencyMinor, formatRelativeDate } from "@/lib/utils";
+import { formatCurrencyMinor, formatRelativeDate, formatTimeInTz } from "@/lib/utils";
 import type {
   Assessment,
   AuditLogItem,
@@ -61,6 +62,17 @@ interface DashboardData {
   dueTodayTasks: TaskItem[];
   upcomingTasks: TaskItem[];
   upcomingEvents: CalendarEvent[];
+  allCalendarEvents?: CalendarEvent[];
+  attendanceWarnings?: Array<{
+    courseId: string;
+    code: string;
+    title: string;
+    percentage: number | null;
+    present: number;
+    conducted: number;
+    minRequiredPct: number;
+    classesNeededToRecover: number;
+  }>;
   upcomingAssessments: Array<Assessment & { courseCode?: string; courseTitle?: string }>;
   habitProgress: Array<{
     id: string;
@@ -97,6 +109,7 @@ interface DashboardData {
 
 const WIDGET_LABELS: Record<string, string> = {
   ai_briefing: "Daily Briefing",
+  today_classes: "Today's Classes & Free Periods",
   spending_trend: "Spending Trend Chart",
   finance_summary: "Finance Snapshot",
   today_tasks: "Pending Tasks (Overdue / Today / Upcoming)",
@@ -108,6 +121,30 @@ const WIDGET_LABELS: Record<string, string> = {
   career_pipeline: "Job Application Progress",
   activity_feed: "Recent Activity & Connected Records",
 };
+
+const STUDENT_PRESET_WIDGETS = [
+  "ai_briefing",
+  "today_classes",
+  "today_tasks",
+  "academic_deadlines",
+  "finance_summary",
+  "spending_trend",
+  "habits_progress",
+  "upcoming_events",
+  "career_pipeline",
+];
+
+const PROFESSIONAL_PRESET_WIDGETS = [
+  "ai_briefing",
+  "today_tasks",
+  "upcoming_events",
+  "finance_summary",
+  "spending_trend",
+  "subscriptions",
+  "habits_progress",
+  "career_pipeline",
+  "recent_documents",
+];
 
 export default function DashboardPage() {
   const [data, setData] = React.useState<DashboardData | null>(null);
@@ -197,7 +234,17 @@ export default function DashboardPage() {
   const currency = data.profile.currency || "INR";
   const locale = data.profile.locale || "en-IN";
   const timezone = data.profile.timezone || "Asia/Kolkata";
-  const activeWidgets = data.profile.dashboard_layout?.widgets || Object.keys(WIDGET_LABELS);
+  const isProfessionalMode = data.profile.mode === "professional";
+  const rawWidgets = data.profile.dashboard_layout?.widgets || Object.keys(WIDGET_LABELS);
+  const activeWidgets = isProfessionalMode
+    ? rawWidgets.filter((w) => w !== "today_classes" && w !== "academic_deadlines")
+    : rawWidgets.includes("today_classes")
+      ? rawWidgets
+      : ["ai_briefing", "today_classes", ...rawWidgets.filter((w) => w !== "ai_briefing")];
+  const timetableInsights = computeTimetableInsights(
+    data.allCalendarEvents || data.upcomingEvents,
+    timezone
+  );
   const todayFormatted = formatRelativeDate(new Date().toISOString(), timezone, locale);
   const trendChartData = data.dailySeries.map((d) => ({
     day: d.day,
@@ -274,10 +321,28 @@ export default function DashboardPage() {
       </div>
 
       {customizing && (
-        <Card className="border-indigo-500/40 bg-indigo-500/5">
-          <CardHeader className="pb-2">
-            <CardTitle>Customize Dashboard Widgets</CardTitle>
-            <CardDescription>Toggle visibility or reorder widgets on your Bento grid.</CardDescription>
+        <Card className="border-primary/40 bg-primary/5">
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-2">
+            <div>
+              <CardTitle>Customize Dashboard Widgets</CardTitle>
+              <CardDescription>Toggle visibility, apply presets, or reorder widgets on your Today grid.</CardDescription>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void saveWidgets(STUDENT_PRESET_WIDGETS)}
+              >
+                Student Preset
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void saveWidgets(PROFESSIONAL_PRESET_WIDGETS)}
+              >
+                Professional Preset
+              </Button>
+            </div>
           </CardHeader>
           <CardContent className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
             {Object.entries(WIDGET_LABELS).map(([id, label]) => {
@@ -421,6 +486,58 @@ export default function DashboardPage() {
         {activeWidgets
           .filter((id) => id !== "ai_briefing")
           .map((widgetId) => {
+            if (widgetId === "today_classes") {
+              const attWarnings = data.attendanceWarnings ?? [];
+              return (
+                <Card key={widgetId}>
+                  <CardHeader className="flex-row items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <GraduationCap className="h-4 w-4 text-primary" />
+                      <CardTitle>Today&apos;s Classes &amp; Schedule</CardTitle>
+                    </div>
+                    <Link href="/academics?tab=smart_import" className="text-xs text-primary hover:underline">
+                      Smart Import
+                    </Link>
+                  </CardHeader>
+                  <CardContent className="space-y-2.5 text-xs">
+                    {timetableInsights.todaysClasses.length > 0 ? (
+                      <div className="space-y-1.5">
+                        {timetableInsights.todaysClasses.slice(0, 4).map((cls) => (
+                          <div key={cls.id} className="flex items-center justify-between rounded-lg border border-border px-2.5 py-1.5">
+                            <span className="font-medium truncate">{cls.title}</span>
+                            <span className="font-mono text-[11px] text-primary shrink-0">
+                              {formatTimeInTz(cls.start_at, timezone, locale)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="rounded-lg border border-dashed border-border p-3 text-center space-y-1.5">
+                        <p className="text-muted-foreground">
+                          {timetableInsights.nextClass
+                            ? `Next class: ${timetableInsights.nextClass.title} (${formatRelativeDate(timetableInsights.nextClass.start_at, timezone, locale)})`
+                            : "No timetable screenshots imported yet."}
+                        </p>
+                        <Button size="sm" variant="outline" asChild className="h-7 text-[11px]">
+                          <Link href="/academics?tab=smart_import">Import PESU Timetable</Link>
+                        </Button>
+                      </div>
+                    )}
+                    {timetableInsights.freePeriods.length > 0 && (
+                      <div className="text-[11px] text-muted-foreground">
+                        Free period: <strong>{timetableInsights.freePeriods[0].start}–{timetableInsights.freePeriods[0].end}</strong> ({timetableInsights.freePeriods[0].minutes}m)
+                      </div>
+                    )}
+                    {attWarnings.length > 0 && (
+                      <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+                        Attendance alert: <strong>{attWarnings[0].code}</strong> at {attWarnings[0].percentage}% — attend next {attWarnings[0].classesNeededToRecover} class(es).
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              );
+            }
+
             if (widgetId === "spending_trend") {
               return (
                 <Card key={widgetId} className="md:col-span-2">
@@ -445,8 +562,8 @@ export default function DashboardPage() {
                             <Area
                               type="monotone"
                               dataKey="Spend"
-                              stroke="#635BEB"
-                              fill="#635BEB"
+                              stroke="var(--primary)"
+                              fill="var(--primary)"
                               fillOpacity={0.2}
                             />
                           </AreaChart>

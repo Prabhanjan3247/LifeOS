@@ -4,16 +4,20 @@
 
 :root {
   --background: #F5F7FB;
+  --sidebar: #FFFFFF;
   --foreground: #172033;
   --card: #FFFFFF;
   --card-foreground: #172033;
+  --elevated: #EEF2F8;
   --muted: #EEF2F8;
   --muted-foreground: #64748B;
   --border: #E2E8F0;
   --primary: #635BEB;
+  --primary-hover: #534BD6;
   --primary-foreground: #FFFFFF;
   --accent: #EEF2FF;
   --accent-foreground: #4338CA;
+  --ring: #635BEB;
   --destructive: #EF4444;
   --success: #10B981;
   --warning: #F59E0B;
@@ -27,37 +31,71 @@
   --module-habits: #EC4899;
   --module-notes: #14B8A6;
   --module-ai: #635BEB;
+
+  /* Density & scale tokens */
+  --density-pad: 1rem;
+  --density-gap: 1rem;
 }
 
 .dark {
-  --background: #0F172A;
-  --foreground: #F1F5F9;
-  --card: #1E293B;
-  --card-foreground: #F1F5F9;
-  --muted: #27354A;
-  --muted-foreground: #94A3B8;
-  --border: #334155;
-  --primary: #818CF8;
-  --primary-foreground: #0F172A;
-  --accent: #312E81;
-  --accent-foreground: #E0E7FF;
+  --background: #09090B;
+  --sidebar: #111113;
+  --foreground: #FAFAFA;
+  --card: #18181B;
+  --card-foreground: #FAFAFA;
+  --elevated: #222225;
+  --muted: #222225;
+  --muted-foreground: #A1A1AA;
+  --border: #27272A;
+  --primary: #A78BFA;
+  --primary-hover: #B8A2FC;
+  --primary-foreground: #09090B;
+  --accent: #201A32;
+  --accent-foreground: #E9DDFD;
+  --ring: #A78BFA;
   --destructive: #F87171;
   --success: #34D399;
   --warning: #FBBF24;
 }
 
+html[data-density="compact"] {
+  --density-pad: 0.75rem;
+  --density-gap: 0.65rem;
+}
+
+html[data-density="spacious"] {
+  --density-pad: 1.35rem;
+  --density-gap: 1.35rem;
+}
+
+html[data-font-scale="sm"] {
+  font-size: 14px;
+}
+
+html[data-font-scale="md"] {
+  font-size: 16px;
+}
+
+html[data-font-scale="lg"] {
+  font-size: 17px;
+}
+
 @theme inline {
   --color-background: var(--background);
+  --color-sidebar: var(--sidebar);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
+  --color-elevated: var(--elevated);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-border: var(--border);
   --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
   --color-primary-foreground: var(--primary-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+  --color-ring: var(--ring);
   --font-sans: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;
 }
@@ -71,6 +109,29 @@ body {
   color: var(--foreground);
   font-family: var(--font-sans);
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+/* Theme-aware clean scrollbars */
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 9999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--muted-foreground);
+}
+
+html[data-reduced-motion="true"] *,
+html[data-reduced-motion="true"] *::before,
+html[data-reduced-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

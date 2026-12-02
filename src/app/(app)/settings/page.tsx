@@ -31,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Select } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { AppearancePanel } from "@/components/settings/appearance-panel";
 import type {
   AiModulePermissions,
   UserAiConfigSummary,
@@ -118,6 +119,17 @@ export default function SettingsPage() {
   }, []);
 
   React.useEffect(() => {
+    if (typeof window !== "undefined") {
+      const sec = new URLSearchParams(window.location.search).get("section");
+      if (
+        sec &&
+        ["all", "profile", "modules", "appearance", "notifications", "lifeai", "security", "privacy"].includes(
+          sec
+        )
+      ) {
+        setSection(sec as SettingsSection);
+      }
+    }
     void loadAll();
   }, [loadAll]);
 
@@ -454,32 +466,7 @@ export default function SettingsPage() {
         </Card>
       )}
 
-      {showSection("appearance") && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Appearance (LifeOS Horizon Theme)</CardTitle>
-            <CardDescription>Switch between Horizon Light, Dark, or follow System appearance</CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-wrap gap-2">
-            {(["light", "dark", "system"] as const).map((modeOpt) => (
-              <Button
-                key={modeOpt}
-                type="button"
-                variant={(profile.theme_preference ?? "system") === modeOpt ? "default" : "outline"}
-                onClick={() =>
-                  void handleSaveProfilePatch(
-                    { theme_preference: modeOpt },
-                    `Switched theme to ${modeOpt}`
-                  )
-                }
-                className="capitalize"
-              >
-                {modeOpt}
-              </Button>
-            ))}
-          </CardContent>
-        </Card>
-      )}
+      {showSection("appearance") && <AppearancePanel />}
 
       {showSection("notifications") && (
         <Card>
@@ -543,7 +530,50 @@ export default function SettingsPage() {
               </div>
               {statusBadge}
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-4">
+              {aiConfig && (
+                <div className="grid gap-1.5 sm:grid-cols-5 rounded-xl border border-border bg-muted/20 p-2.5 text-[11px]">
+                  {[
+                    {
+                      label: "1. Provider Selected",
+                      ok: aiProvider === "gemini",
+                      sub: aiProvider === "gemini" ? "Gemini" : "Deterministic",
+                    },
+                    {
+                      label: "2. Key Saved",
+                      ok: Boolean(aiConfig.keyConfigured),
+                      sub: aiConfig.keyConfigured ? `${aiConfig.keySource}` : "No key saved",
+                    },
+                    {
+                      label: "3. Verified",
+                      ok: Boolean(aiConfig.isVerified),
+                      sub: aiConfig.isVerified ? "Tested OK" : "Run Test Connection",
+                    },
+                    {
+                      label: "4. External Sharing",
+                      ok: Boolean(allowExternalAi),
+                      sub: allowExternalAi ? "Enabled" : "Disabled (Private)",
+                    },
+                    {
+                      label: "5. Runtime Engine",
+                      ok: Boolean(aiConfig.providerAvailable),
+                      sub: aiConfig.providerAvailable ? "Gemini Active" : "Deterministic Fallback",
+                    },
+                  ].map((st) => (
+                    <div
+                      key={st.label}
+                      className={`rounded-lg border px-2 py-1.5 ${
+                        st.ok
+                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300"
+                          : "border-border bg-card text-muted-foreground"
+                      }`}
+                    >
+                      <div className="font-semibold">{st.label}</div>
+                      <div className="truncate text-[10px]">{st.sub}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
               <form onSubmit={handleSaveAiConfig} className="space-y-4">
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div className="space-y-1">

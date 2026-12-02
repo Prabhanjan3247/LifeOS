@@ -602,7 +602,7 @@ export default function LifeAiPage() {
             </Badge>
           )}
           <Button size="sm" variant="outline" asChild>
-            <Link href="/settings#lifeai-configuration">
+            <Link href="/settings?section=lifeai#lifeai-configuration">
               <Settings className="h-3.5 w-3.5" /> Configure BYOK
             </Link>
           </Button>
@@ -621,7 +621,7 @@ export default function LifeAiPage() {
       {aiConfig && aiConfig.provider === "gemini" && !aiConfig.providerAvailable && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-700 dark:text-amber-300">
           <span>{aiConfig.activeReason}</span>
-          <Link href="/settings#lifeai-configuration" className="font-semibold underline">
+          <Link href="/settings?section=lifeai#lifeai-configuration" className="font-semibold underline">
             Open LifeAI Settings
           </Link>
         </div>
@@ -728,19 +728,21 @@ export default function LifeAiPage() {
               )}
             </div>
 
-            <div className="border-t border-border pt-3 space-y-2">
-              <p className="text-xs font-semibold">Suggested Prompts</p>
-              {SAMPLE_PROMPTS.map((sample) => (
-                <button
-                  key={sample}
-                  type="button"
-                  onClick={() => void sendPrompt(sample)}
-                  className="w-full rounded-lg border border-border px-3 py-2 text-left text-xs transition-colors hover:bg-muted"
-                >
-                  {sample}
-                </button>
-              ))}
-            </div>
+            {turns.length === 0 && (
+              <div className="border-t border-border pt-3 space-y-2">
+                <p className="text-xs font-semibold">Suggested Prompts</p>
+                {SAMPLE_PROMPTS.map((sample) => (
+                  <button
+                    key={sample}
+                    type="button"
+                    onClick={() => void sendPrompt(sample)}
+                    className="w-full rounded-lg border border-border px-3 py-2 text-left text-xs transition-colors hover:bg-muted"
+                  >
+                    {sample}
+                  </button>
+                ))}
+              </div>
+            )}
 
             <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
               <p className="font-semibold text-foreground mb-1 flex items-center gap-1.5">
@@ -763,12 +765,26 @@ export default function LifeAiPage() {
           <CardContent className="flex flex-1 flex-col justify-between gap-4">
             <div ref={chatScrollRef} className="space-y-4 overflow-y-auto max-h-[470px] pr-1">
               {turns.length === 0 && !loadingHistory ? (
-                <div className="rounded-xl border border-dashed border-border p-8 text-center">
-                  <Bot className="mx-auto mb-2 h-8 w-8 text-primary" />
-                  <p className="text-sm font-medium">Ask LifeAI anything about your workspace</p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    Example: &ldquo;What ESA marks do I need for S in DBMS?&rdquo; or &ldquo;Log an expense of ₹450 at Cafe Coffee Day&rdquo;
-                  </p>
+                <div className="rounded-xl border border-dashed border-border p-8 text-center space-y-3">
+                  <Bot className="mx-auto h-8 w-8 text-primary" />
+                  <div>
+                    <p className="text-sm font-medium">Ask LifeAI anything about your workspace</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Example: &ldquo;What ESA marks do I need for S in DBMS?&rdquo; or &ldquo;Analyze my imported Sem-5 attendance risk&rdquo;
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap justify-center gap-1.5 pt-1">
+                    {SAMPLE_PROMPTS.slice(1, 5).map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => void sendPrompt(p)}
+                        className="rounded-full border border-border bg-muted/40 px-3 py-1 text-[11px] hover:bg-muted"
+                      >
+                        {p}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               ) : (
                 turns.map((turn, turnIdx) => (

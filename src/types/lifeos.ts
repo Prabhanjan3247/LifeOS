@@ -1,3 +1,5 @@
+import type { AppearancePreferences } from "@/lib/theme/themes";
+
 export type UserMode = "student" | "professional";
 export type AIProvider = "none" | "openai" | "gemini" | "anthropic";
 
@@ -23,6 +25,7 @@ export interface UserProfile {
   };
   ai_provider: AIProvider;
   theme_preference?: "light" | "dark" | "system";
+  appearance_preferences?: Partial<AppearancePreferences> | null;
   enabled_modules?: string[];
   onboarding_completed: boolean;
   created_at?: string;
@@ -158,6 +161,11 @@ export interface CalendarEvent {
   recurrence_rule?: string | null;
   external_provider?: string | null;
   external_event_id?: string | null;
+  source?: string | null;
+  semester_id?: string | null;
+  course_code?: string | null;
+  timetable_slot_key?: string | null;
+  is_cancelled?: boolean;
 }
 
 export interface FocusSession {
@@ -224,6 +232,9 @@ export interface Course {
   title: string;
   credits: number;
   has_lab?: boolean;
+  course_type?: string;
+  enrollment_status?: string;
+  source?: string;
   instructor: string;
   min_attendance_pct: number;
   syllabus_units: SyllabusUnit[];
@@ -243,6 +254,34 @@ export interface Assessment {
   group_weight_pct?: number | null;
   due_at?: string | null;
   status: "upcoming" | "completed" | "missed";
+  result_status?: "published" | "unavailable" | "provisional" | "placeholder";
+  source?: string;
+}
+
+export interface CourseAttendanceSnapshot {
+  id: string;
+  user_id: string;
+  course_id: string;
+  semester_id?: string | null;
+  attended_classes: number;
+  conducted_classes: number;
+  portal_percentage?: number | null;
+  calculated_percentage?: number | null;
+  effective_date: string;
+  source: string;
+  notes?: string;
+  created_at: string;
+}
+
+export interface AcademicImportHistoryItem {
+  id: string;
+  user_id: string;
+  semester_id?: string | null;
+  doc_types: string[];
+  summary: Record<string, unknown>;
+  undo_snapshot: Record<string, unknown>;
+  undone_at?: string | null;
+  created_at: string;
 }
 
 export interface AttendanceRecord {

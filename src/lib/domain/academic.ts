@@ -3,6 +3,7 @@ import type {
   AssessmentTemplateItem,
   AttendanceRecord,
   Course,
+  CourseAttendanceSnapshot,
   GradeBoundary,
   GradingScheme,
   Semester,
@@ -575,22 +576,32 @@ export interface AttendanceStats {
 
 export function computeAttendanceStats(
   records: AttendanceRecord[],
-  minRequiredPct: number = 75
+  minRequiredPct: number = 75,
+  latestSnapshot?: CourseAttendanceSnapshot | null
 ): AttendanceStats {
   let present = 0;
   let absent = 0;
   let excused = 0;
   let cancelled = 0;
 
-  for (const r of records) {
+  // When an aggregate portal baseline snapshot exists, only reconcile manual logs strictly AFTER effective_date
+  // to avoid double-counting past sessions or fabricating individual session dates.
+  const effectiveLogs = latestSnapshot
+    ? records.filter((r) => r.session_date > latestSnapshot.effective_date)
+    : records;
+
+  for (const r of effectiveLogs) {
     if (r.status === "present") present += 1;
     else if (r.status === "absent") absent += 1;
     else if (r.status === "excused") excused += 1;
     else if (r.status === "cancelled") cancelled += 1;
   }
 
-  const attended = present + excused;
-  const conducted = attended + absent;
+  const baseAttended = latestSnapshot ? latestSnapshot.attended_classes : 0;
+  const baseConducted = latestSnapshot ? latestSnapshot.conducted_classes : 0;
+
+  const attended = baseAttended + present + excused;
+  const conducted = baseConducted + present + excused + absent;
   const percentage =
     conducted > 0 ? Math.round(((attended / conducted) * 100) * 100) / 100 : null;
   const displayPercentage =
@@ -614,8 +625,8 @@ export function computeAttendanceStats(
   }
 
   return {
-    present,
-    absent,
+    present: baseAttended + present,
+    absent: Math.max(0, baseConducted - baseAttended) + absent,
     excused,
     cancelled,
     conducted,

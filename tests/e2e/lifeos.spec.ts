@@ -30,6 +30,8 @@ test.describe("LifeOS 2.0 Horizon end-to-end verification", () => {
     await page.goto("/");
     await expect(page.getByRole("heading", { name: /Your entire life\. Connected\./i })).toBeVisible();
     await expect(page.getByText(/AcademicOS Snapshot/i)).toBeVisible();
+    await expect(page.getByText(/Academic Smart Import/i).first()).toBeVisible();
+    await expect(page.getByText(/12 Light & Dark Themes/i)).toBeVisible();
     await expect(page.getByText(/\(\(ESA \+ Lab\)\/120\)/i)).toBeVisible();
 
     await page.getByRole("tab", { name: "FinanceOS" }).click();
@@ -86,6 +88,17 @@ test.describe("LifeOS 2.0 Horizon end-to-end verification", () => {
     await page.getByRole("button", { name: /Generate Study Deck/i }).click();
     await expect(page.getByText(/Practice Recall Questions/i)).toBeVisible();
 
+    // Academics Smart Import preview flow (anonymized synthetic table fallback)
+    await page.getByRole("button", { name: /Smart Import \(Screenshots\)/i }).click();
+    await page.getByText(/Manual \/ OCR Fallback/i).click();
+    await page.getByPlaceholder(/Paste copied portal rows/i).fill(
+      "UE24EC341A | Digital Communication | CC | Enrolled\nUE24EC342AB3 | Linear Integrated Circuits | EC | Enrolled"
+    );
+    await page.getByRole("button", { name: /Add Text to Queue/i }).click();
+    await page.getByRole("button", { name: /document\(s\) selected for review/i }).click();
+    await expect(page.getByText(/Import Review & Verification/i)).toBeVisible();
+    await expect(page.getByText("UE24EC341A")).toBeVisible();
+
     // Time: flight 07:00 am IST + AI Daily Planner
     await nav.getByRole("link", { name: "Calendar & Tasks" }).click();
     await expect(page).toHaveURL(/\/time/);
@@ -96,10 +109,11 @@ test.describe("LifeOS 2.0 Horizon end-to-end verification", () => {
     await page.getByRole("button", { name: /Generate Today's Plan/i }).click();
     await expect(page.getByText(/Stage to Inbox for Approval/i)).toBeVisible();
 
-    // LifeAI: greeting fast-path, historical, context follow-up, Weekly Review
+    // LifeAI: empty-conversation suggestions, greeting fast-path, historical, context follow-up, Weekly Review
     await nav.getByRole("link", { name: "LifeAI" }).click();
     await expect(page).toHaveURL(/\/ai/);
-    await page.getByRole("button", { name: "How much did I spend on food in November 2026?" }).click();
+    await page.getByRole("button", { name: /New Chat/i }).click();
+    await page.getByRole("button", { name: "How much did I spend on food in November 2026?" }).first().click();
     await expect(page.getByText(/Food & Dining \(2026-11\)/i)).toBeVisible();
 
     const aiInput = page.getByPlaceholder(/Ask LifeAI/i);
@@ -110,9 +124,13 @@ test.describe("LifeOS 2.0 Horizon end-to-end verification", () => {
     await page.getByRole("button", { name: /Weekly Review/i }).click();
     await expect(page.getByText(/Weekly Life Review/i)).toBeVisible();
 
-    // Settings LifeAI BYOK UI & privacy default OFF
+    // Settings Appearance 12-theme switcher + LifeAI BYOK UI & privacy default OFF
     await nav.getByRole("link", { name: "Settings" }).click();
     await expect(page).toHaveURL(/\/settings/);
+    await page.getByTestId("theme-card-nordic").click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "nordic");
+    await page.getByTestId("theme-card-horizon").click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "horizon");
     await expect(page.getByText(/LifeAI Configuration \(BYOK\)/i)).toBeVisible();
     await page.getByLabel("AI Provider").selectOption("gemini");
     await expect(page.getByRole("link", { name: /Get API Key/i })).toBeVisible();

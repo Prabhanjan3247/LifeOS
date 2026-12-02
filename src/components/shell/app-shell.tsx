@@ -37,6 +37,7 @@ import { SmartCaptureModal } from "@/components/shell/smart-capture-modal";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { LifeOsLogo } from "@/components/ui/logo";
+import { useAppearance } from "@/components/theme-provider";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { flushOfflineQueue } from "@/lib/pwa/offline-queue";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
@@ -69,8 +70,8 @@ const NAV_GROUPS: NavGroup[] = [
     id: "main",
     title: "MAIN",
     items: [
-      { id: "dashboard", href: "/dashboard", label: "Today", icon: LayoutDashboard, alwaysVisible: true, accentClass: "text-[#635BEB] dark:text-[#818CF8]" },
-      { id: "ai", href: "/ai", label: "LifeAI", icon: Bot, accentClass: "text-[#635BEB] dark:text-[#818CF8]" },
+      { id: "dashboard", href: "/dashboard", label: "Today", icon: LayoutDashboard, alwaysVisible: true },
+      { id: "ai", href: "/ai", label: "LifeAI", icon: Bot },
       { id: "inbox", href: "/capture", label: "Inbox", icon: Inbox, alwaysVisible: true, accentClass: "text-amber-500" },
     ],
   },
@@ -106,8 +107,9 @@ const NAV_GROUPS: NavGroup[] = [
 export function AppShell({ children, profile, isDemo }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const { theme, setTheme } = useTheme();
-  const [collapsed, setCollapsed] = React.useState(false);
+  const { setTheme } = useTheme();
+  const { appearance, setAppearance } = useAppearance();
+  const [collapsed, setCollapsed] = React.useState(appearance.sidebarCollapsed);
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [collapsedGroups, setCollapsedGroups] = React.useState<Record<string, boolean>>({});
   const [cmdOpen, setCmdOpen] = React.useState(false);
@@ -117,13 +119,23 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
   const [notifications, setNotifications] = React.useState<NotificationItem[]>([]);
   const [pendingApprovalsCount, setPendingApprovalsCount] = React.useState(0);
 
-  // Sync saved theme preference across sessions when present
+  // Sync saved theme/appearance preference across sessions when present
   React.useEffect(() => {
-    if (profile.theme_preference && profile.theme_preference !== theme) {
+    if (profile.appearance_preferences) {
+      setAppearance(profile.appearance_preferences, false);
+      if (profile.appearance_preferences.sidebarCollapsed !== undefined) {
+        setCollapsed(profile.appearance_preferences.sidebarCollapsed);
+      }
+    } else if (profile.theme_preference) {
+      setAppearance({ mode: profile.theme_preference }, false);
       setTheme(profile.theme_preference);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profile.theme_preference]);
+  }, [profile.theme_preference, profile.appearance_preferences]);
+
+  React.useEffect(() => {
+    setCollapsed(appearance.sidebarCollapsed);
+  }, [appearance.sidebarCollapsed]);
 
   const loadShellBadges = React.useCallback(async () => {
     try {
@@ -172,13 +184,11 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
   }
 
   async function handleToggleTheme() {
-    const next = theme === "dark" ? "light" : "dark";
+    const isCurrentlyDark =
+      typeof document !== "undefined" && document.documentElement.classList.contains("dark");
+    const next = isCurrentlyDark ? "light" : "dark";
     setTheme(next);
-    fetch("/api/profile", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ theme_preference: next }),
-    }).catch(() => undefined);
+    setAppearance({ mode: next, scheduledSwitch: { ...appearance.scheduledSwitch, enabled: false } }, true);
   }
 
   async function handleResetDemo() {
@@ -258,7 +268,7 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
 
             return (
               <div key={group.id} className="space-y-1">
-                {!collapsed && (
+                {!collapsed && appearance.sidebarLabels && (
                   <button
                     type="button"
                     onClick={() =>
@@ -300,7 +310,9 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
                               active ? "text-primary" : item.accentClass
                             )}
                           />
-                          {!collapsed && <span className="truncate">{item.label}</span>}
+                          {!collapsed && appearance.sidebarLabels && (
+                            <span className="truncate">{item.label}</span>
+                          )}
                         </div>
                         {!collapsed && item.id === "inbox" && pendingApprovalsCount > 0 && (
                           <Badge variant="warning" className="h-5 px-1.5 text-[10px]">
@@ -353,7 +365,7 @@ export function AppShell({ children, profile, isDemo }: AppShellProps) {
     <div className="flex min-h-screen bg-background">
       <aside
         className={cn(
-          "hidden shrink-0 border-r border-border bg-card transition-all duration-200 lg:block",
+          "hidden shrink-0 border-r border-border bg-[var(--sidebar)] transition-all duration-200 lg:block",
           collapsed ? "w-16" : "w-60"
         )}
       >

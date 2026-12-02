@@ -25,6 +25,7 @@ import type {
   CalendarEvent,
   Category,
   Course,
+  CourseAttendanceSnapshot,
   GradingScheme,
   Habit,
   HabitLog,
@@ -51,6 +52,7 @@ export interface UserDataSnapshot {
   courses: Course[];
   assessments: Assessment[];
   attendanceRecords: AttendanceRecord[];
+  courseAttendanceSnapshots?: CourseAttendanceSnapshot[];
   gradingScheme: Pick<GradingScheme, "grade_boundaries">;
   habits: Habit[];
   habitLogs: HabitLog[];
@@ -605,7 +607,11 @@ export function runDeterministicLifeAiQuery(
 
     const attSummaries = snapshot.courses.map((course) => {
       const records = snapshot.attendanceRecords.filter((r) => r.course_id === course.id);
-      const stats = computeAttendanceStats(records, course.min_attendance_pct);
+      const latestSnapshot =
+        snapshot.courseAttendanceSnapshots
+          ?.filter((s) => s.course_id === course.id)
+          .sort((a, b) => b.effective_date.localeCompare(a.effective_date))[0] ?? null;
+      const stats = computeAttendanceStats(records, course.min_attendance_pct, latestSnapshot);
       return { course, stats };
     });
 

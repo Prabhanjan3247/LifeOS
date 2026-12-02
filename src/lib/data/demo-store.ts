@@ -21,6 +21,8 @@ import type {
   CalendarEvent,
   Category,
   Course,
+  CourseAttendanceSnapshot,
+  AcademicImportHistoryItem,
   EntityLink,
   FinancialAccount,
   FocusSession,
@@ -61,6 +63,8 @@ export interface DemoStoreState {
   courses: Course[];
   assessments: Assessment[];
   attendanceRecords: AttendanceRecord[];
+  courseAttendanceSnapshots: CourseAttendanceSnapshot[];
+  academicImportHistory: AcademicImportHistoryItem[];
   jobApplications: JobApplication[];
   skills: Skill[];
   portfolioProjects: PortfolioProject[];
@@ -748,6 +752,8 @@ function createInitialDemoState(): DemoStoreState {
       { id: "a-ml-5", user_id: DEMO_USER_ID, course_id: courseArchId, title: "Laboratory Examination", kind: "lab", max_marks: 20, obtained_marks: 15, weight_pct: 0, scaling_group: "esa_lab", group_weight_pct: 50, status: "completed" },
     ],
     attendanceRecords,
+    courseAttendanceSnapshots: [],
+    academicImportHistory: [],
     jobApplications: [
       {
         id: appStripeId,

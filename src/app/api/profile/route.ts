@@ -14,6 +14,65 @@ const UpdateProfileSchema = z.object({
   timezone: z.string().min(2).max(60).optional(),
   ai_provider: z.enum(["none", "openai", "gemini", "anthropic"]).optional(),
   theme_preference: z.enum(["light", "dark", "system"]).optional(),
+  appearance_preferences: z
+    .object({
+      mode: z.enum(["light", "dark", "system"]).optional(),
+      lightTheme: z.enum(["horizon", "porcelain", "ivory", "mint", "arctic"]).optional(),
+      darkTheme: z
+        .enum(["obsidian", "midnight", "nordic", "graphite", "emerald-noir", "mocha", "amoled"])
+        .optional(),
+      lightAccent: z
+        .enum([
+          "default",
+          "violet",
+          "indigo",
+          "blue",
+          "cyan",
+          "teal",
+          "emerald",
+          "lime",
+          "amber",
+          "orange",
+          "rose",
+          "pink",
+          "slate",
+          "custom",
+        ])
+        .optional(),
+      darkAccent: z
+        .enum([
+          "default",
+          "violet",
+          "indigo",
+          "blue",
+          "cyan",
+          "teal",
+          "emerald",
+          "lime",
+          "amber",
+          "orange",
+          "rose",
+          "pink",
+          "slate",
+          "custom",
+        ])
+        .optional(),
+      lightCustomAccent: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+      darkCustomAccent: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+      scheduledSwitch: z
+        .object({
+          enabled: z.boolean(),
+          lightStart: z.string().regex(/^\d{2}:\d{2}$/),
+          darkStart: z.string().regex(/^\d{2}:\d{2}$/),
+        })
+        .optional(),
+      density: z.enum(["compact", "comfortable", "spacious"]).optional(),
+      fontScale: z.enum(["sm", "md", "lg"]).optional(),
+      reducedMotion: z.boolean().optional(),
+      sidebarCollapsed: z.boolean().optional(),
+      sidebarLabels: z.boolean().optional(),
+    })
+    .optional(),
   enabled_modules: z.array(z.string()).min(1).max(20).optional(),
   onboarding_completed: z.boolean().optional(),
   notification_preferences: z
@@ -99,6 +158,7 @@ export async function PATCH(req: Request) {
       const cleanBody = { ...body };
       delete cleanBody.theme_preference;
       delete cleanBody.enabled_modules;
+      delete cleanBody.appearance_preferences;
       const retry = await ctx.supabase
         .from("profiles")
         .upsert({ id: ctx.userId, email: ctx.email, ...cleanBody }, { onConflict: "id" })

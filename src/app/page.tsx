@@ -34,8 +34,8 @@ const MODULES = [
     icon: CheckCircle2,
   },
   {
-    name: "AcademicOS",
-    desc: "SGPA/CGPA tracking, Required ESA targets, 5-credit lab scaling, attendance recovery, and Study Copilot.",
+    name: "AcademicOS & Smart Import",
+    desc: "SGPA/CGPA tracking, Required ESA, 5-credit lab scaling, attendance recovery, and screenshot-based portal imports.",
     icon: GraduationCap,
   },
   {
@@ -77,6 +77,14 @@ const FAQS = [
   {
     q: "Can AI modify my database without asking?",
     a: "Never. Every Smart Capture bundle and LifeAI proposal enters your Approval Inbox where you review, edit all fields, approve, or discard before any record is saved.",
+  },
+  {
+    q: "How does Academic Smart Import work without portal logins?",
+    a: "Upload screenshots of My Courses, Class Timetable, My Attendance, or Results directly in AcademicOS -> Smart Import. On-device OCR parses tables, filters electives against your registered subjects, calculates exact attended/conducted percentages, and never asks for university credentials or contacts PESU Academy servers.",
+  },
+  {
+    q: "Can I customize themes and colors?",
+    a: "Yes. Settings -> Appearance includes 5 Light themes (Horizon, Porcelain, Ivory, Mint, Arctic), 7 Dark themes (Obsidian, Midnight, Nordic, Graphite, Emerald Noir, Mocha, AMOLED), 12 independent accent presets, custom HEX picker, scheduled switching, and density controls.",
   },
   {
     q: "Is /demo isolated from real user accounts?",
@@ -158,6 +166,65 @@ export default async function LandingPage() {
 
         {/* Interactive Tabbed Product Preview */}
         <InteractiveLandingPreview />
+
+        {/* Academic Smart Import + 12 Themes Showcase */}
+        <section id="academic-import" className="grid gap-6 lg:grid-cols-2">
+          <Card className="p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <GraduationCap className="h-5 w-5 text-primary" />
+                <h2 className="text-lg font-bold tracking-tight">Academic Smart Import</h2>
+              </div>
+              <Badge variant="success" className="text-[10px]">No Portal Login Needed</Badge>
+            </div>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Voluntarily upload screenshots of <strong>My Courses</strong>, <strong>Class Timetable</strong>, <strong>My Attendance</strong>, or <strong>ISA/ESA Results</strong>. LifeOS parses grids locally, filters non-enrolled electives before creating weekly classes, keeps <code>NA</code>/<code>TAL</code> unreleased marks separate from zeros, and calculates exact attendance ratios from numerator/denominator counts.
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              Independent student-built workflow — zero university credentials collected and no official PES University affiliation or live portal scraping.
+            </p>
+          </Card>
+
+          <Card className="p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-5 w-5 text-primary" />
+                <h2 className="text-lg font-bold tracking-tight">12 Light &amp; Dark Themes + Custom Accents</h2>
+              </div>
+              <Badge variant="outline" className="text-[10px]">Zero Flash SSR</Badge>
+            </div>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Switch live between <strong>5 Light themes</strong> (Horizon Light, Porcelain, Ivory, Mint, Arctic) and <strong>7 Dark themes</strong> (Obsidian, Midnight, Nordic, Graphite, Emerald Noir, Mocha, AMOLED) with 12 accent presets, custom HEX picker, WCAG contrast checks, and comfortable/compact density.
+            </p>
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {[
+                { name: "Horizon", bg: "#F5F7FB", fg: "#635BEB" },
+                { name: "Ivory", bg: "#FAF8F4", fg: "#A16207" },
+                { name: "Mint", bg: "#F3FAF7", fg: "#059669" },
+                { name: "Obsidian", bg: "#09090B", fg: "#A78BFA" },
+                { name: "Nordic", bg: "#111820", fg: "#5EEAD4" },
+                { name: "Emerald Noir", bg: "#0C1411", fg: "#34D399" },
+                { name: "Mocha", bg: "#181514", fg: "#D6AD86" },
+                { name: "AMOLED", bg: "#000000", fg: "#A78BFA" },
+              ].map((sw) => (
+                <span
+                  key={sw.name}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-[11px] font-medium"
+                >
+                  <span
+                    className="h-3 w-3 rounded-full border border-border"
+                    style={{ backgroundColor: sw.bg }}
+                  />
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: sw.fg }}
+                  />
+                  {sw.name}
+                </span>
+              ))}
+            </div>
+          </Card>
+        </section>
 
         {/* Hybrid LifeAI + Smart Capture Workflow */}
         <section id="lifeai" className="grid gap-6 lg:grid-cols-2">

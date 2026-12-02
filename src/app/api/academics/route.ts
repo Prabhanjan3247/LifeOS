@@ -16,6 +16,7 @@ import type {
   Assessment,
   AttendanceRecord,
   Course,
+  CourseAttendanceSnapshot,
   GradingScheme,
   Semester,
 } from "@/types/lifeos";
@@ -146,15 +147,22 @@ const AcademicsPostSchema = z.discriminatedUnion("kind", [
 export async function GET() {
   try {
     const ctx = await requireAuthContext("academics:get");
-    const [gradingSchemes, semesters, courses, assessments, attendanceRecords] = await Promise.all([
-      listTable<GradingScheme>(ctx, "grading_schemes", (s) => s.gradingSchemes),
-      listTable<Semester>(ctx, "semesters", (s) => s.semesters, { column: "term_number", ascending: false }),
-      listTable<Course>(ctx, "courses", (s) => s.courses),
-      listTable<Assessment>(ctx, "assessments", (s) => s.assessments),
-      listTable<AttendanceRecord>(ctx, "attendance_records", (s) => s.attendanceRecords, {
-        column: "session_date",
-      }),
-    ]);
+    const [gradingSchemes, semesters, courses, assessments, attendanceRecords, snapshots] =
+      await Promise.all([
+        listTable<GradingScheme>(ctx, "grading_schemes", (s) => s.gradingSchemes),
+        listTable<Semester>(ctx, "semesters", (s) => s.semesters, { column: "term_number", ascending: false }),
+        listTable<Course>(ctx, "courses", (s) => s.courses),
+        listTable<Assessment>(ctx, "assessments", (s) => s.assessments),
+        listTable<AttendanceRecord>(ctx, "attendance_records", (s) => s.attendanceRecords, {
+          column: "session_date",
+        }),
+        listTable<CourseAttendanceSnapshot>(
+          ctx,
+          "course_attendance_snapshots",
+          (s) => s.courseAttendanceSnapshots ?? [],
+          { column: "effective_date", ascending: false }
+        ).catch(() => []),
+      ]);
 
     const activeScheme = gradingSchemes.find((g) => g.is_default) ??
       gradingSchemes[0] ?? {
@@ -194,9 +202,15 @@ export async function GET() {
 
     const attendanceByCourse = courses.map((course) => {
       const records = attendanceRecords.filter((r) => r.course_id === course.id);
+      const latestSnapshot =
+        snapshots
+          .filter((s) => s.course_id === course.id)
+          .sort((a, b) => b.effective_date.localeCompare(a.effective_date))[0] ?? null;
       return {
         courseId: course.id,
-        ...computeAttendanceStats(records, course.min_attendance_pct),
+        hasPortalBaseline: Boolean(latestSnapshot),
+        portalBaseline: latestSnapshot,
+        ...computeAttendanceStats(records, course.min_attendance_pct, latestSnapshot),
       };
     });
 

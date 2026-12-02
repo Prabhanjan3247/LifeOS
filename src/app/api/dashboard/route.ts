@@ -1,7 +1,11 @@
 import { handleApiError, ok } from "@/lib/api/http";
 import { requireAuthContext } from "@/lib/auth/session";
 import { loadDashboardBundle } from "@/lib/data/repository";
-import { computeActualAndProjectedCgpa, computeSemesterSgpa } from "@/lib/domain/academic";
+import {
+  computeActualAndProjectedCgpa,
+  computeAttendanceStats,
+  computeSemesterSgpa,
+} from "@/lib/domain/academic";
 import { computeDailySpendingSeries, computeMonthlySummary } from "@/lib/domain/finance";
 import { computeHabitStreak } from "@/lib/domain/habits";
 import { formatCurrencyMinor, formatDateKeyInTz, getCurrentMonthKey, humanizeAuditAction } from "@/lib/utils";
@@ -172,6 +176,18 @@ export async function GET() {
       dueTodayTasks,
       upcomingTasks: upcomingTasks.slice(0, 6),
       upcomingEvents,
+      allCalendarEvents: bundle.calendarEvents,
+      attendanceWarnings: bundle.courses
+        .map((c) => {
+          const recs = bundle.attendanceRecords.filter((r) => r.course_id === c.id);
+          const snap =
+            bundle.courseAttendanceSnapshots
+              ?.filter((s) => s.course_id === c.id)
+              .sort((a, b) => b.effective_date.localeCompare(a.effective_date))[0] ?? null;
+          const stats = computeAttendanceStats(recs, c.min_attendance_pct, snap);
+          return { courseId: c.id, code: c.code, title: c.title, ...stats };
+        })
+        .filter((w) => w.isShortage),
       upcomingAssessments,
       habitProgress,
       upcomingSubscriptions,

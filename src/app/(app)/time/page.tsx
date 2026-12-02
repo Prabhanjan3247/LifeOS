@@ -783,10 +783,12 @@ function TimeContent() {
                               className={`block w-full truncate rounded px-1 py-0.5 text-left text-[10px] ${
                                 conflictIds.has(ev.id)
                                   ? "bg-amber-500/20 text-amber-800 dark:text-amber-300"
-                                  : "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
+                                  : ev.source === "smart_import"
+                                    ? "border-l-2 border-emerald-500 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+                                    : "bg-primary/15 text-primary"
                               }`}
                             >
-                              {formatTimeInTz(ev.start_at, timezone, locale)} {ev.title}
+                              {formatTimeInTz(ev.start_at, timezone, locale)} {ev.source === "smart_import" ? "[Class] " : ""}{ev.title}
                             </button>
                           ))}
                         </div>
@@ -840,7 +842,14 @@ function TimeContent() {
                       .map((ev) => (
                         <div key={ev.id} className="flex items-center justify-between rounded-lg border border-border p-3 text-xs">
                           <div>
-                            <div className="font-semibold">{ev.title}</div>
+                            <div className="flex items-center gap-1.5 font-semibold">
+                              <span>{ev.title}</span>
+                              {ev.source === "smart_import" && (
+                                <Badge variant="secondary" className="text-[10px]">
+                                  Imported Class
+                                </Badge>
+                              )}
+                            </div>
                             <div className="text-muted-foreground">
                               {formatDateTimeInTz(ev.start_at, timezone, locale)}
                             </div>
